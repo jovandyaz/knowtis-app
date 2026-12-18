@@ -2,6 +2,7 @@ import { isOverloadedError } from '@jovandyaz/llm-router';
 import {
   isStepCount,
   streamText,
+  ToolChoiceViolationError,
   type LanguageModelUsage,
   type ModelMessage,
   type StreamTextResult,
@@ -218,6 +219,7 @@ export async function* runStepCall(
   let lastPartAt = callStartedAt;
 
   let streamError: unknown;
+  let toolChoiceViolation: ToolChoiceViolationError | undefined;
   let result;
   let firstPartReceived = false;
   const candidate = new AbortController();
@@ -293,6 +295,15 @@ export async function* runStepCall(
       // Nothing reached the client, so it must not count as a received part
       // or the "before anything streamed" retry gates could never fire.
       if (part.type === 'error') {
+        // A tool call on a tool-less step is withheld by the SDK and surfaced
+        // here; it ends the call like a tool step, never as a provider failure.
+        if (ToolChoiceViolationError.isInstance(part.error)) {
+          toolChoiceViolation = part.error;
+          health.toolCalls += part.error.content.filter(
+            (content) => content.type === 'tool-call'
+          ).length;
+          continue;
+        }
         streamError = part.error;
         continue;
       }
@@ -349,7 +360,8 @@ export async function* runStepCall(
           });
           break;
         case 'finish':
-          health.finishReason = part.finishReason;
+          health.finishReason =
+            toolChoiceViolation?.finishReason ?? part.finishReason;
           break;
         default:
           break;

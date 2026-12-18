@@ -567,48 +567,65 @@ describe('final-step turn through the real orchestrator and AI SDK', () => {
     });
   });
 
-  it('never runs a tool the forced final step still calls without tools, and stores the call paired with its unavailable-tool error', async () => {
+  it.each([
+    { kind: 'without tools', model: MODEL, toolsSent: false },
+    {
+      kind: 'with native toolChoice none',
+      model: NATIVE_NONE_MODEL,
+      toolsSent: true,
+    },
+  ])(
+    'never runs a tool the forced final step still calls $kind, stores nothing of it and reports max_steps',
+    async ({ model: modelId, toolsSent }) => {
+      const model = new MockLanguageModelV4({
+        doStream: async () => toolResponse(),
+      });
+      const { orchestrator, reads } = fixture(model);
+
+      const events = await collect(
+        orchestrator.run({ ...INPUT, model: modelId, maxSteps: 1 })
+      );
+
+      expect(model.doStreamCalls).toHaveLength(1);
+      expect(model.doStreamCalls[0].tools !== undefined).toBe(toolsSent);
+      expect(reads).toEqual([]);
+      expect(
+        events.flatMap((event) => (event.type === 'step' ? event.messages : []))
+      ).toEqual([]);
+      expect(events.at(-1)).toMatchObject({
+        type: 'done',
+        stopReason: 'max_steps',
+      });
+    }
+  );
+
+  it('keeps the text a forced final step streams before calling a tool and reports max_steps', async () => {
     const model = new MockLanguageModelV4({
-      doStream: async () => toolResponse(),
+      doStream: async () =>
+        response([
+          { type: 'text-start', id: 'answer' },
+          { type: 'text-delta', id: 'answer', delta: ANSWER },
+          { type: 'text-end', id: 'answer' },
+          {
+            type: 'tool-call',
+            toolCallId: 'read-n1',
+            toolName: 'getNote',
+            input: '{"id":"n1"}',
+          },
+          finish('tool-calls'),
+        ]),
     });
     const { orchestrator, reads } = fixture(model);
 
     const events = await collect(orchestrator.run({ ...INPUT, maxSteps: 1 }));
 
-    expect(model.doStreamCalls).toHaveLength(1);
-    expect(model.doStreamCalls[0].tools).toBeUndefined();
     expect(reads).toEqual([]);
+    expect(events.filter((event) => event.type === 'chunk')).toEqual([
+      { type: 'chunk', text: ANSWER },
+    ]);
     expect(
       events.flatMap((event) => (event.type === 'step' ? event.messages : []))
-    ).toEqual([
-      {
-        role: 'assistant',
-        content: '',
-        parts: [
-          {
-            type: 'tool-call',
-            toolCallId: 'read-n1',
-            toolName: 'getNote',
-            input: { id: 'n1' },
-          },
-        ],
-      },
-      {
-        role: 'tool',
-        content: '',
-        parts: [
-          {
-            type: 'tool-result',
-            toolCallId: 'read-n1',
-            toolName: 'getNote',
-            output: expect.stringContaining(
-              "Model tried to call unavailable tool 'getNote'"
-            ),
-            outputType: 'error-text',
-          },
-        ],
-      },
-    ]);
+    ).toEqual([{ role: 'assistant', content: ANSWER }]);
     expect(events.at(-1)).toMatchObject({
       type: 'done',
       stopReason: 'max_steps',
@@ -904,12 +921,17 @@ describe('final-step turn through the real orchestrator and AI SDK', () => {
     let requestCount = 0;
     const model = new MockLanguageModelV4({
       doStream: async () =>
-        requestCount++ === 0 ? toolResponse() : textResponse(),
+        requestCount++ < 2 ? toolResponse() : textResponse(),
     });
     const { orchestrator } = fixture(model);
 
     const events = await collect(
-      orchestrator.run({ ...INPUT, model: NATIVE_NONE_MODEL, maxSteps: 1 })
+      orchestrator.run({
+        ...INPUT,
+        model: NATIVE_NONE_MODEL,
+        maxSteps: 2,
+        maxTurnTokens: 10_000,
+      })
     );
     const terminal = events.at(-1);
     if (terminal?.type !== 'done') {
@@ -925,7 +947,7 @@ describe('final-step turn through the real orchestrator and AI SDK', () => {
       stopReason: terminal.stopReason,
     });
 
-    expect(model.doStreamCalls).toHaveLength(1);
+    expect(model.doStreamCalls).toHaveLength(2);
     expect(terminal.stopReason).toBe('max_steps');
     expect(rows.map((row) => row.role)).toEqual([
       'user',
@@ -969,10 +991,10 @@ describe('final-step turn through the real orchestrator and AI SDK', () => {
       })
     );
 
-    expect(model.doStreamCalls).toHaveLength(2);
-    expect(model.doStreamCalls[1].tools).toBeUndefined();
+    expect(model.doStreamCalls).toHaveLength(3);
+    expect(model.doStreamCalls[2].tools).toBeUndefined();
     expect(
-      model.doStreamCalls[1].prompt.filter(
+      model.doStreamCalls[2].prompt.filter(
         (message) => message.role !== 'system'
       )
     ).toEqual([

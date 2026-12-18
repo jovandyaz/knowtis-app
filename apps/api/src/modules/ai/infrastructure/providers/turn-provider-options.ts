@@ -2,6 +2,7 @@ import type { AnthropicLanguageModelOptions } from '@ai-sdk/anthropic';
 import type { GoogleLanguageModelOptions } from '@ai-sdk/google';
 import type { OpenAILanguageModelResponsesOptions } from '@ai-sdk/openai';
 import { OPENROUTER_PROVIDER, providerOf } from '@jovandyaz/llm-router';
+import type { PrepareStepResult, ToolSet } from 'ai';
 
 import type { ReasoningEffort } from '@knowtis/shared-types';
 
@@ -103,7 +104,9 @@ function googleBlock(effort: ReasoningEffort) {
  * plus reasoning, or the provider-native reasoning control for a direct
  * provider. Empty when there is nothing to say.
  */
-export function turnProviderOptions(input: TurnProviderOptionsInput) {
+export function turnProviderOptions(
+  input: TurnProviderOptionsInput
+): TurnProviderOptions {
   const provider = providerOf(input.model);
   if (provider === OPENROUTER_PROVIDER) {
     return openrouterBlock(input);
@@ -124,7 +127,11 @@ export function turnProviderOptions(input: TurnProviderOptionsInput) {
   }
 }
 
-export type TurnProviderOptions = ReturnType<typeof turnProviderOptions>;
+export interface TurnProviderOptions {
+  readonly providerOptions?: NonNullable<
+    NonNullable<PrepareStepResult<ToolSet>>['providerOptions']
+  >;
+}
 
 export const OPENROUTER_ROUTING_SOURCE = Symbol('OPENROUTER_ROUTING_SOURCE');
 
