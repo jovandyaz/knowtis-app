@@ -52,9 +52,9 @@
     "prepare": "[ -d .git ] && lefthook install || true"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.46",
-    "@ai-sdk/google": "^4.0.58",
-    "@ai-sdk/openai": "^4.0.52",
+    "@ai-sdk/anthropic": "^4.0.121",
+    "@ai-sdk/google": "^4.0.140",
+    "@ai-sdk/openai": "^4.0.135",
     "@casl/ability": "^6.8.0",
     "@casl/react": "^5.0.1",
     "@fontsource-variable/inter": "^5.3.0",
@@ -111,7 +111,7 @@
     "@tiptap/starter-kit": "^3.31.0",
     "@tiptap/suggestion": "^3.31.0",
     "@tiptap/y-tiptap": "^3.0.1",
-    "ai": "^7.0.85",
+    "ai": "^7.1.6",
     "bcryptjs": "^3.0.3",
     "cache-manager": "^7.2.8",
     "class-transformer": "^0.5.1",
