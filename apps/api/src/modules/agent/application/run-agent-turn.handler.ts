@@ -14,13 +14,10 @@ import {
   AGENT_STOP_REASON,
   BYOK_KEY_FAILURE_KIND,
   deriveConversationTitle,
-  isByokKeyFailedError,
   isContinuableStop,
   MESSAGE_KIND,
   type AgentStopReason,
   type AiQuota,
-  type MessageKind,
-  type MessageStopReason,
   type ModelResolution,
   type ReasoningEffort,
   type RecalledMemory,
@@ -126,10 +123,13 @@ import {
   type ReplayDetection,
 } from '../domain/replay-input-sanitizer';
 import { segmentIndexOf } from '../domain/segment-index';
-import { isUserCancel } from '../domain/turn-abort';
 import { conversationIdForTurn } from '../domain/turn-identity';
-import { buildTurnRows } from '../domain/turn-transcript';
 import { InjectionGuardService } from './injection-guard.service';
+import {
+  TurnSettlement,
+  type PersistenceContext,
+  type TurnSettlementContext,
+} from './turn-settlement';
 
 interface RunAgentTurnInput {
   readonly userId: string;
@@ -222,21 +222,10 @@ interface ResolvedModel {
   readonly retiredPick: string | undefined;
 }
 
-interface TurnLoopContext {
-  readonly execution: AiExecutionContext;
+interface TurnLoopContext extends TurnSettlementContext {
   readonly reservation: Reservation;
-  readonly model: string;
   readonly resolution: ModelResolution;
   readonly retiredPick: string | undefined;
-  readonly memories: readonly RecalledMemory[];
-  reconciled: boolean;
-}
-
-interface PersistenceContext {
-  readonly conversationId: string;
-  readonly turnId: string;
-  readonly userContent?: string;
-  readonly userKind?: MessageKind;
 }
 
 interface TurnLoopPolicy {
@@ -674,58 +663,6 @@ export class RunAgentTurnHandler {
     );
   }
 
-  private async persistTurn(
-    persistence: PersistenceContext,
-    turn: {
-      readonly turnMessages: readonly AgentMessage[];
-      readonly assistantText: string;
-      readonly usedMemoryIds: readonly string[];
-    },
-    sources: readonly AgentSource[],
-    stopReason: MessageStopReason,
-    servedModel?: string
-  ): Promise<boolean> {
-    const messages = buildTurnRows({
-      userContent: persistence.userContent,
-      ...(persistence.userKind ? { userKind: persistence.userKind } : {}),
-      turnMessages: turn.turnMessages,
-      assistantText: turn.assistantText,
-      usedMemoryIds: turn.usedMemoryIds,
-      sources,
-      stopReason,
-      ...(servedModel ? { model: servedModel } : {}),
-    });
-    if (messages.length === 0) {
-      return false;
-    }
-    try {
-      const persisted = await this.conversations.appendTurn({
-        conversationId: persistence.conversationId,
-        turnId: persistence.turnId,
-        messages,
-      });
-      if (!persisted) {
-        return false;
-      }
-      this.logger.log({
-        event: 'agent.conversation.persisted',
-        conversationId: persistence.conversationId,
-        turnId: persistence.turnId,
-        rows: messages.length,
-        toolRows: messages.filter((m) => m.role === 'tool').length,
-        stopReason,
-      });
-      return true;
-    } catch (error) {
-      this.logger.error({
-        event: 'agent.conversation.persist_failed',
-        conversationId: persistence.conversationId,
-        error: reasonOf(error),
-      });
-      return false;
-    }
-  }
-
   private resumePolicy(
     callbacks: Pick<
       RunAgentTurnCallbacks,
@@ -964,41 +901,9 @@ export class RunAgentTurnHandler {
       callbacks.onError(AIErrors.modelUnavailable('not_in_tier', null));
       return;
     }
-    let byokApiKey: string | null = null;
-    if (execution.billing.kind === 'byok') {
-      const { provider } = execution.billing;
-      const key = await this.byok.resolveKey(userId, provider);
-      // Fail closed: the model was selectable on the user's key, so never bill
-      // the server's key as a silent fallback when that key is unavailable.
-      switch (key.kind) {
-        case BYOK_KEY_LOOKUP.FOUND:
-          byokApiKey = key.apiKey;
-          break;
-        case BYOK_KEY_LOOKUP.UNDECRYPTABLE:
-          this.announce(
-            new ByokKeyFailedEvent(userId, provider, BYOK_KEY_FAILURE_KIND.AUTH)
-          );
-          callbacks.onError(
-            AIErrors.byokKeyFailed(provider, BYOK_KEY_FAILURE_KIND.AUTH)
-          );
-          return;
-        case BYOK_KEY_LOOKUP.MISSING: {
-          const refusal = AIErrors.modelUnavailable('key_removed', null);
-          this.logger.warn({
-            event: 'ai.model.unavailable',
-            userId,
-            tier: execution.tier,
-            reason: refusal.reason,
-            model,
-          });
-          callbacks.onError(refusal);
-          return;
-        }
-        default: {
-          const _exhaustive: never = key;
-          throw new Error(`Unhandled key lookup: ${String(_exhaustive)}`);
-        }
-      }
+    const byokKey = await this.resolveByokKey(execution, model, callbacks);
+    if (!byokKey) {
+      return;
     }
 
     const freshUserMessage = freshUserMessageOf(input, resume);
@@ -1054,65 +959,28 @@ export class RunAgentTurnHandler {
       memories: prepared.userMemories,
       reconciled: false,
     };
+    const settlement = new TurnSettlement({
+      ctx,
+      persistence,
+      continuation: input.continuation === true,
+      signal,
+      conversations: this.conversations,
+      logger: this.logger,
+      recordUsageSafe: (usage) => this.recordUsageSafe(ctx, usage),
+      refundQuota: () => hold.refund(),
+      announce: (event) => this.announce(event),
+      callbacks,
+    });
     // Only an admitted turn may repin the conversation: a HITL resume serves
     // the stored model, so a refused turn must leave it untouched.
     if (!(await this.persistRequestedModel(input, persistence))) {
-      await this.recordUsageSafe(ctx, {
-        inputTokens: 0,
-        outputTokens: 0,
-        model,
-      });
-      await hold.refund();
-      callbacks.onError(AIErrors.providerError('Model resolution failed'));
+      await settlement.refused(
+        AIErrors.providerError('Model resolution failed')
+      );
       return;
     }
-
-    const turnMessages: AgentMessage[] = [];
-    let assistantText = '';
-    let answered = false;
-    let persisted = false;
-    let stored = false;
-    const persistTurnOnce = async (
-      sources: readonly AgentSource[],
-      stopReason: MessageStopReason,
-      servedModel?: string
-    ): Promise<boolean> => {
-      if (!persistence || persisted) {
-        return stored;
-      }
-      persisted = true;
-      stored = await this.persistTurn(
-        persistence,
-        {
-          turnMessages,
-          assistantText,
-          usedMemoryIds: ctx.memories.map((memory) => memory.id),
-        },
-        sources,
-        stopReason,
-        servedModel
-      );
-      return stored;
-    };
-    const persistFailedTurn = async (
-      stopReason: 'error' | 'aborted'
-    ): Promise<void> => {
-      if (!persisted && input.continuation && !answered) {
-        persisted = true;
-        callbacks.onTurnDiscarded?.();
-        return;
-      }
-      await persistTurnOnce([], stopReason);
-    };
     if (signal?.aborted) {
-      await this.recordUsageSafe(ctx, {
-        inputTokens: 0,
-        outputTokens: 0,
-        model,
-      });
-      if (!isUserCancel(signal)) {
-        await hold.refund();
-      }
+      await settlement.abortedBeforeStart();
       return;
     }
     callbacks.onModelStart?.();
@@ -1148,48 +1016,21 @@ export class RunAgentTurnHandler {
           : {}),
         ...(signal ? { signal } : {}),
         ...(resume ? { resume } : {}),
-        ...(byokApiKey ? { byokApiKey } : {}),
+        ...(byokKey.apiKey ? { byokApiKey: byokKey.apiKey } : {}),
       })) {
         switch (event.type) {
           case 'thinking':
             callbacks.onThinking?.(event.text);
             break;
           case 'chunk':
-            assistantText += event.text;
-            answered ||= event.text.length > 0;
+            settlement.addText(event.text);
             callbacks.onChunk(event.text);
             break;
           case 'error':
-            await this.recordUsageSafe(
-              ctx,
-              event.usage ?? { inputTokens: 0, outputTokens: 0, model }
-            );
-            ctx.reconciled = true;
-            await persistFailedTurn('error');
-            if (!answered) {
-              await hold.refund();
-            }
-            if (
-              isByokKeyFailedError(event.error) &&
-              execution.billing.kind === 'byok'
-            ) {
-              this.announce(
-                new ByokKeyFailedEvent(
-                  userId,
-                  execution.billing.provider,
-                  event.error.kind
-                )
-              );
-            }
-            callbacks.onError(event.error);
+            await settlement.errored(event.error, event.usage);
             return;
           case 'aborted':
-            await this.recordUsageSafe(ctx, event.usage);
-            ctx.reconciled = true;
-            await persistFailedTurn('aborted');
-            if (!answered && !isUserCancel(signal)) {
-              await hold.refund();
-            }
+            await settlement.aborted(event.usage);
             return;
           case 'done': {
             let costUsd: number;
@@ -1216,7 +1057,7 @@ export class RunAgentTurnHandler {
             if (execution.billing.kind === 'byok') {
               void this.byok.markUsed(userId, execution.billing.provider);
             }
-            const turnStored = await persistTurnOnce(
+            const turnStored = await settlement.persistOnce(
               event.sources,
               event.stopReason,
               event.usage.model
@@ -1260,7 +1101,7 @@ export class RunAgentTurnHandler {
           case 'proposal':
             // Empty because proposal events carry no sources; the post-approval
             // turn re-derives them.
-            await persistTurnOnce(
+            await settlement.persistOnce(
               [],
               AGENT_STOP_REASON.COMPLETED,
               event.usage.model
@@ -1270,7 +1111,7 @@ export class RunAgentTurnHandler {
             }
             break;
           case 'step':
-            turnMessages.push(...event.messages);
+            settlement.addStep(event.messages);
             break;
           default: {
             const _exhaustive: never = event;
@@ -1278,55 +1119,52 @@ export class RunAgentTurnHandler {
           }
         }
       }
-      this.logger.error({
-        event: 'agent.turn.no_terminal',
-        userId,
-      });
-      if (!ctx.reconciled) {
-        await this.recordUsageSafe(ctx, {
-          inputTokens: 0,
-          outputTokens: 0,
-          model: ctx.model,
-        });
-      }
-      await persistFailedTurn('error');
-      if (!answered) {
-        await hold.refund();
-      }
-      callbacks.onError(
-        AIErrors.providerError('Agent turn ended without a terminal event')
-      );
+      await settlement.endedWithoutTerminal();
     } catch (error) {
-      await persistFailedTurn(signal?.aborted ? 'aborted' : 'error');
-      if (signal?.aborted) {
-        if (!ctx.reconciled) {
-          await this.recordUsageSafe(ctx, {
-            inputTokens: 0,
-            outputTokens: 0,
-            model: ctx.model,
-          });
-        }
-        if (!answered && !isUserCancel(signal)) {
-          await hold.refund();
-        }
-        return;
-      }
-      this.logger.error({
-        event: 'agent.turn.unexpected_error',
-        userId,
-        error: reasonOf(error),
-      });
-      if (!ctx.reconciled) {
-        await this.recordUsageSafe(ctx, {
-          inputTokens: 0,
-          outputTokens: 0,
-          model: ctx.model,
+      await settlement.threw(error);
+    }
+  }
+
+  private async resolveByokKey(
+    execution: AiExecutionContext,
+    model: string,
+    callbacks: Pick<RunAgentTurnCallbacks, 'onError'>
+  ): Promise<{ readonly apiKey: string | null } | null> {
+    if (execution.billing.kind !== 'byok') {
+      return { apiKey: null };
+    }
+    const { userId } = execution.subject;
+    const { provider } = execution.billing;
+    const key = await this.byok.resolveKey(userId, provider);
+    // Fail closed: the model was selectable on the user's key, so never bill
+    // the server's key as a silent fallback when that key is unavailable.
+    switch (key.kind) {
+      case BYOK_KEY_LOOKUP.FOUND:
+        return { apiKey: key.apiKey };
+      case BYOK_KEY_LOOKUP.UNDECRYPTABLE:
+        this.announce(
+          new ByokKeyFailedEvent(userId, provider, BYOK_KEY_FAILURE_KIND.AUTH)
+        );
+        callbacks.onError(
+          AIErrors.byokKeyFailed(provider, BYOK_KEY_FAILURE_KIND.AUTH)
+        );
+        return null;
+      case BYOK_KEY_LOOKUP.MISSING: {
+        const refusal = AIErrors.modelUnavailable('key_removed', null);
+        this.logger.warn({
+          event: 'ai.model.unavailable',
+          userId,
+          tier: execution.tier,
+          reason: refusal.reason,
+          model,
         });
+        callbacks.onError(refusal);
+        return null;
       }
-      if (!answered) {
-        await hold.refund();
+      default: {
+        const _exhaustive: never = key;
+        throw new Error(`Unhandled key lookup: ${String(_exhaustive)}`);
       }
-      callbacks.onError(AIErrors.providerError('Agent turn failed'));
     }
   }
 
