@@ -21,7 +21,7 @@ The parts that set the core apart are not offered by any framework reviewed:
 
 ## Decision
 
-Keep the owned loop on the AI SDK and align it with the SDK where the SDK now covers the same job: upgrade `ai` regularly, use the SDK's `timeout` options where they keep the retry and failover gates, and split the turn handler into cohesive units. Do not adopt an agent framework.
+Keep the owned loop on the AI SDK and align it with the SDK where the SDK now covers the same job: upgrade `ai` regularly, keep the step call's own first-part and silence timers (see below), and split the turn handler into cohesive units. Do not adopt an agent framework.
 
 The rule: use the SDK's loop until a requirement needs state the SDK loop does not expose. `payments-case-agent` (ADR 0001 there) chose `ToolLoopAgent` because it is single-model, non-streaming and has no failover; Knowtis has that requirement and the two decisions do not conflict.
 
@@ -42,6 +42,7 @@ The rule: use the SDK's loop until a requirement needs state the SDK loop does n
 - **Gained:** every guarantee above stays, each with its test, and the loop keeps a single state store (Postgres through Drizzle, with pending proposals in Redis).
 - **Cost:** we keep maintaining the loop and absorbing SDK changes. The 7.1 upgrade is an example: the SDK began rejecting tool calls under `toolChoice: 'none'`, and the step call had to read that as a tool step.
 - **Limits:** durable approvals live in Redis with a TTL, and a turn does not survive a deploy.
+- **Timers stay ours.** A spike on 2026-12-18 replaced the timers in `step-call.ts` with the SDK's `timeout: { firstChunkMs, chunkMs }`. The SDK's abort is distinguishable: it arrives as an `abort` part while neither the caller's signal nor the segment clock has fired, so the retry and failover gates could be kept. It was not adopted for two reasons. The SDK restarts its timers only on content (non-empty text, reasoning or tool-input deltas, files, tool calls), while ours restart on any stream part: with the SDK, a model that streams no reasoning would have to produce its first text within `AI_AGENT_TTFT_MS`, so silent-reasoning models would fail over sooner. And the orchestrator suite drives stalls through a mocked `streamText` (74 tests), which would all move to the real SDK for a saving of about 20 lines. `modules/ai` single-shot completions keep using the SDK option, where neither concern applies.
 
 ## Revisit when
 
