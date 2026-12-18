@@ -36,7 +36,7 @@ We build the part that needs turn state and buy the rest. The AI SDK abstracts p
 ## Consequences
 
 - **Gained:** one budget per call, failover between steps, and fail-closed bring-your-own-key (BYOK): a BYOK turn never moves to another key or model.
-- **Cost:** we maintain the step loop (over 700 lines), the chain and the cooldowns, and we absorb AI SDK major upgrades.
+- **Cost:** we maintain the step loop (about 2,650 lines in `agent/infrastructure/orchestrator/` by December 2026), the chain and the cooldowns, and we absorb AI SDK major upgrades.
 - **Limits:**
   - A stream never switches model once answer text has streamed, so a failure after that point ends the turn with an error.
   - BYOK turns get no cross-model failover.
