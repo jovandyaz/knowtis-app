@@ -74,7 +74,7 @@ Framework-free core: messages (`agent-message`, `coalesce-messages` for provider
 
 ## Tools
 
-Tools are grouped, not flat. Each group implements `AgentToolGroup` (`readonly name` + a `tools(ctx)` factory) and is composed by `AgentToolRegistry`:
+Tools are grouped, not flat. Each group implements `AgentToolGroup` (`name`, `availableIn(phase)` and a `build(ctx)` factory that returns the group's `ToolSet`) and is composed by `AgentToolRegistry`:
 
 - **`note-read`** — `searchNotes`, `getNote`, `listRecentNotes`, `getNotesOverview` (retrieval-backed). `searchNotes` returns `{hits}`, plus `unindexed` when nothing matched — notes the vector leg has not caught up with; see [docs/AI.md](../../../../../docs/AI.md).
 - **`note-mutate`** — `proposeCreateNote`, `proposeEditNote`, `proposeUpdateNote`, `proposeShareNote` → emit a **proposal** (never auto-applied; gated by HITL).

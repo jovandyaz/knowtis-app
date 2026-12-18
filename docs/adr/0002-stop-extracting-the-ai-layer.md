@@ -1,8 +1,8 @@
 # ADR 0002: Stop extracting the AI layer at the router
 
 - **Status:** Accepted
-- **Date:** 2026-11-15
-- **Scope:** [`@jovandyaz/llm-router`](https://github.com/jovandyaz/llm-router) and what stays in `apps/api/src/modules/{ai,agent}`. Builds on [ADR 0001](./0001-own-the-ai-routing-layer.md).
+- **Date:** 2026-11-15, amended 2026-12-18 to record the Python line and the refresh that had stopped shipping
+- **Scope:** [`@jovandyaz/llm-router`](https://github.com/jovandyaz/llm-router), its Python counterpart in [`agent-toolkit`](https://github.com/jovandyaz/agent-toolkit), and what stays in `apps/api/src/modules/{ai,agent}`. Builds on [ADR 0001](./0001-own-the-ai-routing-layer.md).
 
 ## Context
 
@@ -16,6 +16,8 @@ The AI layer was split to show a reusable router. The work landed in November 20
 
 The router was published before a second product consumed it, which is the condition ADR 0001 set for extracting it. The step loop is still not extractable: it imports `ProviderRegistryFactory`, BYOK errors and domain types from `modules/ai`.
 
+Three days after this ADR was written, [`agent-toolkit`](https://github.com/jovandyaz/agent-toolkit) commit `3a63a4b` (2026-11-25) added the `model-routing` and `prompt-guard` packages: Python ports of the router's provider cooldown and injection guard, which pialy had kept as private copies. Its design, `docs/superpowers/specs/2026-11-15-agent-toolkit-design.md` (§11), calls this ADR superseded; it is not. The two cover different languages, and this ADR records the split.
+
 Plain fallback between models is no longer unique. [`ai-retry`](https://github.com/zirkelc/ai-retry) (2.8.0, peer `ai ^7`) wraps models for the AI SDK and fails over before the first content chunk.
 
 ## Decision
@@ -24,8 +26,10 @@ Keep the router as the only extracted package and stop there:
 
 - `@jovandyaz/llm-router` keeps the fallback chain, cooldowns, the model catalog, token estimates and the injection guard, with no framework dependency and no AI SDK adapter.
 - The step loop, per-segment USD caps, BYOK, `AIRateLimitService`, proposals with human approval, memory, retrieval and evals stay in the app.
-- None of this TypeScript logic is ported to the Python agent-toolkit; it stays in Knowtis.
-- The package gets maintenance only: the weekly catalog refresh, released as a patch so `^0.2.x` consumers receive it, a `SECURITY.md`, Node 24 in CI and usage examples in the README.
+- One shared line per language. TypeScript: `@jovandyaz/llm-router` and nothing else. Python: `agent-toolkit`, consumed by pialy. Across languages they share data, not code: the published `data/model-index.json` and its schema.
+- The injection guard rule sets are allowed to diverge between the two lines (the Python one carries Spanish rules); nothing keeps them in step.
+- No new shared package, in either language, until a second consumer already imports the first.
+- The package gets maintenance only: the weekly catalog refresh, which merges itself once CI passes and is released as a patch when its version pull request is merged, so `^0.2.x` consumers receive it; a `SECURITY.md`, Node 24 in CI and usage examples in the README.
 
 ## Options considered
 
