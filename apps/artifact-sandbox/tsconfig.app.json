@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "../../dist/out-tsc",
+    "types": ["vite/client"]
+  },
+  "exclude": ["src/**/*.test.ts", "src/**/*.spec.ts"],
+  "include": ["src/**/*.ts"]
+}

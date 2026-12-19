@@ -86,6 +86,7 @@ The codebase is strictly divided into **Apps** (deployable units) and **Libs** (
 knowtis/
 ├── apps/                    # Deployable applications
 │   ├── api/                 # Backend (NestJS)
+│   ├── artifact-sandbox/    # Static shim on a separate domain that renders AI-generated HTML (no framework)
 │   ├── backoffice/          # Admin frontend (React) — superadmin/ops surface
 │   ├── mcp/                 # MCP server for AI assistants (Hono, no workspace deps)
 │   └── notes/               # Frontend (React)

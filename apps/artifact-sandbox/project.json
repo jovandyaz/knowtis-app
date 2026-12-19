@@ -1,0 +1,77 @@
+{
+  "name": "artifact-sandbox",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "apps/artifact-sandbox/src",
+  "projectType": "application",
+  "tags": ["type:app", "scope:artifact-sandbox"],
+  "targets": {
+    "build": {
+      "executor": "@nx/vite:build",
+      "outputs": ["{options.outputPath}"],
+      "inputs": [
+        "production",
+        "^production",
+        { "env": "VITE_ARTIFACT_PARENT_ORIGINS" }
+      ],
+      "defaultConfiguration": "production",
+      "options": {
+        "outputPath": "dist/apps/artifact-sandbox"
+      },
+      "configurations": {
+        "development": {
+          "mode": "development"
+        },
+        "production": {
+          "mode": "production"
+        }
+      }
+    },
+    "serve": {
+      "executor": "@nx/vite:dev-server",
+      "defaultConfiguration": "development",
+      "options": {
+        "buildTarget": "artifact-sandbox:build"
+      },
+      "configurations": {
+        "development": {
+          "buildTarget": "artifact-sandbox:build:development",
+          "hmr": true
+        },
+        "production": {
+          "buildTarget": "artifact-sandbox:build:production",
+          "hmr": false
+        }
+      }
+    },
+    "preview": {
+      "executor": "@nx/vite:preview-server",
+      "defaultConfiguration": "production",
+      "options": {
+        "buildTarget": "artifact-sandbox:build"
+      },
+      "configurations": {
+        "development": {
+          "buildTarget": "artifact-sandbox:build:development"
+        },
+        "production": {
+          "buildTarget": "artifact-sandbox:build:production"
+        }
+      }
+    },
+    "test": {
+      "executor": "@nx/vitest:test",
+      "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
+      "options": {
+        "reportsDirectory": "../../coverage/apps/artifact-sandbox",
+        "passWithNoTests": false,
+        "configFile": "apps/artifact-sandbox/vitest.config.ts"
+      }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tools/typecheck-project.sh {projectRoot}"
+      }
+    }
+  }
+}

@@ -60,6 +60,7 @@ apps/
   notes/          React frontend: editor, collaboration, study tools
   backoffice/     Admin surface: users, audit log, AI config and metrics
   mcp/            Standalone MCP server (Hono)
+  artifact-sandbox/  Static shim that renders AI-generated HTML artifacts in an isolated frame
 libs/
   api-client/     Typed HTTP and WebSocket client
   data-access/    React Query hooks and Zod schemas, per domain

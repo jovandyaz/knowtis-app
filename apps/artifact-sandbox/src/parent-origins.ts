@@ -1,0 +1,37 @@
+const LOCAL_NOTES_ORIGIN = 'http://localhost:4200';
+const WEB_PROTOCOLS: readonly string[] = ['http:', 'https:'];
+
+function toExactOrigin(candidate: string): string {
+  const invalid = new Error(
+    `VITE_ARTIFACT_PARENT_ORIGINS: "${candidate}" is not an exact http(s) origin such as https://knowtis.app`
+  );
+  if (!URL.canParse(candidate)) {
+    throw invalid;
+  }
+  const url = new URL(candidate);
+  if (
+    url.origin !== candidate ||
+    !WEB_PROTOCOLS.includes(url.protocol) ||
+    url.hostname.includes('*')
+  ) {
+    throw invalid;
+  }
+  return candidate;
+}
+
+/**
+ * The app origins allowed to connect, from the comma-separated build variable. Unset means local
+ * development against the notes dev server; anything that is not an exact origin fails loudly.
+ */
+export function parseParentOrigins(raw: string | undefined): string[] {
+  const list = raw?.trim() ? raw : LOCAL_NOTES_ORIGIN;
+  const origins = list
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== '')
+    .map(toExactOrigin);
+  if (origins.length === 0) {
+    throw new Error(`VITE_ARTIFACT_PARENT_ORIGINS: "${list}" lists no origin`);
+  }
+  return origins;
+}
