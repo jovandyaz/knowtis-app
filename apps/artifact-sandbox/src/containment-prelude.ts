@@ -8,6 +8,8 @@ const WEBRTC_GLOBALS = [
   'RTCRtpReceiver',
 ];
 const FRAME_TAGS = ['iframe', 'frame', 'object', 'embed'];
+const DECLARATIVE_SHADOW_ROOTS =
+  'template[shadowrootmode], template[shadowroot]';
 const OUTSIDE_POSITIONS = ['beforebegin', 'afterend'];
 
 function lookup(keys: readonly string[]): string {
@@ -17,8 +19,8 @@ function lookup(keys: readonly string[]): string {
 // A frame's about:blank document has a realm of its own, with its own
 // RTCPeerConnection, reachable as soon as the frame is inserted and before any
 // MutationObserver runs. So every API that makes elements from a tag name or from
-// markup refuses frames, or removes them from a tree no frame can load in yet, and
-// the guards only call built-ins captured here, before an artifact can replace them.
+// markup refuses frames, or removes them from a tree no frame can load in yet. A
+// closed shadow root is only reachable from attachShadow, so markup may not declare one.
 /**
  * The first script of every scripted render. It removes the WebRTC constructors, which
  * `connect-src` does not govern, and keeps the artifact from creating a frame whose fresh realm
@@ -45,7 +47,7 @@ export const CONTAINMENT_PRELUDE = `(() => {
   const FRAME_TAG = ${lookup(FRAME_TAGS)};
   const OUTSIDE = ${lookup(OUTSIDE_POSITIONS)};
   const FRAMES = ${JSON.stringify(FRAME_TAGS.join(', '))};
-  const PROBED = FRAMES + ', noscript';
+  const PROBED = FRAMES + ', noscript, ' + ${JSON.stringify(DECLARATIVE_SHADOW_ROOTS)};
   const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
   const getter = (proto, name) => describe(proto, name).get;
   const lower = String.prototype.toLowerCase;
@@ -60,6 +62,11 @@ export const CONTAINMENT_PRELUDE = `(() => {
   const namespaceURI = getter(Element.prototype, 'namespaceURI');
   const templateContent = getter(HTMLTemplateElement.prototype, 'content');
   const shadowHost = getter(ShadowRoot.prototype, 'host');
+  const openShadowRoot = getter(Element.prototype, 'shadowRoot');
+  const attachedRoots = new WeakMap();
+  const rootOf = WeakMap.prototype.get;
+  const keepRoot = WeakMap.prototype.set;
+  const observe = MutationObserver.prototype.observe;
   const listLength = getter(NodeList.prototype, 'length');
   const listItem = NodeList.prototype.item;
   const addedNodes = getter(MutationRecord.prototype, 'addedNodes');
@@ -96,6 +103,16 @@ export const CONTAINMENT_PRELUDE = `(() => {
         findIn(template, selector, visit);
       }
     });
+    const intoShadow = (element) => {
+      const shadow = apply(rootOf, attachedRoots, [element]) ?? apply(openShadowRoot, element, []);
+      if (shadow !== null && shadow !== undefined) {
+        findIn(shadow, selector, visit);
+      }
+    };
+    if (apply(nodeType, root, []) === 1) {
+      intoShadow(root);
+    }
+    each(apply(select, root, ['*']), intoShadow);
   };
   const strip = (node) => findIn(node, FRAMES, (element) => apply(removeElement, element, []));
   const isHtml = (node) => {
@@ -117,6 +134,21 @@ export const CONTAINMENT_PRELUDE = `(() => {
     return result;
   };
   const markup = (value) => (value === null ? '' : toText(value));
+  const observer = new MutationObserver((records) => {
+    for (let index = 0; index < records.length; index += 1) {
+      each(apply(addedNodes, records[index], []), (node) => {
+        if (apply(nodeType, node, []) !== 1) {
+          return;
+        }
+        if (apply(matches, node, [FRAMES])) {
+          apply(removeElement, node, []);
+        } else {
+          strip(node);
+        }
+      });
+    }
+  });
+  const watch = (target) => apply(observe, observer, [target, { childList: true, subtree: true }]);
   const owners = (object, name) => {
     const found = [];
     for (let proto = object; proto !== null; proto = prototypeOf(proto)) {
@@ -144,6 +176,13 @@ export const CONTAINMENT_PRELUDE = `(() => {
     return result;
   };
 
+  watch(live);
+  wrap(Element.prototype, 'attachShadow', (original) => function (init) {
+    const shadow = apply(original, this, [init]);
+    apply(keepRoot, attachedRoots, [this, shadow]);
+    watch(shadow);
+    return shadow;
+  });
   wrap(Document.prototype, 'createElement', (original) => function (name, options) {
     const tag = toText(name);
     if (isFrameTag(tag)) {
@@ -219,18 +258,4 @@ export const CONTAINMENT_PRELUDE = `(() => {
     });
   }
 
-  new MutationObserver((records) => {
-    for (let index = 0; index < records.length; index += 1) {
-      each(apply(addedNodes, records[index], []), (node) => {
-        if (apply(nodeType, node, []) !== 1) {
-          return;
-        }
-        if (apply(matches, node, [FRAMES])) {
-          apply(removeElement, node, []);
-        } else {
-          strip(node);
-        }
-      });
-    }
-  }).observe(live, { childList: true, subtree: true });
 })();`;

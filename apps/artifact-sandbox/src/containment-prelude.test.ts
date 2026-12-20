@@ -189,6 +189,14 @@ describe('frames', () => {
        host.attachShadow({ mode: 'open' }).innerHTML = '<iframe></iframe>'`,
     ],
     [
+      'a declarative shadow root in innerHTML',
+      `document.body.innerHTML = '<div><template shadowrootmode="closed"><p>shadow</p></template></div>'`,
+    ],
+    [
+      'a legacy declarative shadow root in insertAdjacentHTML',
+      `document.body.insertAdjacentHTML('beforeend', '<div><template shadowroot="open"></template></div>')`,
+    ],
+    [
       'another HTML document innerHTML',
       `document.implementation.createHTMLDocument('').body.innerHTML = '<iframe></iframe>'`,
     ],
@@ -301,13 +309,54 @@ describe('frames', () => {
     ).toHaveLength(0);
   });
 
+  it.each(['open', 'closed'])(
+    'removes a frame that reaches a %s shadow root some other way before the next task',
+    async (mode) => {
+      const child = runArtifact(`
+        const host = document.createElement('div');
+        document.body.append(host);
+        window.shadow = host.attachShadow({ mode: '${mode}' });
+      `);
+      const shadow = Reflect.get(child, 'shadow') as ShadowRoot;
+      const foreign = document.createElement('iframe');
+
+      shadow.append(foreign);
+      expect(foreign.parentNode).toBe(shadow);
+
+      await vi.waitFor(() => expect(foreign.parentNode).toBeNull());
+    }
+  );
+
+  it.each([
+    ['itself', false],
+    ['inside another element', true],
+  ])(
+    'removes a frame inside the shadow root of a host that reaches the document %s',
+    async (_case, nested) => {
+      const child = runArtifact('');
+      const host = document.createElement('div');
+      const foreign = document.createElement('iframe');
+      host.attachShadow({ mode: 'open' }).append(foreign);
+      const arriving = nested ? document.createElement('section') : host;
+      if (nested) {
+        arriving.append(host);
+      }
+
+      child.document.body.append(arriving);
+      expect(foreign.parentNode).toBe(host.shadowRoot);
+
+      await vi.waitFor(() => expect(foreign.parentNode).toBeNull());
+    }
+  );
+
   it('removes a frame that reaches the document some other way before the next task', async () => {
     const child = runArtifact('');
     const foreign = document.createElement('iframe');
 
     child.document.body.append(foreign);
+    expect(foreign.parentNode).toBe(child.document.body);
 
-    await vi.waitFor(() => expect(foreign.isConnected).toBe(false));
+    await vi.waitFor(() => expect(foreign.parentNode).toBeNull());
     expect(framesIn(child.document)).toEqual([]);
   });
 

@@ -85,6 +85,18 @@ const FRAMED_MARKUP: [string, string][] = [
     '<svg><foreignObject><iframe></iframe></foreignObject></svg>',
   ],
   [
+    'an iframe in an open declarative shadow root',
+    '<div><template shadowrootmode="open"><iframe srcdoc="x"></iframe></template></div>',
+  ],
+  [
+    'an iframe in a closed declarative shadow root',
+    '<div><template shadowrootmode="closed"><iframe></iframe></template></div>',
+  ],
+  [
+    'an iframe in a legacy declarative shadow root',
+    '<div><template shadowroot="open"><iframe></iframe></template></div>',
+  ],
+  [
     'an embed that only appears once the markup is serialized and parsed again',
     '<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;/mglyph&gt;&lt;embed&#9;src=data:,framed&gt;">',
   ],
@@ -164,6 +176,15 @@ function frames(root: Document | DocumentFragment): Element[] {
     ...root.querySelectorAll(FRAME_SELECTOR),
     ...[...root.querySelectorAll('template')].flatMap((template) =>
       frames(template.content)
+    ),
+  ];
+}
+
+function declarativeRoots(root: Document | DocumentFragment): Element[] {
+  return [
+    ...root.querySelectorAll('template[shadowrootmode], template[shadowroot]'),
+    ...[...root.querySelectorAll('template')].flatMap((template) =>
+      declarativeRoots(template.content)
     ),
   ];
 }
@@ -277,6 +298,28 @@ describe.each(PAGES)('$name loader', ({ html }) => {
     expectHintedArtifactShown();
     expect(frames(childDocument())).toEqual([]);
     expect(Reflect.get(childWindow(), 'framed')).toBeUndefined();
+  });
+
+  it.each([
+    ['an open declarative shadow root', 'shadowrootmode="open"'],
+    ['a closed declarative shadow root', 'shadowrootmode="closed"'],
+    ['a legacy declarative shadow root', 'shadowroot="open"'],
+    [
+      'a declarative shadow root inside a template',
+      'shadowrootmode="open"',
+      '<template>',
+    ],
+  ])('writes the artifact without %s', (_case, attribute, wrapper = '') => {
+    deliver(
+      documentMessage(
+        hintedArtifact(
+          `${wrapper}<div><template ${attribute}><p>shadow</p></template></div>${wrapper === '' ? '' : '</template>'}`
+        )
+      )
+    );
+
+    expectHintedArtifactShown();
+    expect(declarativeRoots(childDocument())).toEqual([]);
   });
 
   it('writes a frameset artifact without its frames', () => {
