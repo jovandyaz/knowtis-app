@@ -42,7 +42,7 @@ That script starts the deploy detached and then polls until the deployment reach
 | `.railway/railway.ts`                  | Railway service config for `knowtis_app` and `knowtis-mcp`: Dockerfile builds, start commands, healthchecks, pre-deploy migrations, restart policy, 10 s draining; `NODE_ENV`, `PORT` and `MCP_ALLOWED_HOSTS` declared, every other variable `preserve()`d |
 | `vercel.json`                          | Notes frontend: build, SPA rewrite, PostHog `/t/*` proxy, security headers and CSP ([rollout](#security-headers-and-the-csp-rollout))                                                                                                                      |
 | `apps/backoffice/vercel.json`          | Backoffice: build, SPA rewrite, security headers                                                                                                                                                                                                           |
-| `apps/artifact-sandbox/vercel.json`    | Artifact sandbox: build, the shim and child CSPs with their `frame-ancestors`, `no-store` on `v1/frame.html` and `v1/child.html`; deployed by the owner, not CI                                                                                            |
+| `apps/artifact-sandbox/vercel.json`    | Artifact sandbox (`knowtis-usercontent`): build, the shim and the two child-page CSPs with their `frame-ancestors`, `no-store` on the three pages; deployed by the owner, not CI                                                                           |
 | `.github/workflows/ci.yml`             | CI pipeline with the four deploy jobs                                                                                                                                                                                                                      |
 | `.github/workflows/railway-config.yml` | Plans `.railway/railway.ts` on PRs touching `.railway/**`, applies the pinned plan on merge                                                                                                                                                                |
 | `.github/workflows/deploy-gate.yml`    | Tests the Railway deploy gate script whenever it changes                                                                                                                                                                                                   |
@@ -124,12 +124,12 @@ The admin backoffice deploys the same way through the `deploy-backoffice` job, g
 
 ### Artifact sandbox (Vercel) — owner-deployed
 
-`apps/artifact-sandbox` holds the two static pages (the shim and the child it frames) that render model-generated HTML artifacts on a separate registrable domain ([ADR 0004](adr/0004-render-model-html-on-a-separate-origin.md)). CI lints, typechecks, tests and builds it like any other project, but no job deploys it and no Vercel project exists yet. The owner's steps, from buying the domain to pointing the notes app at it, are in [`apps/artifact-sandbox/README.md`](../apps/artifact-sandbox/README.md#deploying-owner):
+`apps/artifact-sandbox` holds the static pages (the shim and the two child pages it frames) that render model-generated HTML artifacts on a site of their own ([ADR 0004](adr/0004-render-model-html-on-a-separate-origin.md)). Production is the Vercel project `knowtis-usercontent` (team `startrupers`), expected at `https://knowtis-usercontent.vercel.app`. `vercel.app` is on the Public Suffix List, so that host is a separate site from `knowtis.app` and the refresh cookie never reaches it. The origin is configuration (`VITE_ARTIFACT_SANDBOX_ORIGIN` on the notes side), so moving to an own domain later is a variable and `frame-src` change. CI lints, typechecks, tests and builds the app like any other project, but no job deploys it and the project has no Git connection. The owner's steps are in [`apps/artifact-sandbox/README.md`](../apps/artifact-sandbox/README.md#deploying-owner):
 
-1. Buy the usercontent domain (placeholder `knowtis-usercontent.app`; never a `knowtis.app` subdomain, because the refresh cookie is scoped to `.knowtis.app`).
-2. Create its Vercel project and set `VITE_ARTIFACT_PARENT_ORIGINS=https://knowtis.app` for production.
-3. Deploy with `vercel pull`, `vercel build --prod` and `vercel deploy --prebuilt --prod`, each with `--local-config=apps/artifact-sandbox/vercel.json`.
-4. Attach the domain and check that `v1/frame.html` and `v1/child.html` each answer with one `Content-Security-Policy`, then set `VITE_ARTIFACT_SANDBOX_ORIGIN` on the notes project and the real origin in the root `vercel.json` `frame-src`.
+1. Set `VITE_ARTIFACT_PARENT_ORIGINS=https://knowtis.app` for production on `knowtis-usercontent`, with the Root Directory at the repository root.
+2. Deploy with `vercel pull`, `vercel build --prod` and `vercel deploy --prebuilt --prod`, each with `--local-config=apps/artifact-sandbox/vercel.json`.
+3. Confirm the production URL, then check with `curl -sI` that `v1/frame.html`, `v1/child.html` and `v1/scriptless.html` each answer `200` with exactly one `Content-Security-Policy` and `Cache-Control: no-store`.
+4. Set `VITE_ARTIFACT_SANDBOX_ORIGIN` on the notes project to that URL and put the same origin in the root `vercel.json` `frame-src`.
 
 ---
 
