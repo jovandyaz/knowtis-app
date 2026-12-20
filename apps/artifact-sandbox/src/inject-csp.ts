@@ -5,10 +5,11 @@ import {
   type SandboxResizeMessage,
 } from '@knowtis/shared-types';
 
+// No engine recognises webrtc 'block' yet, so it only takes effect once one ships it.
 const FRAME_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'";
 const SCRIPTLESS_FRAME_CSP =
-  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'";
 
 const CSP_META = `<meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}">`;
 const SCRIPTLESS_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${SCRIPTLESS_FRAME_CSP}">`;

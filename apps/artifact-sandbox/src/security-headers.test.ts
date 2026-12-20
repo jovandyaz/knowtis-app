@@ -56,6 +56,7 @@ const CHILD_CSP_DIRECTIVES: CspDirectives = [
   ['connect-src', ["'none'"]],
   ['form-action', ["'none'"]],
   ['base-uri', ["'none'"]],
+  ['webrtc', ["'block'"]],
   ['frame-ancestors', ["'self'", APP_ORIGIN]],
 ];
 
