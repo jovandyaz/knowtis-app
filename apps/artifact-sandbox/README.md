@@ -1,6 +1,6 @@
 # Artifact sandbox
 
-Static pages that render untrusted, model-generated HTML artifacts away from the app, served from their own site (`https://knowtis-usercontent.vercel.app` in production). The notes app embeds `<sandbox origin>/v1/frame.html`, the shim. The shim renders each artifact in a nested `sandbox` iframe that loads a child page (`v1/child.html`, or `v1/scriptless.html` with scripts off) and whose origin is opaque, so the artifact reaches no cookie, storage, token, app DOM or API. No page holds secrets, makes a network request or uses a framework. Design and threat model: [ADR 0004](../../docs/adr/0004-render-model-html-on-a-separate-origin.md).
+Static pages that render untrusted, model-generated HTML artifacts away from the app, served from their own site (`https://knowtis-usercontent.vercel.app` in production). The notes app embeds `<sandbox origin>/v1/frame.html`, the shim. The shim renders each artifact in a nested `sandbox` iframe that loads a child page (`v1/child.html`, or `v1/scriptless.html` with scripts off) and whose origin is opaque, so the artifact reaches no cookie, storage, token, app DOM or API. No page holds secrets, makes a network request of its own or uses a framework. An artifact's scripts are not entirely cut off: `connect-src 'none'` blocks `fetch`, XHR, WebSocket and beacons, but in Chromium WebRTC still reaches a STUN or TURN server ([ADR 0004](../../docs/adr/0004-render-model-html-on-a-separate-origin.md), residual risks). Design and threat model: [ADR 0004](../../docs/adr/0004-render-model-html-on-a-separate-origin.md).
 
 ## Protocol
 
@@ -50,6 +50,7 @@ How the shim renders:
 - Both child pages (`public/v1/`, copied to the build as is) are the same file: one inline loader. It accepts the first `{ type: 'knowtis-sandbox:document', version: 1, html, nonce }` message whose source is its parent, stops listening, and replaces itself with `html` through `document.open()`, `write()` and `close()`. It ignores every other message. Once the written document has loaded, the loader posts `{ type: 'knowtis-sandbox:written', nonce }` to the shim. It holds the nonce only in its own closure and takes its references to `addEventListener`, `setTimeout` and `document.open/write/close` before any artifact code runs, so an artifact can neither read the nonce nor stop the confirmation by replacing them.
 - Once the child page has loaded, the shim posts it that message (`childDocumentMessage` in `src/bridge-protocol.ts`) with a fresh 128-bit nonce from `crypto.getRandomValues` and target origin `'*'`, since the child's origin is opaque. With `scriptsEnabled` the HTML is `injectFrameRuntime(html)`; without, `injectScriptlessCsp(html)`.
 - `injectCsp` puts the artifact CSP meta tag first in the document's only `<head>`; `injectFrameRuntime` adds, right after it, a script that posts `ready`, `resize` (from a `ResizeObserver` on the root element) and uncaught `error` events to the shim, before any artifact script runs. `injectScriptlessCsp` puts a meta tag whose policy has `script-src 'none'` instead, and no runtime.
+- The artifact policy blocks `fetch`, XHR, WebSocket, beacons and every external subresource. It does not block WebRTC: in Chromium a scripted artifact can still send UDP to a STUN or TURN server, and leak data through the STUN hostname's DNS lookup. CSP's `webrtc` directive is not recognised there. Scripts-off renders cannot do this. The mitigation is open (ADR 0004).
 - Scripts off is held twice. `scriptless.html` is served with a header CSP whose `script-src` allows only the loader, by its SHA-256 hash, so no artifact script, inline handler or `javascript:` URL can run under it; the injected `script-src 'none'` meta blocks them again. The child still needs `allow-scripts`, for the loader.
 - The shim accepts a message as the artifact's only when its source is the current child's window, at most `SANDBOX_MESSAGE_RATE_PER_S` per rolling second, and only `ready`, `resize` or `error` with the right field types. The loader's confirmation is checked first, against the render's nonce, and is never forwarded.
 - Navigation guard: the child page's own `load` triggers the post. After the loader's confirmation, any `load` means the child navigated (or the artifact rewrote its own document): the shim removes it and posts `navigated-away`. Before the confirmation, one more `load` is expected, because engines that follow the spec fire it on `document.close()`, and Chromium does so before the confirmation arrives; a second one is a navigation. A script that aborts its own document (`window.stop()`) or navigates while it is being written leaves no confirmation, so its first navigation is taken for that expected load and not reported. In Chromium the shim's `frame-src 'self'` still blocks it when it leaves the sandbox origin. Scripts-off renders cannot do either.
@@ -74,7 +75,7 @@ The sandbox origin is configuration on the app side (`VITE_ARTIFACT_SANDBOX_ORIG
 CI builds and tests this app but never deploys it, and agents neither link nor deploy it. The Vercel project already exists: `knowtis-usercontent` in the `startrupers` team, empty and without a Git connection. Deploys are manual:
 
 1. Set the production variable `VITE_ARTIFACT_PARENT_ORIGINS=https://knowtis.app` on the project. Keep its Root Directory at the repository root: `vercel.json` builds with `pnpm nx build artifact-sandbox` and serves `dist/apps/artifact-sandbox`. Leave Git unconnected; `vercel.json` also sets `git.deploymentEnabled: false`.
-2. In a fresh clone (`vercel pull` writes `.vercel/` at the repository root, where the notes project is linked), with `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` set to `knowtis-usercontent`:
+2. In a fresh clone (`vercel pull` writes `.vercel/` at the repository root, where the notes project is linked), set `VERCEL_ORG_ID` to the ID of the `startrupers` team (`team_…`) and `VERCEL_PROJECT_ID` to the ID of the `knowtis-usercontent` project (`prj_…`). These are IDs, not names: both appear in the project settings, and as `orgId` and `projectId` in `.vercel/project.json` after `vercel link` in that fresh clone. Then:
 
    ```bash
    pnpm dlx vercel pull --yes --environment=production
@@ -83,5 +84,14 @@ CI builds and tests this app but never deploys it, and agents neither link nor d
    ```
 
 3. Confirm the production URL the deploy reports; it is expected to be `https://knowtis-usercontent.vercel.app`. It must answer without Vercel's Deployment Protection, or no browser can load the frame.
-4. Check each page's headers: `curl -sI https://knowtis-usercontent.vercel.app/v1/frame.html`, `…/v1/child.html` and `…/v1/scriptless.html` must each return `200`, exactly one `Content-Security-Policy` (the shim policy, the artifact policy and the scriptless policy with the loader hash) and `Cache-Control: no-store`.
-5. Point the notes app at it once it renders artifacts: set `VITE_ARTIFACT_SANDBOX_ORIGIN` to the confirmed URL on the notes Vercel project and put the same origin in the root `vercel.json` `frame-src`.
+4. Confirm the production build has `VITE_ARTIFACT_PARENT_ORIGINS`. An unset variable still builds, with the local default `http://localhost:4200`, and that shim would refuse the app. The shim's script passes the configured list as a quoted literal, which a build without the variable does not contain:
+
+   ```bash
+   SANDBOX=https://knowtis-usercontent.vercel.app
+   curl -s "$SANDBOX$(curl -s "$SANDBOX/v1/frame.html" | grep -o '/assets/frame-[^"]*\.js')" | grep -c '"https://knowtis.app"'
+   ```
+
+   It must print at least `1`. Once the notes app embeds the sandbox, also check that an artifact renders on `https://knowtis.app`: the shim answers `ready` only to a listed origin.
+
+5. Check each page's headers: `curl -sI https://knowtis-usercontent.vercel.app/v1/frame.html`, `…/v1/child.html` and `…/v1/scriptless.html` must each return `200`, exactly one `Content-Security-Policy` (the shim policy, the artifact policy and the scriptless policy with the loader hash) and `Cache-Control: no-store`.
+6. Point the notes app at it once it renders artifacts: set `VITE_ARTIFACT_SANDBOX_ORIGIN` to the confirmed URL on the notes Vercel project and put the same origin in the root `vercel.json` `frame-src`.

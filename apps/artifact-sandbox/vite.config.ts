@@ -6,8 +6,8 @@ import { defineConfig, loadEnv } from 'vite';
 import { parseParentOrigins } from './src/parent-origins';
 
 export default defineConfig(({ mode }) => {
-  // Throws on a malformed list, so a bad deploy fails at build time rather
-  // than shipping a shim that no app can connect to.
+  // A malformed list fails the build here, but an unset one still builds with
+  // the local default, so the owner's deploy steps check the production value.
   parseParentOrigins(
     loadEnv(mode, __dirname, 'VITE_').VITE_ARTIFACT_PARENT_ORIGINS
   );

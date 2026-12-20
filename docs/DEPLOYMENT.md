@@ -128,7 +128,7 @@ The admin backoffice deploys the same way through the `deploy-backoffice` job, g
 
 1. Set `VITE_ARTIFACT_PARENT_ORIGINS=https://knowtis.app` for production on `knowtis-usercontent`, with the Root Directory at the repository root.
 2. Deploy with `vercel pull`, `vercel build --prod` and `vercel deploy --prebuilt --prod`, each with `--local-config=apps/artifact-sandbox/vercel.json`.
-3. Confirm the production URL, then check with `curl -sI` that `v1/frame.html`, `v1/child.html` and `v1/scriptless.html` each answer `200` with exactly one `Content-Security-Policy` and `Cache-Control: no-store`.
+3. Confirm the production URL and that the shim was built with `VITE_ARTIFACT_PARENT_ORIGINS` (an unset variable still builds, for `localhost` only; the README gives the check). Then check with `curl -sI` that `v1/frame.html`, `v1/child.html` and `v1/scriptless.html` each answer `200` with exactly one `Content-Security-Policy` and `Cache-Control: no-store`.
 4. Set `VITE_ARTIFACT_SANDBOX_ORIGIN` on the notes project to that URL and put the same origin in the root `vercel.json` `frame-src`.
 
 ---
