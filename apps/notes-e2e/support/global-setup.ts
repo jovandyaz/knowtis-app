@@ -10,6 +10,10 @@ import { workspaceRoot } from '@nx/devkit';
 import postgres from 'postgres';
 
 import { BCRYPT_ROUNDS, E2E, E2E_PORT } from './environment';
+import {
+  serveArtifactSandbox,
+  type ArtifactSandboxServer,
+} from './sandbox-server';
 
 async function requireFreePort(port: number): Promise<void> {
   await new Promise<void>((done, reject) => {
@@ -40,7 +44,13 @@ async function seedFeatureFlags(): Promise<void> {
 
 export default async function globalSetup() {
   // Nest and Vite can load files even when the child environment is allowlisted.
-  for (const directory of ['', 'apps/api', 'apps/notes', 'apps/notes-e2e']) {
+  for (const directory of [
+    '',
+    'apps/api',
+    'apps/notes',
+    'apps/notes-e2e',
+    'apps/artifact-sandbox',
+  ]) {
     const files = await readdir(resolve(workspaceRoot, directory));
     const dotenv = files.find(
       (name) =>
@@ -87,11 +97,14 @@ export default async function globalSetup() {
     VITE_API_URL: E2E.apiA,
     VITE_WS_URL: E2E.websocketA,
     VITE_COLLABORATION_MODE: 'websocket',
+    VITE_ARTIFACT_SANDBOX_ORIGIN: E2E.sandbox,
+    VITE_ARTIFACT_PARENT_ORIGINS: E2E.frontend,
   };
   const children: ChildProcess[] = [];
   const logStreams: ReturnType<typeof createWriteStream>[] = [];
   let cleanupStarted = false;
   let composeStarted = false;
+  let sandbox: ArtifactSandboxServer | null = null;
 
   function start(name: string, command: string, args: string[], extra = {}) {
     const log = createWriteStream(resolve(output, `${name}.log`), {
@@ -152,6 +165,7 @@ export default async function globalSetup() {
       return;
     }
     cleanupStarted = true;
+    await sandbox?.close();
     for (const child of children.toReversed()) {
       if (child.exitCode !== null || child.signalCode !== null) {
         continue;
@@ -216,13 +230,31 @@ export default async function globalSetup() {
         '-t',
         'build',
         '-p',
-        'api,notes',
+        'api,notes,artifact-sandbox',
         '--configuration=production',
         '--parallel=1',
         '--skip-nx-cache',
       ],
       { NODE_ENV: 'production' }
     );
+    await run(
+      'sandbox-canary-host',
+      'pnpm',
+      [
+        'exec',
+        'vite',
+        'build',
+        '--config',
+        'apps/notes-e2e/support/sandbox-host/vite.config.ts',
+      ],
+      { NODE_ENV: 'production' }
+    );
+    sandbox = await serveArtifactSandbox({
+      root: resolve(workspaceRoot, 'dist/apps/artifact-sandbox'),
+      vercelConfig: resolve(workspaceRoot, 'apps/artifact-sandbox/vercel.json'),
+      appOrigin: E2E.frontend,
+      port: E2E_PORT.sandbox,
+    });
     const apiA = start('api-a', process.execPath, ['dist/apps/api/main.js'], {
       PORT: String(E2E_PORT.apiA),
     });

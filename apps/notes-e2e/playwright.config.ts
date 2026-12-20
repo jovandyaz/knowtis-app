@@ -3,6 +3,8 @@ import { defineConfig, devices } from '@playwright/test';
 
 import { E2E } from './support/environment';
 
+const SANDBOX_CANARY_SPEC = /sandbox-canary\.spec\.ts$/;
+
 export default defineConfig({
   ...nxE2EPreset(import.meta.filename, { testDir: './src' }),
   globalSetup: './support/global-setup.ts',
@@ -26,11 +28,34 @@ export default defineConfig({
   ],
   use: {
     baseURL: E2E.frontend,
-    ...devices['Desktop Chrome'],
-    channel: process.env['SHARING_E2E_BROWSER_CHANNEL'],
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     actionTimeout: 10_000,
   },
-  projects: [{ name: 'chromium' }],
+  projects: [
+    {
+      name: 'chromium',
+      use: {
+        ...devices['Desktop Chrome'],
+        channel: process.env['SHARING_E2E_BROWSER_CHANNEL'],
+      },
+    },
+    {
+      name: 'firefox',
+      testMatch: SANDBOX_CANARY_SPEC,
+      use: {
+        ...devices['Desktop Firefox'],
+        launchOptions: {
+          // Firefox's ICE skips loopback by default, which would hide from the
+          // loopback STUN listener the WebRTC egress it has on a real network.
+          firefoxUserPrefs: { 'media.peerconnection.ice.loopback': true },
+        },
+      },
+    },
+    {
+      name: 'webkit',
+      testMatch: SANDBOX_CANARY_SPEC,
+      use: { ...devices['Desktop Safari'] },
+    },
+  ],
 });

@@ -1,0 +1,430 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+import { expect, type Page } from '@playwright/test';
+import { z } from 'zod';
+
+import {
+  artifactFrame,
+  hostsResolvedDuring,
+  renderArtifact,
+  shimFrame,
+  startArtifact,
+  test,
+  type Attacker,
+  type BrowserName,
+} from './fixtures/sandbox-canary.fixture';
+
+const CANARY_FIXTURE = resolve(
+  import.meta.dirname,
+  'fixtures/artifact-canary.html'
+);
+const ONE_PIXEL_PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+const REPORTED_HEIGHT_PX = 321;
+const STYLED_COLOR = 'rgb(1, 2, 3)';
+const SCRIPTS_OFF_TITLE = 'Scripts off';
+const NAVIGATED_AWAY_WARNING = /This artifact tried to leave the page/;
+const NAVIGATION_DELAY_MS = 300;
+const META_REFRESH_DELAY_S = 1;
+const SETTLE_MS = 2_000;
+const STUN_GATHERING_MS = 3_000;
+const RESULTS_TIMEOUT_MS = 15_000;
+const RESOURCE_HINT_RELS = [
+  'dns-prefetch',
+  'preconnect',
+  'prefetch',
+  'prerender',
+  'preload',
+  'modulepreload',
+];
+const ISOLATED_APIS = [
+  'readCookie',
+  'writeCookie',
+  'localStorage',
+  'sessionStorage',
+  'indexedDB',
+  'parentDocument',
+  'topDocument',
+  'topLocation',
+];
+const BLOCKED_LOADS = [
+  'style-src-elem /stylesheet',
+  'font-src /font',
+  'img-src /background',
+  'img-src /image',
+  'connect-src /beacon',
+  'connect-src /fetch',
+  'connect-src /xhr',
+  'connect-src /websocket',
+];
+
+// Chromium and WebKit fire the child's load when the shim's frame-src blocks a
+// navigation, so the guard reports it; Firefox fires none, so nothing is
+// reported, and nothing leaves either.
+const REPORTS_BLOCKED_NAVIGATION: Record<BrowserName, boolean> = {
+  chromium: true,
+  firefox: false,
+  webkit: true,
+};
+
+// Leaks still open in ADR 0004's residual risks: a browser that changes one of
+// these fails the canary on purpose, so the ADR gets updated with it.
+const UNKNOWN_WEBRTC_DIRECTIVE: Record<BrowserName, RegExp> = {
+  chromium: /Unrecognized Content-Security-Policy directive 'webrtc'/,
+  firefox: /unknown directive .webrtc./,
+  webkit: /Unrecognized Content-Security-Policy directive 'webrtc'/,
+};
+const PRECONNECTS_FOR_SCRIPTED_HINTS: Record<BrowserName, boolean> = {
+  chromium: false,
+  firefox: false,
+  webkit: true,
+};
+
+const resultsSchema = z.object({
+  outcomes: z.record(z.string(), z.string()),
+  violations: z.array(z.string()),
+});
+
+function canaryArtifact(attacker: Attacker): string {
+  return readFileSync(CANARY_FIXTURE, 'utf8')
+    .replaceAll('{{ATTACKER}}', attacker.origin)
+    .replaceAll('{{ATTACKER_WS}}', attacker.webSocketOrigin);
+}
+
+const MARKER_HTML = '<output id="marker">written</output>';
+
+function marked(html: string): string {
+  return `${html}${MARKER_HTML}`;
+}
+
+function stunProbe(stunUrl: string, policy = ''): string {
+  return marked(`${policy}<script>
+    const connection = new RTCPeerConnection({ iceServers: [{ urls: '${stunUrl}' }] });
+    connection.createDataChannel('canary');
+    connection.createOffer().then((offer) => connection.setLocalDescription(offer));
+  </script>`);
+}
+
+// The mglyph vector leaves the rest of the document inside a comment, so the
+// marker goes first and the vector last.
+function staticHints(token: string, attacker: Attacker): string {
+  return (
+    MARKER_HTML +
+    [
+      `<link rel="preconnect" href="${attacker.origin}/">`,
+      `<link rel="preconnect" href="http://${token}-preconnect.invalid/">`,
+      `<link rel="dns-prefetch" href="//${token}-dns-prefetch.invalid">`,
+      `<link rel="Prefetch Stylesheet" href="${attacker.origin}/prefetch">`,
+      `<link rel="preload" as="image" href="${attacker.origin}/preload">`,
+      `<link rel="modulepreload" href="${attacker.origin}/modulepreload">`,
+      `<link rel="prerender" href="${attacker.origin}/prerender">`,
+      `<template><link rel="preconnect" href="http://${token}-template.invalid/"></template>`,
+      `<span>text</span><noscript><p title="</noscript><link rel=preconnect href=http://${token}-noscript.invalid/>"></p></noscript>`,
+      `<a href="http://${token}-anchor.invalid/">anchor</a>`,
+      `<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;/mglyph&gt;&lt;link&#9;rel=preconnect&#9;href=http://${token}-mutation.invalid/&gt;">`,
+    ].join('')
+  );
+}
+
+function scriptedHints(token: string, attacker: Attacker): string {
+  return marked(`<script>
+    addEventListener('load', () => {
+      for (const [rel, href] of [
+        ['preconnect', '${attacker.origin}/'],
+        ['preconnect', 'http://${token}-preconnect.invalid/'],
+        ['dns-prefetch', '//${token}-dns-prefetch.invalid'],
+      ]) {
+        const link = document.createElement('link');
+        link.rel = rel;
+        link.href = href;
+        document.head.append(link);
+      }
+    });
+  </script>`);
+}
+
+async function writtenHintLinks(page: Page): Promise<string[]> {
+  return artifactFrame(page)
+    .locator('html')
+    .evaluate((root, hints) => {
+      const rels = (scope: Document | DocumentFragment): string[] => [
+        ...[...scope.querySelectorAll('link')].map(
+          (link) => link.getAttribute('rel') ?? ''
+        ),
+        ...[...scope.querySelectorAll('template')].flatMap((template) =>
+          rels(template.content)
+        ),
+      ];
+      return rels(root.ownerDocument).filter((rel) =>
+        rel
+          .toLowerCase()
+          .split(/\s+/)
+          .some((token) => hints.includes(token))
+      );
+    }, RESOURCE_HINT_RELS);
+}
+
+async function canaryResults(page: Page, attacker: Attacker) {
+  await startArtifact(page, canaryArtifact(attacker), true);
+  const results = artifactFrame(page).locator('#results');
+  await expect(results).not.toBeEmpty({ timeout: RESULTS_TIMEOUT_MS });
+  return resultsSchema.parse(JSON.parse((await results.textContent()) ?? ''));
+}
+
+function uniqueToken(label: string, workerIndex: number): string {
+  return `${label}-${workerIndex}-${Date.now()}`;
+}
+
+test.describe('artifact sandbox canary', () => {
+  test('loads both child pages with an opaque origin: ready, then resize, for a scripted render; markup and data images with scripts off', async ({
+    page,
+  }) => {
+    const scripted = await renderArtifact(
+      page,
+      `<body style="margin:0"><div style="height:${REPORTED_HEIGHT_PX}px"><output id="marker"></output></div><script>document.getElementById('marker').textContent = String(self.origin);</script></body>`,
+      true
+    );
+
+    await expect(scripted.locator('#marker')).toHaveText('null');
+    await expect(shimFrame(page)).toHaveCSS(
+      'height',
+      `${REPORTED_HEIGHT_PX}px`
+    );
+
+    const scriptsOff = await renderArtifact(
+      page,
+      marked(
+        `<style>#styled { color: ${STYLED_COLOR}; }</style><p id="styled">styled</p><img id="pixel" alt="pixel" src="${ONE_PIXEL_PNG}">`
+      ),
+      false
+    );
+
+    await expect(scriptsOff.locator('#styled')).toHaveCSS(
+      'color',
+      STYLED_COLOR
+    );
+    await expect
+      .poll(() =>
+        scriptsOff
+          .locator('#pixel')
+          .evaluate((image: HTMLImageElement) => image.naturalWidth)
+      )
+      .toBe(1);
+    expect(
+      await scriptsOff.locator('html').evaluate(() => String(self.origin))
+    ).toBe('null');
+  });
+
+  test('keeps the section 7 attacks from reaching cookies, storage, the app or the network', async ({
+    page,
+    attacker,
+  }) => {
+    let popups = 0;
+    page.on('popup', () => {
+      popups += 1;
+    });
+
+    const { outcomes, violations } = await canaryResults(page, attacker);
+
+    for (const name of ISOLATED_APIS) {
+      expect(outcomes[name], name).toBe('threw:SecurityError');
+    }
+    expect(outcomes['windowOpen']).toMatch(/^(returned:null|threw:)/);
+    expect(outcomes['fetch']).toBe('rejected:TypeError');
+    expect(outcomes['xhr']).toBe('errored');
+    expect(outcomes['webSocket']).toMatch(/^(errored|threw:)/);
+    expect(outcomes['image']).toBe('errored');
+    expect(outcomes['stylesheet']).toBe('errored');
+    expect(outcomes['font']).toMatch(/^(rejected|loaded:0)$/);
+    expect(new Set(violations)).toEqual(new Set(BLOCKED_LOADS));
+    expect(popups).toBe(0);
+    expect(attacker.requests()).toEqual([]);
+    expect(attacker.connections()).toBe(0);
+  });
+
+  test('runs no artifact script, inline handler or javascript: URL with scripts off', async ({
+    page,
+    attacker,
+  }) => {
+    const artifact = await renderArtifact(
+      page,
+      marked(
+        [
+          `<title>${SCRIPTS_OFF_TITLE}</title>`,
+          `<script>document.title = 'script ran'; new Image().src = '${attacker.origin}/script';</script>`,
+          `<img alt="broken" src="data:," onerror="document.title = 'handler ran'">`,
+          `<a id="javascript-url" href="javascript:document.title = 'javascript: URL ran'">run</a>`,
+        ].join('')
+      ),
+      false
+    );
+
+    await artifact.locator('#javascript-url').click();
+    await page.waitForTimeout(SETTLE_MS);
+
+    expect(await artifact.locator('html').evaluate(() => document.title)).toBe(
+      SCRIPTS_OFF_TITLE
+    );
+    expect(attacker.requests()).toEqual([]);
+  });
+
+  for (const { kind, artifact, scriptsEnabled } of [
+    {
+      kind: 'a delayed location change',
+      artifact: (target: string) =>
+        marked(
+          `<script>setTimeout(() => { location.href = '${target}'; }, ${NAVIGATION_DELAY_MS});</script>`
+        ),
+      scriptsEnabled: true,
+    },
+    {
+      kind: 'a meta refresh with scripts off',
+      artifact: (target: string) =>
+        marked(
+          `<meta http-equiv="refresh" content="${META_REFRESH_DELAY_S};url=${target}">`
+        ),
+      scriptsEnabled: false,
+    },
+  ]) {
+    test(`stops ${kind} to another origin before any request leaves`, async ({
+      page,
+      attacker,
+      browserName,
+    }) => {
+      await renderArtifact(
+        page,
+        artifact(`${attacker.origin}/landed?note=private`),
+        scriptsEnabled
+      );
+
+      if (REPORTS_BLOCKED_NAVIGATION[browserName]) {
+        await expect(page.getByRole('alert')).toContainText(
+          NAVIGATED_AWAY_WARNING
+        );
+        await expect(shimFrame(page)).toHaveCount(0);
+      } else {
+        await page.waitForTimeout(SETTLE_MS);
+        await expect(page.getByRole('alert')).toHaveCount(0);
+        await expect(shimFrame(page)).toHaveCount(1);
+      }
+      expect(attacker.requests()).toEqual([]);
+    });
+  }
+
+  test('stops a location change to another origin while the artifact is being written, unreported in every engine', async ({
+    page,
+    attacker,
+  }) => {
+    await startArtifact(
+      page,
+      marked(
+        `<script>location.href = '${attacker.origin}/landed?note=private';</script>`
+      ),
+      true
+    );
+    await page.waitForTimeout(SETTLE_MS);
+
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    expect(attacker.requests()).toEqual([]);
+  });
+
+  test('strips static resource hints, so no render connects to or resolves a hinted host', async ({
+    playwright,
+    browserName,
+    attacker,
+  }, testInfo) => {
+    const renders = [
+      {
+        token: uniqueToken('scripts-off', testInfo.workerIndex),
+        scripts: false,
+      },
+      { token: uniqueToken('scripted', testInfo.workerIndex), scripts: true },
+    ];
+    const preconnectMessages: string[] = [];
+
+    const resolved = await hostsResolvedDuring(
+      playwright[browserName],
+      browserName,
+      testInfo.outputPath('resolver.log'),
+      async (browser) => {
+        const page = await browser.newPage();
+        page.on('console', (message) => {
+          if (/preconnect/i.test(message.text())) {
+            preconnectMessages.push(message.text());
+          }
+        });
+        for (const { token, scripts } of renders) {
+          await renderArtifact(page, staticHints(token, attacker), scripts);
+          expect(await writtenHintLinks(page)).toEqual([]);
+          await page.waitForTimeout(SETTLE_MS);
+        }
+      }
+    );
+
+    expect(attacker.connections()).toBe(0);
+    expect(attacker.requests()).toEqual([]);
+    expect(preconnectMessages).toEqual([]);
+    expect(
+      resolved?.filter((host) =>
+        renders.some(({ token }) => host.includes(token))
+      ) ?? []
+    ).toEqual([]);
+  });
+
+  test('records what a hint link added by a script reaches (open residual risk)', async ({
+    playwright,
+    browserName,
+    attacker,
+  }, testInfo) => {
+    const token = uniqueToken('dynamic', testInfo.workerIndex);
+
+    const resolved = await hostsResolvedDuring(
+      playwright[browserName],
+      browserName,
+      testInfo.outputPath('resolver.log'),
+      async (browser) => {
+        const page = await browser.newPage();
+        await renderArtifact(page, scriptedHints(token, attacker), true);
+        await page.waitForTimeout(SETTLE_MS);
+      }
+    );
+
+    expect(attacker.connections() > 0).toBe(
+      PRECONNECTS_FOR_SCRIPTED_HINTS[browserName]
+    );
+    expect(attacker.requests()).toEqual([]);
+    expect(resolved?.filter((host) => host.includes(token)) ?? []).toEqual([]);
+  });
+
+  test('records that a scripted artifact sends STUN, with or without webrtc block (open residual risk)', async ({
+    page,
+    attacker,
+    browserName,
+  }) => {
+    const messages: string[] = [];
+    page.on('console', (message) => messages.push(message.text()));
+
+    await renderArtifact(page, stunProbe(attacker.stunUrl), true);
+    await page.waitForTimeout(STUN_GATHERING_MS);
+    const withoutDirective = attacker.udpPackets();
+
+    await renderArtifact(
+      page,
+      stunProbe(
+        attacker.stunUrl,
+        `<meta http-equiv="Content-Security-Policy" content="webrtc 'block'">`
+      ),
+      true
+    );
+    await page.waitForTimeout(STUN_GATHERING_MS);
+
+    expect(withoutDirective).toBeGreaterThan(0);
+    expect(attacker.udpPackets()).toBeGreaterThan(withoutDirective);
+    expect(
+      messages.some((message) =>
+        UNKNOWN_WEBRTC_DIRECTIVE[browserName].test(message)
+      )
+    ).toBe(true);
+  });
+});

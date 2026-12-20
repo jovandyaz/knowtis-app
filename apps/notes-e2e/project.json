@@ -4,7 +4,7 @@
   "sourceRoot": "apps/notes-e2e/src",
   "projectType": "application",
   "tags": ["type:app", "scope:notes"],
-  "implicitDependencies": ["notes", "api"],
+  "implicitDependencies": ["notes", "api", "artifact-sandbox"],
   "targets": {
     "e2e": {
       "executor": "@nx/playwright:playwright",
