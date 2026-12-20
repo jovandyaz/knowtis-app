@@ -137,6 +137,19 @@ function fromChild(
   );
 }
 
+function confirm(frame: HTMLIFrameElement, nonce: string): void {
+  fromChild(writtenMessage(nonce), frame.contentWindow);
+}
+
+async function confirmedRender(
+  port: NodeMessagePort,
+  scriptsEnabled = true
+): Promise<HTMLIFrameElement> {
+  const { frame, nonce } = await renderAndPost(port, scriptsEnabled);
+  confirm(frame, nonce);
+  return frame;
+}
+
 beforeEach(() => {
   clock = 0;
   shim = startShim({
@@ -273,8 +286,8 @@ describe('render and stop', () => {
 describe('messages from the child', () => {
   it('ignores messages whose source is not the current child', async () => {
     const port = connected();
-    const stale = (await render(port, '<p>one</p>')).contentWindow;
-    await render(port, '<p>two</p>');
+    const stale = (await confirmedRender(port)).contentWindow;
+    await confirmedRender(port);
 
     fromChild({ type: 'resize', height: 10 }, window);
     fromChild({ type: 'resize', height: 20 }, null);
@@ -286,7 +299,7 @@ describe('messages from the child', () => {
 
   it('clamps resize to 4000 px and applies it to the child frame', async () => {
     const port = connected();
-    const frame = await render(port);
+    const frame = await confirmedRender(port);
 
     fromChild({ type: 'resize', height: 5000 });
 
@@ -296,7 +309,7 @@ describe('messages from the child', () => {
 
   it("forwards the child's errors but not its ready, which the app already had on connect", async () => {
     const port = connected();
-    await render(port);
+    await confirmedRender(port);
 
     fromChild({ type: 'ready' });
     fromChild({ type: 'error', message: 'boom' });
@@ -307,7 +320,7 @@ describe('messages from the child', () => {
 
   it('drops child messages beyond 20 in a rolling second', async () => {
     const port = connected();
-    await render(port);
+    await confirmedRender(port);
 
     for (let height = 1; height <= 25; height += 1) {
       fromChild({ type: 'resize', height });
@@ -320,13 +333,40 @@ describe('messages from the child', () => {
     expect(firstSecond.at(-1)).toEqual({ type: 'resize', height: 20 });
     expect(received(port)).toEqual([{ type: 'resize', height: 26 }]);
   });
+
+  describe.each(PAGE_KINDS)('%s', (_kind, _path, scriptsEnabled) => {
+    it("relays nothing from a child until it confirms this render's nonce, as a document that replaced the written one before confirming cannot", async () => {
+      const port = connected();
+      const { frame, nonce } = await renderAndPost(port, scriptsEnabled);
+
+      load(frame);
+      fromChild({ type: 'resize', height: 10 });
+      fromChild({ type: 'error', message: 'before' });
+      confirm(frame, 'f'.repeat(32));
+      fromChild({ type: 'error', message: 'wrong nonce' });
+      expect(received(port)).toEqual([]);
+      expect(frame.style.height).toBe('');
+
+      confirm(frame, nonce);
+      fromChild({ type: 'resize', height: 20 });
+      expect(received(port)).toEqual([{ type: 'resize', height: 20 }]);
+    });
+
+    it('relays nothing more from a frame once a load after its confirmation removed it', async () => {
+      const port = connected();
+      const frame = await confirmedRender(port, scriptsEnabled);
+      const navigated = childWindow(frame);
+
+      load(frame);
+      fromChild({ type: 'resize', height: 10 }, navigated);
+      fromChild({ type: 'error', message: 'after' }, navigated);
+
+      expect(received(port)).toEqual([{ type: 'navigated-away' }]);
+    });
+  });
 });
 
 describe('navigation guard', () => {
-  function confirm(frame: HTMLIFrameElement, nonce: string): void {
-    fromChild(writtenMessage(nonce), frame.contentWindow);
-  }
-
   function expectKept(port: NodeMessagePort, frame: HTMLIFrameElement): void {
     expect(frame.isConnected).toBe(true);
     expect(received(port)).toEqual([]);

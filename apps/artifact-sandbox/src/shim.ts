@@ -124,7 +124,7 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
       current.written = true;
       return;
     }
-    if (!current.withinRate()) {
+    if (!current.written || !current.withinRate()) {
       return;
     }
     const message = parseChildMessage(data);

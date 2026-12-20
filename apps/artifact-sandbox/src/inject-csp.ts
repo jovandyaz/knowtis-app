@@ -1,7 +1,8 @@
-import type {
-  SandboxErrorMessage,
-  SandboxReadyMessage,
-  SandboxResizeMessage,
+import {
+  SANDBOX_MESSAGE_RATE_PER_S,
+  type SandboxErrorMessage,
+  type SandboxReadyMessage,
+  type SandboxResizeMessage,
 } from '@knowtis/shared-types';
 
 const FRAME_CSP =
@@ -19,17 +20,33 @@ const ERROR_TYPE: SandboxErrorMessage['type'] = 'error';
 // The parent is always the shim, and a sandboxed child cannot navigate it, so
 // the target origin needs no pinning. It is captured up front because an
 // artifact's own top-level `let parent` would shadow the global for later calls.
+// The shim relays nothing before the loader's confirmation, which the loader's
+// load listener queues first, so the runtime holds its reports until a task after load.
 const FRAME_RUNTIME_SCRIPT = `<script>(() => {
   const shim = window.parent;
   const root = document.documentElement;
+  const later = window.setTimeout.bind(window);
+  const held = [];
+  let relaying = false;
   const post = (message) => shim.postMessage(message, '*');
-  post(${JSON.stringify(READY)});
-  new ResizeObserver(() => {
-    post({ type: ${JSON.stringify(RESIZE_TYPE)}, height: Math.ceil(root.getBoundingClientRect().height) });
-  }).observe(root);
+  const report = (message) => {
+    if (relaying) {
+      post(message);
+    } else if (held.length < ${SANDBOX_MESSAGE_RATE_PER_S}) {
+      held.push(message);
+    }
+  };
   addEventListener('error', (event) => {
-    post({ type: ${JSON.stringify(ERROR_TYPE)}, message: String(event.message) });
+    report({ type: ${JSON.stringify(ERROR_TYPE)}, message: String(event.message) });
   });
+  addEventListener('load', () => later(() => {
+    relaying = true;
+    post(${JSON.stringify(READY)});
+    held.splice(0).forEach(post);
+    new ResizeObserver(() => {
+      post({ type: ${JSON.stringify(RESIZE_TYPE)}, height: Math.ceil(root.getBoundingClientRect().height) });
+    }).observe(root);
+  }, 0), { capture: true, once: true });
 })();</script>`;
 
 /**

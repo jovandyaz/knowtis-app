@@ -101,7 +101,13 @@ describe('injectFrameRuntime', () => {
     }
   );
 
-  it('posts ready once, the document height on every resize, and uncaught errors to the parent', () => {
+  it('posts nothing until the written document has loaded, then ready, the errors it held, and the document height on every resize', async () => {
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    if (frame.contentWindow === null) {
+      throw new Error('the child frame has no window');
+    }
+    const child = frame.contentWindow as Window & typeof globalThis;
     const observers: FakeResizeObserver[] = [];
     class FakeResizeObserver {
       readonly observe = vi.fn();
@@ -113,23 +119,37 @@ describe('injectFrameRuntime', () => {
         observers.push(this);
       }
     }
-    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
-    vi.spyOn(document.documentElement, 'getBoundingClientRect').mockReturnValue(
-      DOMRect.fromRect({ height: 321.4 })
+    Reflect.set(child, 'ResizeObserver', FakeResizeObserver);
+    vi.spyOn(
+      child.HTMLElement.prototype,
+      'getBoundingClientRect'
+    ).mockReturnValue(DOMRect.fromRect({ height: 321.4 }));
+    const post = vi.spyOn(child.parent, 'postMessage').mockReturnValue();
+
+    child.document.open();
+    child.document.write(injectFrameRuntime('<p>x</p>'));
+    child.dispatchEvent(new child.ErrorEvent('error', { message: 'boom' }));
+    expect(post).not.toHaveBeenCalled();
+    expect(observers).toHaveLength(0);
+    child.document.close();
+
+    await vi.waitFor(() =>
+      expect(post.mock.calls).toEqual([
+        [{ type: 'ready' }, '*'],
+        [{ type: 'error', message: 'boom' }, '*'],
+      ])
     );
-    const post = vi.spyOn(window.parent, 'postMessage').mockReturnValue();
-    const runtime = parse(injectFrameRuntime('<p>x</p>')).head.children[1];
-
-    new Function(runtime?.textContent ?? '')();
     const [observer] = observers;
-    expect(observer?.observe).toHaveBeenCalledWith(document.documentElement);
+    expect(observer?.observe).toHaveBeenCalledWith(
+      child.document.documentElement
+    );
     observer?.callback([], observer);
-    window.dispatchEvent(new ErrorEvent('error', { message: 'boom' }));
+    child.dispatchEvent(new child.ErrorEvent('error', { message: 'later' }));
 
-    expect(post.mock.calls).toEqual([
-      [{ type: 'ready' }, '*'],
+    expect(post.mock.calls.slice(2)).toEqual([
       [{ type: 'resize', height: 322 }, '*'],
-      [{ type: 'error', message: 'boom' }, '*'],
+      [{ type: 'error', message: 'later' }, '*'],
     ]);
+    frame.remove();
   });
 });
