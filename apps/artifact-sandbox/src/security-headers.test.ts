@@ -31,6 +31,10 @@ const CHILD_PATH = '/v1/child.html';
 const SCRIPTLESS_PATH = '/v1/scriptless.html';
 const CSP_HEADER = 'Content-Security-Policy';
 const APP_ORIGIN = 'https://knowtis.app';
+const DNS_PREFETCH_OFF: VercelHeader = {
+  key: 'X-DNS-Prefetch-Control',
+  value: 'off',
+};
 
 const SHIM_CSP_DIRECTIVES: CspDirectives = [
   ['default-src', ["'none'"]],
@@ -104,7 +108,7 @@ function without(policy: CspDirectives, ...names: string[]): CspDirectives {
 }
 
 describe('artifact sandbox security headers (apps/artifact-sandbox/vercel.json)', () => {
-  it('sends exactly these rules: no-referrer and nosniff everywhere, the shim CSP everywhere but the two child pages, each child page its own CSP, and no-store on all three pages', () => {
+  it('sends exactly these rules: no-referrer and nosniff everywhere, the shim CSP everywhere but the two child pages, each child page its own CSP and DNS prefetching off, and no-store on all three pages', () => {
     expect(headerRules()).toEqual([
       {
         source: ALL_ROUTES_SOURCE,
@@ -125,6 +129,7 @@ describe('artifact sandbox security headers (apps/artifact-sandbox/vercel.json)'
         source: CHILD_PATH,
         headers: [
           { key: CSP_HEADER, value: expect.any(String) },
+          DNS_PREFETCH_OFF,
           { key: 'Cache-Control', value: 'no-store' },
         ],
       },
@@ -132,6 +137,7 @@ describe('artifact sandbox security headers (apps/artifact-sandbox/vercel.json)'
         source: SCRIPTLESS_PATH,
         headers: [
           { key: CSP_HEADER, value: expect.any(String) },
+          DNS_PREFETCH_OFF,
           { key: 'Cache-Control', value: 'no-store' },
         ],
       },

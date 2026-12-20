@@ -12,6 +12,53 @@
         const openDocument = document.open.bind(document);
         const writeDocument = document.write.bind(document);
         const closeDocument = document.close.bind(document);
+        const parser = new DOMParser();
+        const RESOURCE_HINTS = [
+          'dns-prefetch',
+          'preconnect',
+          'prefetch',
+          'prerender',
+          'preload',
+          'modulepreload',
+        ];
+        const MAX_PASSES = 4;
+        const shouldRemove = (element) =>
+          element.localName === 'noscript' ||
+          (element.getAttribute('rel') ?? '')
+            .toLowerCase()
+            .split(/[\t\n\f\r ]+/)
+            .some((token) => RESOURCE_HINTS.includes(token));
+        const removeResourceHints = (root) => {
+          let removed = false;
+          for (const element of root.querySelectorAll('link, noscript')) {
+            if (shouldRemove(element)) {
+              element.remove();
+              removed = true;
+            }
+          }
+          for (const template of root.querySelectorAll('template')) {
+            if (template.content) {
+              removed = removeResourceHints(template.content) || removed;
+            }
+          }
+          return removed;
+        };
+        // Serializing and parsing again can turn markup into new elements, so passes repeat
+        // until one removes nothing and reproduces its input. noscript goes too: this parser
+        // runs with scripting off and the written document with it on, so they disagree there.
+        const withoutResourceHints = (html) => {
+          let current = html;
+          for (let pass = 0; pass < MAX_PASSES; pass += 1) {
+            const parsed = parser.parseFromString(current, 'text/html');
+            const removed = removeResourceHints(parsed);
+            const serialized = `<!doctype html>${parsed.documentElement.outerHTML}`;
+            if (!removed && serialized === current) {
+              return current;
+            }
+            current = serialized;
+          }
+          return '';
+        };
         const isDocumentMessage = (data) =>
           typeof data === 'object' &&
           data !== null &&
@@ -28,12 +75,13 @@
           const { html, nonce } = data;
           const confirmWritten = () =>
             shim.postMessage({ type: 'knowtis-sandbox:written', nonce }, '*');
+          const artifact = withoutResourceHints(html);
           openDocument();
           listen('load', () => defer(confirmWritten, 0), {
             capture: true,
             once: true,
           });
-          writeDocument(html);
+          writeDocument(artifact);
           closeDocument();
         };
         listen('message', accept);
