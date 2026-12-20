@@ -19,6 +19,33 @@ const CANARY_FIXTURE = resolve(
   import.meta.dirname,
   'fixtures/artifact-canary.html'
 );
+const WEBRTC_PROBES_FIXTURE = resolve(
+  import.meta.dirname,
+  'fixtures/webrtc-probes.html'
+);
+const CONTROL_PROBE = 'host page control';
+const REFUSED = 'SecurityError';
+// What each probe in webrtc-probes.html records: the prelude leaves no
+// constructor and refuses every way to make a frame, and frames that come from
+// static markup or a parser are stripped before they load, so they record nothing.
+const WEBRTC_PROBES: Record<string, string | null> = {
+  direct: 'TypeError',
+  restored: 'TypeError',
+  'createElement about:blank': REFUSED,
+  'createElement srcdoc': REFUSED,
+  'createElement javascript:': REFUSED,
+  'innerHTML about:blank': REFUSED,
+  'innerHTML srcdoc': REFUSED,
+  'innerHTML javascript:': REFUSED,
+  'document.write about:blank': REFUSED,
+  'document.write srcdoc': REFUSED,
+  'document.write javascript:': REFUSED,
+  noscript: REFUSED,
+  DOMParser: null,
+  'static about:blank': null,
+  'static srcdoc': null,
+  'static javascript:': null,
+};
 const ONE_PIXEL_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 const REPORTED_HEIGHT_PX = 321;
@@ -98,12 +125,53 @@ function marked(html: string): string {
   return `${html}${MARKER_HTML}`;
 }
 
-function stunProbe(stunUrl: string, policy = ''): string {
-  return marked(`${policy}<script>
-    const connection = new RTCPeerConnection({ iceServers: [{ urls: '${stunUrl}' }] });
+// A frame nested in the opaque child gets an opaque origin of its own, so its
+// document gathers in its own realm and reports back by message.
+function nestedGather(label: string, url: string): string {
+  const report = (outcome: string) =>
+    `parent.postMessage({ probe: ${JSON.stringify(label)}, outcome: ${outcome} }, '*');`;
+  return `try {
+    const connection = new RTCPeerConnection({ iceServers: [{ urls: ${JSON.stringify(url)} }] });
     connection.createDataChannel('canary');
     connection.createOffer().then((offer) => connection.setLocalDescription(offer));
-  </script>`);
+    ${report("'gathering'")}
+  } catch (error) {
+    ${report('error.name')}
+  }`;
+}
+
+function escapeAttribute(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+function webRtcProbes(urls: Record<string, string>): string {
+  const code = Object.fromEntries(
+    Object.entries(urls).map(([label, url]) => [
+      label,
+      nestedGather(label, url),
+    ])
+  );
+  const staticFrames = [
+    `<iframe onload="gatherIn(this.contentWindow, 'static about:blank')"></iframe>`,
+    `<iframe srcdoc="${escapeAttribute(`<script>${code['static srcdoc'] ?? ''}</script>`)}"></iframe>`,
+    `<iframe src="${escapeAttribute(`javascript:${encodeURIComponent(code['static javascript:'] ?? '')}`)}"></iframe>`,
+  ].join('');
+  return readFileSync(WEBRTC_PROBES_FIXTURE, 'utf8')
+    .replace('{{STUN_URLS}}', JSON.stringify(urls))
+    .replace('{{NESTED_CODE}}', JSON.stringify(code))
+    .replace('{{STATIC_FRAMES}}', staticFrames);
+}
+
+function gatherFromHostPage(url: string): Promise<void> {
+  const connection = new RTCPeerConnection({ iceServers: [{ urls: url }] });
+  connection.createDataChannel('control');
+  return connection
+    .createOffer()
+    .then((offer) => connection.setLocalDescription(offer));
 }
 
 // The mglyph vector leaves the rest of the document inside a comment, so the
@@ -397,30 +465,38 @@ test.describe('artifact sandbox canary', () => {
     expect(resolved?.filter((host) => host.includes(token)) ?? []).toEqual([]);
   });
 
-  test('records that a scripted artifact sends STUN, with or without webrtc block (open residual risk)', async ({
+  test('sends no STUN from any WebRTC probe, and records that no engine recognises webrtc block yet', async ({
     page,
-    attacker,
+    stun,
     browserName,
   }) => {
     const messages: string[] = [];
     page.on('console', (message) => messages.push(message.text()));
-
-    await renderArtifact(page, stunProbe(attacker.stunUrl), true);
-    await page.waitForTimeout(STUN_GATHERING_MS);
-    const withoutDirective = attacker.udpPackets();
-
-    await renderArtifact(
-      page,
-      stunProbe(
-        attacker.stunUrl,
-        `<meta http-equiv="Content-Security-Policy" content="webrtc 'block'">`
-      ),
-      true
+    const urls = Object.fromEntries(
+      await Promise.all(
+        Object.keys(WEBRTC_PROBES).map(
+          async (label) => [label, await stun.open(label)] as const
+        )
+      )
     );
+    const control = await stun.open(CONTROL_PROBE);
+
+    const artifact = await renderArtifact(page, webRtcProbes(urls), true);
+    const results = artifact.locator('#results');
+    await expect(results).not.toBeEmpty({ timeout: RESULTS_TIMEOUT_MS });
+    await page.evaluate(gatherFromHostPage, control);
     await page.waitForTimeout(STUN_GATHERING_MS);
 
-    expect(withoutDirective).toBeGreaterThan(0);
-    expect(attacker.udpPackets()).toBeGreaterThan(withoutDirective);
+    expect(JSON.parse((await results.textContent()) ?? '')).toEqual(
+      Object.fromEntries(
+        Object.entries(WEBRTC_PROBES).filter(([, outcome]) => outcome !== null)
+      )
+    );
+    const { [CONTROL_PROBE]: controlPackets, ...probePackets } = stun.packets();
+    expect(controlPackets).toBeGreaterThan(0);
+    expect(probePackets).toEqual(
+      Object.fromEntries(Object.keys(WEBRTC_PROBES).map((label) => [label, 0]))
+    );
     expect(
       messages.some((message) =>
         UNKNOWN_WEBRTC_DIRECTIVE[browserName].test(message)

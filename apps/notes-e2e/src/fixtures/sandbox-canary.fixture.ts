@@ -1,4 +1,4 @@
-import { createSocket } from 'node:dgram';
+import { createSocket, type Socket } from 'node:dgram';
 import { readdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { basename, dirname, join } from 'node:path';
@@ -33,21 +33,24 @@ const MARKER = '#marker';
 const NET_LOG_RESOLVE_EVENT = 'HOST_RESOLVER_MANAGER_REQUEST';
 const MOZ_LOG_RESOLVE = /Resolving host \[([^\]]+)\]/g;
 
-/** A listener on loopback that records every TCP connection, HTTP request and UDP packet. */
+/** A listener on loopback that records every TCP connection and HTTP request. */
 export interface Attacker {
   origin: string;
   webSocketOrigin: string;
-  stunUrl: string;
   connections: () => number;
   requests: () => string[];
-  udpPackets: () => number;
 }
 
-export const test = base.extend<{ attacker: Attacker }>({
+/** STUN servers on loopback, one UDP socket per label, that count the packets each receives. */
+export interface StunListeners {
+  open: (label: string) => Promise<string>;
+  packets: () => Record<string, number>;
+}
+
+export const test = base.extend<{ attacker: Attacker; stun: StunListeners }>({
   // eslint-disable-next-line no-empty-pattern -- Playwright requires a destructured fixture dependency list.
   attacker: async ({}, use) => {
     let connections = 0;
-    let udpPackets = 0;
     const requests: string[] = [];
     const server = createServer((request, response) => {
       requests.push(`${request.method} ${request.url}`);
@@ -56,12 +59,7 @@ export const test = base.extend<{ attacker: Attacker }>({
     server.on('connection', () => {
       connections += 1;
     });
-    const udp = createSocket('udp4');
-    udp.on('message', () => {
-      udpPackets += 1;
-    });
     await new Promise<void>((done) => server.listen(0, E2E.host, done));
-    await new Promise<void>((done) => udp.bind(0, E2E.host, done));
     const address = server.address();
     if (address === null || typeof address === 'string') {
       throw new Error('The attacker listener has no port');
@@ -70,15 +68,38 @@ export const test = base.extend<{ attacker: Attacker }>({
       await use({
         origin: `http://${E2E.host}:${address.port}`,
         webSocketOrigin: `ws://${E2E.host}:${address.port}`,
-        stunUrl: `stun:${E2E.host}:${udp.address().port}`,
         connections: () => connections,
         requests: () => [...requests],
-        udpPackets: () => udpPackets,
       });
     } finally {
       server.closeAllConnections();
       await new Promise<void>((done) => server.close(() => done()));
-      await new Promise<void>((done) => udp.close(() => done()));
+    }
+  },
+  // eslint-disable-next-line no-empty-pattern -- Playwright requires a destructured fixture dependency list.
+  stun: async ({}, use) => {
+    const sockets = new Map<string, Socket>();
+    const packets: Record<string, number> = {};
+    try {
+      await use({
+        open: async (label) => {
+          const socket = createSocket('udp4');
+          packets[label] = 0;
+          socket.on('message', () => {
+            packets[label] = (packets[label] ?? 0) + 1;
+          });
+          await new Promise<void>((done) => socket.bind(0, E2E.host, done));
+          sockets.set(label, socket);
+          return `stun:${E2E.host}:${socket.address().port}`;
+        },
+        packets: () => ({ ...packets }),
+      });
+    } finally {
+      await Promise.all(
+        [...sockets.values()].map(
+          (socket) => new Promise<void>((done) => socket.close(() => done()))
+        )
+      );
     }
   },
 });
