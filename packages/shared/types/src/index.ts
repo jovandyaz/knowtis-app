@@ -197,6 +197,22 @@ export {
 } from './lib/artifact.types';
 
 export {
+  SANDBOX_PROTOCOL_VERSION,
+  SANDBOX_MAX_HEIGHT_PX,
+  SANDBOX_MESSAGE_RATE_PER_S,
+  SANDBOX_CONNECT_MESSAGE_TYPE,
+  type SandboxConnectMessage,
+  type SandboxRenderMessage,
+  type SandboxStopMessage,
+  type SandboxHostMessage,
+  type SandboxReadyMessage,
+  type SandboxResizeMessage,
+  type SandboxErrorMessage,
+  type SandboxNavigatedAwayMessage,
+  type SandboxFrameMessage,
+} from './lib/artifact-sandbox.types';
+
+export {
   CATALOG_MODEL_STATUSES,
   type CatalogModelStatus,
   PROMOTED_STATUS,

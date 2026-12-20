@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Knowtis artifact</title>
+    <script>
+      (() => {
+        const shim = window.parent;
+        const listen = window.addEventListener.bind(window);
+        const unlisten = window.removeEventListener.bind(window);
+        const defer = window.setTimeout.bind(window);
+        const openDocument = document.open.bind(document);
+        const writeDocument = document.write.bind(document);
+        const closeDocument = document.close.bind(document);
+        const isDocumentMessage = (data) =>
+          typeof data === 'object' &&
+          data !== null &&
+          data.type === 'knowtis-sandbox:document' &&
+          data.version === 1 &&
+          typeof data.html === 'string' &&
+          typeof data.nonce === 'string';
+        const accept = (event) => {
+          const { data } = event;
+          if (event.source !== shim || !isDocumentMessage(data)) {
+            return;
+          }
+          unlisten('message', accept);
+          const { html, nonce } = data;
+          const confirmWritten = () =>
+            shim.postMessage({ type: 'knowtis-sandbox:written', nonce }, '*');
+          openDocument();
+          listen('load', () => defer(confirmWritten, 0), {
+            capture: true,
+            once: true,
+          });
+          writeDocument(html);
+          closeDocument();
+        };
+        listen('message', accept);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>
