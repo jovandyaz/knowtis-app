@@ -41,10 +41,14 @@ const WEBRTC_PROBES: Record<string, string | null> = {
   'document.write srcdoc': REFUSED,
   'document.write javascript:': REFUSED,
   noscript: REFUSED,
+  'open shadow root': REFUSED,
+  'closed shadow root': REFUSED,
+  'declarative shadow root': REFUSED,
   DOMParser: null,
   'static about:blank': null,
   'static srcdoc': null,
   'static javascript:': null,
+  'static declarative shadow root': null,
 };
 const ONE_PIXEL_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
@@ -159,6 +163,7 @@ function webRtcProbes(urls: Record<string, string>): string {
     `<iframe onload="gatherIn(this.contentWindow, 'static about:blank')"></iframe>`,
     `<iframe srcdoc="${escapeAttribute(`<script>${code['static srcdoc'] ?? ''}</script>`)}"></iframe>`,
     `<iframe src="${escapeAttribute(`javascript:${encodeURIComponent(code['static javascript:'] ?? '')}`)}"></iframe>`,
+    `<div><template shadowrootmode="closed"><iframe srcdoc="${escapeAttribute(`<script>${code['static declarative shadow root'] ?? ''}</script>`)}"></iframe></template></div>`,
   ].join('');
   return readFileSync(WEBRTC_PROBES_FIXTURE, 'utf8')
     .replace('{{STUN_URLS}}', JSON.stringify(urls))

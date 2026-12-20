@@ -97,6 +97,21 @@
     document.body.append(box);
     box.innerHTML = `<noscript><p title="</noscript><iframe srcdoc='${attribute(srcdoc('noscript'))}'>"></p></noscript>`;
   });
+  for (const mode of ['open', 'closed']) {
+    const label = `${mode} shadow root`;
+    record(label, () => {
+      const host = document.createElement('div');
+      document.body.append(host);
+      host.attachShadow({ mode }).innerHTML = markup(label, 'srcdoc');
+    });
+  }
+  record('declarative shadow root', () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    host.setHTMLUnsafe(
+      `<template shadowrootmode="closed">${markup('declarative shadow root', 'srcdoc')}</template>`
+    );
+  });
   record('DOMParser', () => {
     const parsed = new DOMParser().parseFromString(
       markup('DOMParser', 'srcdoc'),
