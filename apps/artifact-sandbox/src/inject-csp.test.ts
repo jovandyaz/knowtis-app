@@ -1,20 +1,26 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { injectCsp, injectFrameRuntime } from './inject-csp';
+import {
+  injectCsp,
+  injectFrameRuntime,
+  injectScriptlessCsp,
+} from './inject-csp';
 
 const FRAME_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+const SCRIPTLESS_FRAME_CSP =
+  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 
 function parse(html: string): Document {
   return new DOMParser().parseFromString(html, 'text/html');
 }
 
-function expectCspMetaFirst(document: Document): void {
+function expectCspMetaFirst(document: Document, csp = FRAME_CSP): void {
   expect(document.querySelectorAll('head')).toHaveLength(1);
   const first = document.head.firstElementChild;
   expect(first?.tagName).toBe('META');
   expect(first?.getAttribute('http-equiv')).toBe('Content-Security-Policy');
-  expect(first?.getAttribute('content')).toBe(FRAME_CSP);
+  expect(first?.getAttribute('content')).toBe(csp);
 }
 
 const DOCUMENTS = {
@@ -50,6 +56,28 @@ describe('injectCsp', () => {
 
   it('adds no script', () => {
     expect(parse(injectCsp('<p>x</p>')).scripts).toHaveLength(0);
+  });
+});
+
+describe('injectScriptlessCsp', () => {
+  it.each(Object.entries(DOCUMENTS))(
+    'puts a CSP meta that forbids every script first in the one <head> for %s',
+    (_name, html) => {
+      expectCspMetaFirst(
+        parse(injectScriptlessCsp(html)),
+        SCRIPTLESS_FRAME_CSP
+      );
+    }
+  );
+
+  it('keeps the artifact markup, scripts included, and adds no script of its own', () => {
+    const document = parse(
+      injectScriptlessCsp('<p>x</p><script>artifact()</script>')
+    );
+
+    expect(document.body.querySelector('p')?.textContent).toBe('x');
+    expect(document.scripts).toHaveLength(1);
+    expect(document.scripts[0]?.textContent).toBe('artifact()');
   });
 });
 

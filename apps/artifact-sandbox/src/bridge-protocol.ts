@@ -15,8 +15,26 @@ export type ChildFrameMessage =
   | SandboxResizeMessage
   | SandboxErrorMessage;
 
+const CHILD_DOCUMENT_MESSAGE_TYPE = 'knowtis-sandbox:document';
+const CHILD_DOCUMENT_VERSION = 1;
+
+/** What the shim posts to `child.html`, whose loader writes `html` over itself. */
+export interface ChildDocumentMessage {
+  type: typeof CHILD_DOCUMENT_MESSAGE_TYPE;
+  version: typeof CHILD_DOCUMENT_VERSION;
+  html: string;
+}
+
 const SANDBOX_ERROR_MESSAGE_MAX_CHARS = 500;
 const ROLLING_WINDOW_MS = 1000;
+
+export function childDocumentMessage(html: string): ChildDocumentMessage {
+  return {
+    type: CHILD_DOCUMENT_MESSAGE_TYPE,
+    version: CHILD_DOCUMENT_VERSION,
+    html,
+  };
+}
 
 function isRecord(data: unknown): data is Record<string, unknown> {
   return typeof data === 'object' && data !== null;

@@ -5,17 +5,21 @@ import {
 } from '@knowtis/shared-types';
 
 import {
+  childDocumentMessage,
   createRateLimiter,
   isConnectMessage,
   parseChildMessage,
   parseHostMessage,
 } from './bridge-protocol';
-import { injectCsp, injectFrameRuntime } from './inject-csp';
+import { injectFrameRuntime, injectScriptlessCsp } from './inject-csp';
 
 const CHILD_FRAME_TITLE = 'Generated artifact';
-const SANDBOX_WITH_SCRIPTS = 'allow-scripts';
-const SANDBOX_WITHOUT_SCRIPTS = '';
-const SRCDOC_DOCUMENT_LOADS = 1;
+const CHILD_DOCUMENT_PATH = '/v1/child.html';
+const CHILD_SANDBOX = 'allow-scripts';
+const ANY_ORIGIN = '*';
+// Per spec the loader's document.close() fires the iframe's load again, so the written
+// artifact is the second load and only a third means the child navigated.
+const CHILD_DOCUMENT_LOADS = 2;
 const UNSUPPORTED_MESSAGE_ERROR = 'The sandbox does not support this message.';
 
 export interface ShimOptions {
@@ -63,15 +67,21 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
       loads: 0,
       withinRate: createRateLimiter(SANDBOX_MESSAGE_RATE_PER_S, now),
     };
-    frame.title = CHILD_FRAME_TITLE;
-    frame.setAttribute(
-      'sandbox',
-      scriptsEnabled ? SANDBOX_WITH_SCRIPTS : SANDBOX_WITHOUT_SCRIPTS
+    const artifact = childDocumentMessage(
+      scriptsEnabled ? injectFrameRuntime(html) : injectScriptlessCsp(html)
     );
-    frame.srcdoc = scriptsEnabled ? injectFrameRuntime(html) : injectCsp(html);
+    frame.title = CHILD_FRAME_TITLE;
+    frame.setAttribute('sandbox', CHILD_SANDBOX);
+    frame.src = CHILD_DOCUMENT_PATH;
     frame.addEventListener('load', () => {
       rendered.loads += 1;
-      if (child === rendered && rendered.loads > SRCDOC_DOCUMENT_LOADS) {
+      if (child !== rendered) {
+        return;
+      }
+      if (rendered.loads === 1) {
+        // The child's origin is opaque, so no target origin can name it.
+        frame.contentWindow?.postMessage(artifact, ANY_ORIGIN);
+      } else if (rendered.loads > CHILD_DOCUMENT_LOADS) {
         removeChild();
         post({ type: 'navigated-away' });
       }

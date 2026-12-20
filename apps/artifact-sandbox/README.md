@@ -1,6 +1,6 @@
 # Artifact sandbox
 
-A static page that renders untrusted, model-generated HTML artifacts away from the app. The notes app embeds `<sandbox origin>/v1/frame.html`; the shim in that page renders each artifact in a nested `sandbox` iframe whose origin is opaque, so the artifact reaches no cookie, storage, token, app DOM or API. The shim holds no secrets, makes no network request and uses no framework. Design and threat model: [ADR 0004](../../docs/adr/0004-render-model-html-on-a-separate-origin.md).
+Two static pages that render untrusted, model-generated HTML artifacts away from the app. The notes app embeds `<sandbox origin>/v1/frame.html`, the shim. The shim renders each artifact in a nested `sandbox` iframe that loads `v1/child.html` and whose origin is opaque, so the artifact reaches no cookie, storage, token, app DOM or API. Neither page holds secrets, makes a network request or uses a framework. Design and threat model: [ADR 0004](../../docs/adr/0004-render-model-html-on-a-separate-origin.md).
 
 ## Protocol
 
@@ -46,17 +46,19 @@ Types and limits live in `@knowtis/shared-types` (`packages/shared/types/src/lib
 
 How the shim renders:
 
-- Each `render` creates a fresh child iframe. With `scriptsEnabled` it carries `sandbox="allow-scripts"` and `srcdoc` is `injectFrameRuntime(html)`; without, `sandbox=""` and `injectCsp(html)`. No child is ever granted same-origin, forms, popups, modals, downloads, pointer lock or top navigation.
-- `injectCsp` puts the frame CSP meta tag first in the document's only `<head>`; `injectFrameRuntime` adds, right after it, a script that posts `ready`, `resize` (from a `ResizeObserver` on the root element) and uncaught `error` events to the shim, before any artifact script runs.
+- Each `render` creates a fresh child `<iframe sandbox="allow-scripts" src="/v1/child.html">`. No child is ever granted same-origin, forms, popups, modals, downloads, pointer lock or top navigation. The child is loaded by URL rather than `srcdoc` because Chromium makes a `srcdoc` child inherit the shim's CSP, whose `script-src 'self'` would block every artifact script and inline style.
+- `child.html` (`public/v1/child.html`, copied to the build as is) holds one inline loader. It accepts the first `{ type: 'knowtis-sandbox:document', version: 1, html }` message whose source is its parent, stops listening, and replaces itself with `html` through `document.open()`, `write()` and `close()`. It ignores every other message.
+- Once `child.html` has loaded, the shim posts it that message (`childDocumentMessage` in `src/bridge-protocol.ts`) with target origin `'*'`, since the child's origin is opaque. With `scriptsEnabled` the HTML is `injectFrameRuntime(html)`; without, `injectScriptlessCsp(html)`.
+- `injectCsp` puts the artifact CSP meta tag first in the document's only `<head>`; `injectFrameRuntime` adds, right after it, a script that posts `ready`, `resize` (from a `ResizeObserver` on the root element) and uncaught `error` events to the shim, before any artifact script runs. `injectScriptlessCsp` puts a meta tag whose policy has `script-src 'none'` instead, and no runtime: the child keeps `allow-scripts` for its loader, so that policy is what stops a scripts-off render from running artifact scripts, inline handlers or `javascript:` URLs.
 - The shim accepts a message as the artifact's only when its source is the current child's window, at most `SANDBOX_MESSAGE_RATE_PER_S` per rolling second, and only `ready`, `resize` or `error` with the right field types.
-- The srcdoc document loads once. Any later `load` of the child means it navigated: the shim removes it and posts `navigated-away`. A navigation that starts before that first load completes is not caught this way.
+- The child loads twice: `child.html`, then the written artifact, because `document.close()` fires the iframe's `load` again. Any third `load` means the child navigated, or the artifact rewrote its own document: the shim removes it and posts `navigated-away`. A navigation that starts while the artifact is still being written replaces it before its own `load`, so it is not caught this way; in Chromium the shim's `frame-src 'self'` still blocks it when it leaves the sandbox origin.
 - With scripts off nothing reports a height, so the app keeps the frame at its own size.
 
 ## Configuration
 
 `VITE_ARTIFACT_PARENT_ORIGINS` (build time, comma-separated) lists the exact app origins allowed to connect, for example `https://knowtis.app`. Unset means `http://localhost:4200`, the notes dev server. Anything that is not an exact `http(s)` origin fails the build (`src/parent-origins.ts`). It names the app, never the sandbox domain itself.
 
-`vercel.json` sends the shim's CSP and its other headers, pinned by `src/security-headers.test.ts`. `frame-ancestors` names the app origin, so a change of app origin means editing both `frame-ancestors` and `VITE_ARTIFACT_PARENT_ORIGINS`. `frame.html` is served `no-store`: Vercel answers a revalidation with a `304` that carries no headers, which would let a returning browser keep an outdated policy. `nx serve` and `nx preview` do not send these headers.
+`vercel.json` sends the headers, pinned by `src/security-headers.test.ts`. Every path except `child.html` gets the strict shim CSP, with `frame-src 'self'` so the shim may only frame its own origin. `child.html` gets the artifact policy (the same one `injectCsp` injects) plus `frame-ancestors 'self' https://knowtis.app`: browsers check every ancestor, so the child must allow both the shim (`'self'`, the sandbox origin, which `vercel.json` cannot name because the domain is configuration) and the app above it. A change of app origin therefore means editing both `frame-ancestors` values and `VITE_ARTIFACT_PARENT_ORIGINS`. Both pages are served `no-store`: Vercel answers a revalidation with a `304` that carries no headers, which would let a returning browser keep an outdated policy. `nx serve` and `nx preview` do not send these headers, so a test of the sandbox's isolation must serve the build with them: in Chromium the shim's `frame-src` is what blocks a child's navigation to another origin.
 
 ## Local development
 
@@ -79,5 +81,5 @@ CI builds and tests this app but never deploys it. Until the owner adds a deploy
    pnpm dlx vercel deploy --prebuilt --prod --local-config=apps/artifact-sandbox/vercel.json
    ```
 
-5. Attach the domain to the project and add its DNS records at the registrar. Check that `curl -sI https://<domain>/v1/frame.html` returns the `Content-Security-Policy` and `Cache-Control: no-store` headers.
+5. Attach the domain to the project and add its DNS records at the registrar. Check that `curl -sI https://<domain>/v1/frame.html` and `curl -sI https://<domain>/v1/child.html` each return one `Content-Security-Policy` (the shim policy and the artifact policy respectively) and `Cache-Control: no-store`.
 6. Point the notes app at it once it renders artifacts: set `VITE_ARTIFACT_SANDBOX_ORIGIN=https://<domain>` on the notes Vercel project and replace the placeholder sandbox origin in the root `vercel.json` `frame-src`.

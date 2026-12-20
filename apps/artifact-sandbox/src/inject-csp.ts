@@ -6,8 +6,11 @@ import type {
 
 const FRAME_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+const SCRIPTLESS_FRAME_CSP =
+  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 
 const CSP_META = `<meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}">`;
+const SCRIPTLESS_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${SCRIPTLESS_FRAME_CSP}">`;
 
 const READY: SandboxReadyMessage = { type: 'ready' };
 const RESIZE_TYPE: SandboxResizeMessage['type'] = 'resize';
@@ -38,7 +41,20 @@ const FRAME_RUNTIME_SCRIPT = `<script>(() => {
  * instead could match one inside a comment or a script string.
  */
 export function injectCsp(html: string): string {
-  return `<!doctype html><html><head>${CSP_META}</head>${html}`;
+  return withHeadMeta(CSP_META, html);
+}
+
+/**
+ * `injectCsp` with a policy that also forbids every script, inline handler and `javascript:` URL.
+ * The child frame keeps `allow-scripts` for its loader, so this policy is what keeps a scripts-off
+ * render from running any artifact script.
+ */
+export function injectScriptlessCsp(html: string): string {
+  return withHeadMeta(SCRIPTLESS_CSP_META, html);
+}
+
+function withHeadMeta(meta: string, html: string): string {
+  return `<!doctype html><html><head>${meta}</head>${html}`;
 }
 
 /**

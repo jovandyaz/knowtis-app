@@ -11,7 +11,8 @@ import type {
   SandboxHostMessage,
 } from '@knowtis/shared-types';
 
-import { injectCsp, injectFrameRuntime } from './inject-csp';
+import { childDocumentMessage } from './bridge-protocol';
+import { injectFrameRuntime, injectScriptlessCsp } from './inject-csp';
 import { startShim, type Shim } from './shim';
 
 const PARENT_ORIGIN = 'https://app.example';
@@ -20,6 +21,7 @@ const CONNECT: SandboxConnectMessage = {
   version: 1,
 };
 const HTML = '<p>Artifact</p>';
+const CHILD_DOCUMENT_PATH = '/v1/child.html';
 
 let shim: Shim | undefined;
 let clock = 0;
@@ -99,6 +101,18 @@ async function render(
   });
 }
 
+function childWindow(frame: HTMLIFrameElement): Window {
+  const child = frame.contentWindow;
+  if (child === null) {
+    throw new Error('the child frame has no window');
+  }
+  return child;
+}
+
+function load(frame: HTMLIFrameElement): void {
+  frame.dispatchEvent(new Event('load'));
+}
+
 function fromChild(
   data: unknown,
   source: MessageEventSource | null = childFrame()?.contentWindow ?? null
@@ -157,29 +171,56 @@ describe('connect handshake', () => {
 });
 
 describe('render and stop', () => {
-  it('renders the artifact in a child frame sandboxed to allow-scripts, with the CSP and runtime injected', async () => {
-    const frame = await render(connected(), HTML, true);
+  it.each([true, false])(
+    'renders each artifact in a child that loads child.html from the sandbox origin, sandboxed to allow-scripts only (scripts enabled: %s)',
+    async (scriptsEnabled) => {
+      const frame = await render(connected(), HTML, scriptsEnabled);
 
-    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
-    expect(frame.srcdoc).toBe(injectFrameRuntime(HTML));
-    expect(frame.title).not.toBe('');
-  });
+      expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+      expect(frame.src).toBe(
+        new URL(CHILD_DOCUMENT_PATH, window.location.href).href
+      );
+      expect(frame.hasAttribute('srcdoc')).toBe(false);
+      expect(frame.title).not.toBe('');
+    }
+  );
 
-  it('renders with scripts off in a fully sandboxed frame that carries only the CSP', async () => {
-    const frame = await render(connected(), HTML, false);
+  it.each<[string, boolean, (html: string) => string]>([
+    ['with the CSP and runtime injected', true, injectFrameRuntime],
+    [
+      'with scripts off, under a CSP that forbids every script',
+      false,
+      injectScriptlessCsp,
+    ],
+  ])(
+    'posts the artifact %s to the child once child.html has loaded, and only then',
+    async (_case, scriptsEnabled, inject) => {
+      const frame = await render(connected(), HTML, scriptsEnabled);
+      const postToChild = vi.spyOn(childWindow(frame), 'postMessage');
 
-    expect(frame.getAttribute('sandbox')).toBe('');
-    expect(frame.srcdoc).toBe(injectCsp(HTML));
-  });
+      expect(postToChild).not.toHaveBeenCalled();
+      load(frame);
+      load(frame);
 
-  it('replaces the previous child on every render', async () => {
+      expect(postToChild.mock.calls).toEqual([
+        [childDocumentMessage(inject(HTML)), '*'],
+      ]);
+    }
+  );
+
+  it('replaces the previous child on every render, and ignores the loads of a replaced one', async () => {
     const port = connected();
-    await render(port, '<p>one</p>');
+    const first = await render(port, '<p>one</p>');
 
-    const frame = await render(port, '<p>two</p>');
+    const second = await render(port, '<p>two</p>');
+    const postToSecond = vi.spyOn(childWindow(second), 'postMessage');
+    for (let count = 0; count < 3; count += 1) {
+      load(first);
+    }
 
-    expect(document.querySelectorAll('iframe')).toHaveLength(1);
-    expect(frame.srcdoc).toContain('<p>two</p>');
+    expect([...document.querySelectorAll('iframe')]).toEqual([second]);
+    expect(postToSecond).not.toHaveBeenCalled();
+    expect(received(port)).toEqual([]);
   });
 
   it('removes the child on stop', async () => {
@@ -256,21 +297,16 @@ describe('messages from the child', () => {
     expect(received(port)).toEqual([{ type: 'resize', height: 26 }]);
   });
 
-  it('keeps the child through its first load, then removes it and reports navigated-away on a second', async () => {
+  it("keeps the child through child.html's load and the written artifact's load, then removes it and reports navigated-away on a third", async () => {
     const port = connected();
-    const firstLoad = new Promise<void>((resolve) => {
-      document.addEventListener('load', () => resolve(), {
-        capture: true,
-        once: true,
-      });
-    });
     const frame = await render(port);
-    await firstLoad;
+    load(frame);
+    load(frame);
 
     expect(frame.isConnected).toBe(true);
     expect(received(port)).toEqual([]);
 
-    frame.dispatchEvent(new Event('load'));
+    load(frame);
 
     expect(frame.isConnected).toBe(false);
     expect(received(port)).toEqual([{ type: 'navigated-away' }]);
