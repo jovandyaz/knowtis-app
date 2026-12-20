@@ -5,6 +5,8 @@ import {
   type SandboxResizeMessage,
 } from '@knowtis/shared-types';
 
+import { CONTAINMENT_PRELUDE } from './containment-prelude';
+
 // No engine recognises webrtc 'block' yet, so it only takes effect once one ships it.
 const FRAME_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'";
@@ -23,7 +25,8 @@ const ERROR_TYPE: SandboxErrorMessage['type'] = 'error';
 // artifact's own top-level `let parent` would shadow the global for later calls.
 // The shim relays nothing before the loader's confirmation, which the loader's
 // load listener queues first, so the runtime holds its reports until a task after load.
-const FRAME_RUNTIME_SCRIPT = `<script>(() => {
+const FRAME_RUNTIME_SCRIPT = `<script>${CONTAINMENT_PRELUDE}
+(() => {
   const shim = window.parent;
   const root = document.documentElement;
   const later = window.setTimeout.bind(window);
