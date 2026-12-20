@@ -25,6 +25,7 @@
         { "env": "VITE_MCP_URL" },
         { "env": "VITE_PUBLIC_POSTHOG_KEY" },
         { "env": "VITE_PUBLIC_POSTHOG_HOST" },
+        { "env": "VITE_ARTIFACT_SANDBOX_ORIGIN" },
         { "env": "GITHUB_SHA" }
       ],
       "defaultConfiguration": "production",

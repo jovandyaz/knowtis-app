@@ -819,6 +819,12 @@
         },
         "cardMeta": "Card {{current}}/{{total}}",
         "trackLabel": "{{done}} of {{count}} answered"
+      },
+      "html": {
+        "navigatedAway": {
+          "title": "This artifact tried to leave the page",
+          "message": "Knowtis stopped it and removed it from the page."
+        }
       }
     },
     "linkConfirm": {

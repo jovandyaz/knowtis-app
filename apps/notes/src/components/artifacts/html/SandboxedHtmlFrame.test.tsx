@@ -1,0 +1,313 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  SANDBOX_CONNECT_MESSAGE_TYPE,
+  SANDBOX_MAX_HEIGHT_PX,
+  SANDBOX_PROTOCOL_VERSION,
+} from '@knowtis/shared-types';
+
+import { SandboxedHtmlFrame } from './SandboxedHtmlFrame';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+const SANDBOX_ORIGIN = 'https://sandbox.example';
+const FRAME_URL = `${SANDBOX_ORIGIN}/v1/frame.html`;
+const TITLE = 'Budget chart';
+const HTML = '<p>Artifact</p>';
+const NEXT_HTML = '<p>Artifact, streamed further</p>';
+const CONNECT = {
+  type: SANDBOX_CONNECT_MESSAGE_TYPE,
+  version: SANDBOX_PROTOCOL_VERSION,
+};
+const NAVIGATED_AWAY_TITLE = 'ai.artifacts.html.navigatedAway.title';
+const PORT_DELIVERY_WAIT_MS = 20;
+
+interface Shim {
+  port: MessagePort;
+  received: unknown[];
+  send: (message: unknown) => void;
+}
+
+const openPorts: MessagePort[] = [];
+
+function frame(): HTMLIFrameElement {
+  const element = screen.getByTitle(TITLE);
+  if (!(element instanceof HTMLIFrameElement)) {
+    throw new Error('the artifact frame is not an iframe');
+  }
+  return element;
+}
+
+function spyOnShimWindow(element: HTMLIFrameElement) {
+  const shimWindow = element.contentWindow;
+  if (shimWindow === null) {
+    throw new Error('the artifact frame has no window');
+  }
+  return vi.spyOn(shimWindow, 'postMessage').mockImplementation(() => {});
+}
+
+function connectShim(element: HTMLIFrameElement = frame()): Shim {
+  const postToShim = spyOnShimWindow(element);
+  element.dispatchEvent(new Event('load'));
+  expect(postToShim).toHaveBeenCalledTimes(1);
+  const call: unknown[] = postToShim.mock.calls[0] ?? [];
+  const [message, targetOrigin, transfer] = call;
+  expect(message).toEqual(CONNECT);
+  expect(targetOrigin).toBe(SANDBOX_ORIGIN);
+  if (!Array.isArray(transfer) || transfer.length !== 1) {
+    throw new Error('the connect message must transfer exactly one port');
+  }
+  const port: MessagePort = transfer[0];
+  openPorts.push(port);
+  const received: unknown[] = [];
+  port.onmessage = (event: MessageEvent) => received.push(event.data);
+  return { port, received, send: (data) => port.postMessage(data) };
+}
+
+function settle(): Promise<void> {
+  return new Promise((done) => setTimeout(done, PORT_DELIVERY_WAIT_MS));
+}
+
+async function readyShim(): Promise<Shim> {
+  const shim = connectShim();
+  shim.send({ type: 'ready' });
+  await waitFor(() =>
+    expect(shim.received).toEqual([
+      { type: 'render', html: HTML, scriptsEnabled: true },
+    ])
+  );
+  return shim;
+}
+
+describe('SandboxedHtmlFrame', () => {
+  beforeEach(() => {
+    vi.stubEnv('VITE_ARTIFACT_SANDBOX_ORIGIN', SANDBOX_ORIGIN);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    for (const port of openPorts.splice(0)) {
+      port.close();
+    }
+  });
+
+  it('embeds the shim from the configured sandbox origin, sandboxed, with no permissions and no referrer', () => {
+    render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />);
+
+    const element = frame();
+    expect(element).toHaveAttribute('src', FRAME_URL);
+    expect(element).toHaveAttribute(
+      'sandbox',
+      'allow-scripts allow-same-origin'
+    );
+    expect(element).toHaveAttribute('allow', '');
+    expect(element).toHaveAttribute('referrerpolicy', 'no-referrer');
+    expect(element).toHaveAttribute('loading', 'lazy');
+  });
+
+  it.each([
+    ['unset', ''],
+    ['a bare host', 'sandbox.example'],
+    ['a URL with a path', `${SANDBOX_ORIGIN}/v1`],
+    ['a non-web scheme', 'ftp://sandbox.example'],
+  ])('refuses to render when the sandbox origin is %s', (_case, origin) => {
+    vi.stubEnv('VITE_ARTIFACT_SANDBOX_ORIGIN', origin);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(() =>
+      render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />)
+    ).toThrow(/VITE_ARTIFACT_SANDBOX_ORIGIN/);
+  });
+
+  it('connects once the shim has loaded, by transferring a port to the exact sandbox origin, and sends nothing before the shim is ready', async () => {
+    render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />);
+
+    const shim = connectShim();
+    await settle();
+
+    expect(shim.received).toEqual([]);
+  });
+
+  it('holds artifact changes until the shim is ready, then sends only the latest', async () => {
+    const { rerender } = render(
+      <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
+    );
+    const shim = connectShim();
+
+    rerender(
+      <SandboxedHtmlFrame
+        html={NEXT_HTML}
+        scriptsEnabled={false}
+        title={TITLE}
+      />
+    );
+    await settle();
+    expect(shim.received).toEqual([]);
+
+    shim.send({ type: 'ready' });
+    await waitFor(() =>
+      expect(shim.received).toEqual([
+        { type: 'render', html: NEXT_HTML, scriptsEnabled: false },
+      ])
+    );
+  });
+
+  it('sends the artifact over the port once the shim is ready, and again when it changes', async () => {
+    const { rerender } = render(
+      <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
+    );
+    const shim = await readyShim();
+
+    rerender(
+      <SandboxedHtmlFrame
+        html={NEXT_HTML}
+        scriptsEnabled={false}
+        title={TITLE}
+      />
+    );
+
+    await waitFor(() =>
+      expect(shim.received).toEqual([
+        { type: 'render', html: HTML, scriptsEnabled: true },
+        { type: 'render', html: NEXT_HTML, scriptsEnabled: false },
+      ])
+    );
+  });
+
+  it.each([
+    ['another origin', 'https://evil.example'],
+    ['the sandbox origin', SANDBOX_ORIGIN],
+  ])(
+    'ignores a ready posted to its window from %s, since only the port speaks for the shim',
+    async (_case, origin) => {
+      render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />);
+      const shim = connectShim();
+
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'ready' },
+          origin,
+          source: frame().contentWindow,
+        })
+      );
+      await settle();
+
+      expect(shim.received).toEqual([]);
+    }
+  );
+
+  it('sizes the frame to the height the shim reports, clamped to the maximum', async () => {
+    render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />);
+    const shim = await readyShim();
+
+    shim.send({ type: 'resize', height: 321 });
+    await waitFor(() => expect(frame().style.height).toBe('321px'));
+
+    shim.send({ type: 'resize', height: SANDBOX_MAX_HEIGHT_PX * 10 });
+    await waitFor(() =>
+      expect(frame().style.height).toBe(`${SANDBOX_MAX_HEIGHT_PX}px`)
+    );
+  });
+
+  it.each<[string, unknown]>([
+    ['an unknown type', { type: 'navigate', url: 'https://evil.example' }],
+    ['a resize without a numeric height', { type: 'resize', height: '9px' }],
+    ['an error without a string message', { type: 'error', message: 7 }],
+    ['a non-object', 'ready'],
+  ])('ignores %s from the shim', async (_case, message) => {
+    const onError = vi.fn();
+    render(
+      <SandboxedHtmlFrame
+        html={HTML}
+        scriptsEnabled
+        title={TITLE}
+        onError={onError}
+      />
+    );
+    const shim = await readyShim();
+    const heightBefore = frame().style.height;
+
+    shim.send(message);
+    await settle();
+
+    expect(frame().style.height).toBe(heightBefore);
+    expect(onError).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(shim.received).toHaveLength(1);
+  });
+
+  it('reports the errors the shim forwards', async () => {
+    const onError = vi.fn();
+    render(
+      <SandboxedHtmlFrame
+        html={HTML}
+        scriptsEnabled
+        title={TITLE}
+        onError={onError}
+      />
+    );
+    const shim = await readyShim();
+
+    shim.send({
+      type: 'error',
+      message: 'ReferenceError: chart is not defined',
+    });
+
+    await waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(
+        'ReferenceError: chart is not defined'
+      )
+    );
+  });
+
+  it('replaces the frame with a warning when the artifact tried to leave, and renders nothing more', async () => {
+    const { rerender } = render(
+      <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
+    );
+    const shim = await readyShim();
+
+    shim.send({ type: 'navigated-away' });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      NAVIGATED_AWAY_TITLE
+    );
+    expect(screen.queryByTitle(TITLE)).not.toBeInTheDocument();
+    rerender(
+      <SandboxedHtmlFrame html={NEXT_HTML} scriptsEnabled title={TITLE} />
+    );
+    await settle();
+    expect(shim.received).toHaveLength(1);
+  });
+
+  it('connects again when the shim reloads, and no longer listens to the old port', async () => {
+    const onError = vi.fn();
+    render(
+      <SandboxedHtmlFrame
+        html={HTML}
+        scriptsEnabled
+        title={TITLE}
+        onError={onError}
+      />
+    );
+    const first = await readyShim();
+    vi.restoreAllMocks();
+
+    const second = connectShim();
+    first.send({ type: 'error', message: 'from the old shim document' });
+    first.send({ type: 'ready' });
+    await settle();
+
+    expect(onError).not.toHaveBeenCalled();
+    expect(second.received).toEqual([]);
+    second.send({ type: 'ready' });
+    await waitFor(() =>
+      expect(second.received).toEqual([
+        { type: 'render', html: HTML, scriptsEnabled: true },
+      ])
+    );
+  });
+});

@@ -1,0 +1,144 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type SyntheticEvent,
+} from 'react';
+
+import {
+  SANDBOX_CONNECT_MESSAGE_TYPE,
+  SANDBOX_MAX_HEIGHT_PX,
+  SANDBOX_PROTOCOL_VERSION,
+  type SandboxConnectMessage,
+  type SandboxFrameMessage,
+  type SandboxRenderMessage,
+} from '@knowtis/shared-types';
+
+export interface SandboxBridgeOptions {
+  /** The exact origin the shim is served from; the connect message goes nowhere else. */
+  sandboxOrigin: string;
+  html: string;
+  scriptsEnabled: boolean;
+  onError?: ((message: string) => void) | undefined;
+}
+
+export interface SandboxBridge {
+  /** Connects to the shim; call it on every `load` of the shim's frame. */
+  onFrameLoad: (event: SyntheticEvent<HTMLIFrameElement>) => void;
+  /** The artifact's height as the shim reports it, or null until it does. */
+  height: number | null;
+  /** The artifact tried to leave its frame; nothing is rendered after that. */
+  navigatedAway: boolean;
+}
+
+const CONNECT: SandboxConnectMessage = {
+  type: SANDBOX_CONNECT_MESSAGE_TYPE,
+  version: SANDBOX_PROTOCOL_VERSION,
+};
+
+function isRecord(data: unknown): data is Record<string, unknown> {
+  return typeof data === 'object' && data !== null;
+}
+
+function parseFrameMessage(data: unknown): SandboxFrameMessage | null {
+  if (!isRecord(data)) {
+    return null;
+  }
+  const { type, height, message } = data;
+  if (type === 'ready' || type === 'navigated-away') {
+    return { type };
+  }
+  if (
+    type === 'resize' &&
+    typeof height === 'number' &&
+    Number.isFinite(height)
+  ) {
+    return {
+      type,
+      height: Math.min(Math.max(Math.ceil(height), 0), SANDBOX_MAX_HEIGHT_PX),
+    };
+  }
+  if (type === 'error' && typeof message === 'string') {
+    return { type, message };
+  }
+  return null;
+}
+
+/**
+ * Speaks the sandbox protocol for one shim frame: on each load it transfers a fresh port to the
+ * exact sandbox origin, then sends `render` over that port once the shim answers `ready` and
+ * whenever the artifact changes. Messages posted to the window are never read.
+ */
+export function useSandboxBridge({
+  sandboxOrigin,
+  html,
+  scriptsEnabled,
+  onError,
+}: SandboxBridgeOptions): SandboxBridge {
+  const [height, setHeight] = useState<number | null>(null);
+  const [navigatedAway, setNavigatedAway] = useState(false);
+  const port = useRef<MessagePort | null>(null);
+  const ready = useRef(false);
+  const latestRender = useRef<SandboxRenderMessage>({
+    type: 'render',
+    html,
+    scriptsEnabled,
+  });
+  const latestOnError = useRef(onError);
+
+  useEffect(() => {
+    latestOnError.current = onError;
+  }, [onError]);
+
+  useEffect(() => {
+    latestRender.current = { type: 'render', html, scriptsEnabled };
+    if (ready.current) {
+      port.current?.postMessage(latestRender.current);
+    }
+  }, [html, scriptsEnabled]);
+
+  const disconnect = useCallback(() => {
+    port.current?.close();
+    port.current = null;
+    ready.current = false;
+  }, []);
+
+  useEffect(() => disconnect, [disconnect]);
+
+  const onFrameLoad = useCallback(
+    (event: SyntheticEvent<HTMLIFrameElement>) => {
+      disconnect();
+      const channel = new MessageChannel();
+      port.current = channel.port1;
+      channel.port1.onmessage = ({ data }: MessageEvent) => {
+        const message = parseFrameMessage(data);
+        if (message === null) {
+          return;
+        }
+        switch (message.type) {
+          case 'ready':
+            ready.current = true;
+            channel.port1.postMessage(latestRender.current);
+            return;
+          case 'resize':
+            setHeight(message.height);
+            return;
+          case 'error':
+            latestOnError.current?.(message.message);
+            return;
+          case 'navigated-away':
+            disconnect();
+            setNavigatedAway(true);
+            return;
+        }
+      };
+      event.currentTarget.contentWindow?.postMessage(CONNECT, sandboxOrigin, [
+        channel.port2,
+      ]);
+    },
+    [disconnect, sandboxOrigin]
+  );
+
+  return { onFrameLoad, height, navigatedAway };
+}

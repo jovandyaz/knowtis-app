@@ -819,6 +819,12 @@
         },
         "cardMeta": "Tarjeta {{current}}/{{total}}",
         "trackLabel": "{{done}} de {{count}} respondidas"
+      },
+      "html": {
+        "navigatedAway": {
+          "title": "Este artefacto intentó salir de la página",
+          "message": "Knowtis lo detuvo y lo quitó de la página."
+        }
       }
     },
     "linkConfirm": {
