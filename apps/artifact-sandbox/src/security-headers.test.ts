@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { injectCsp } from './inject-csp';
+import { injectCsp, injectScriptlessCsp } from './inject-csp';
 
 interface VercelHeader {
   key: string;
@@ -21,11 +22,13 @@ const APP_ROOT = resolve(import.meta.dirname, '..');
 const VERCEL_CONFIG_PATH = resolve(APP_ROOT, 'vercel.json');
 const FRAME_HTML_PATH = resolve(APP_ROOT, 'v1/frame.html');
 const CHILD_HTML_PATH = resolve(APP_ROOT, 'public/v1/child.html');
+const SCRIPTLESS_HTML_PATH = resolve(APP_ROOT, 'public/v1/scriptless.html');
 
 const ALL_ROUTES_SOURCE = '/(.*)';
-const ALL_BUT_CHILD_SOURCE = '/((?!v1/child\\.html).*)';
+const ALL_BUT_CHILD_PAGES_SOURCE = '/((?!v1/(?:child|scriptless)\\.html).*)';
 const FRAME_PATH = '/v1/frame.html';
 const CHILD_PATH = '/v1/child.html';
+const SCRIPTLESS_PATH = '/v1/scriptless.html';
 const CSP_HEADER = 'Content-Security-Policy';
 const APP_ORIGIN = 'https://knowtis.app';
 
@@ -52,6 +55,17 @@ const CHILD_CSP_DIRECTIVES: CspDirectives = [
   ['frame-ancestors', ["'self'", APP_ORIGIN]],
 ];
 
+function loaderHash(path: string): string {
+  const scripts = [
+    ...readFileSync(path, 'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g),
+  ];
+  expect(scripts).toHaveLength(1);
+  const digest = createHash('sha256')
+    .update(scripts[0]?.[1] ?? '', 'utf8')
+    .digest('base64');
+  return `'sha256-${digest}'`;
+}
+
 function headerRules(): VercelHeaderRule[] | undefined {
   const config = JSON.parse(readFileSync(VERCEL_CONFIG_PATH, 'utf8')) as {
     headers?: VercelHeaderRule[];
@@ -77,16 +91,20 @@ function parseCsp(csp: string | undefined): CspDirectives {
     .map(([name, ...sources]) => [name, sources]);
 }
 
-function injectedArtifactCsp(): string | undefined {
-  return (
+function injectedPolicy(document: string): CspDirectives {
+  return parseCsp(
     new DOMParser()
-      .parseFromString(injectCsp(''), 'text/html')
+      .parseFromString(document, 'text/html')
       .head.firstElementChild?.getAttribute('content') ?? undefined
   );
 }
 
+function without(policy: CspDirectives, ...names: string[]): CspDirectives {
+  return policy.filter(([name]) => !names.includes(name));
+}
+
 describe('artifact sandbox security headers (apps/artifact-sandbox/vercel.json)', () => {
-  it('sends exactly these rules: no-referrer and nosniff everywhere, the shim CSP everywhere but child.html, the child CSP on child.html, and no-store on both pages', () => {
+  it('sends exactly these rules: no-referrer and nosniff everywhere, the shim CSP everywhere but the two child pages, each child page its own CSP, and no-store on all three pages', () => {
     expect(headerRules()).toEqual([
       {
         source: ALL_ROUTES_SOURCE,
@@ -96,7 +114,7 @@ describe('artifact sandbox security headers (apps/artifact-sandbox/vercel.json)'
         ],
       },
       {
-        source: ALL_BUT_CHILD_SOURCE,
+        source: ALL_BUT_CHILD_PAGES_SOURCE,
         headers: [{ key: CSP_HEADER, value: expect.any(String) }],
       },
       {
@@ -105,6 +123,13 @@ describe('artifact sandbox security headers (apps/artifact-sandbox/vercel.json)'
       },
       {
         source: CHILD_PATH,
+        headers: [
+          { key: CSP_HEADER, value: expect.any(String) },
+          { key: 'Cache-Control', value: 'no-store' },
+        ],
+      },
+      {
+        source: SCRIPTLESS_PATH,
         headers: [
           { key: CSP_HEADER, value: expect.any(String) },
           { key: 'Cache-Control', value: 'no-store' },
@@ -133,8 +158,29 @@ describe('artifact sandbox security headers (apps/artifact-sandbox/vercel.json)'
   it('makes the child policy the injected artifact policy plus frame-ancestors', () => {
     const childPolicy = parseCsp(headersFor(CHILD_PATH, CSP_HEADER)[0]);
 
-    expect(childPolicy.filter(([name]) => name !== 'frame-ancestors')).toEqual(
-      parseCsp(injectedArtifactCsp())
+    expect(without(childPolicy, 'frame-ancestors')).toEqual(
+      injectedPolicy(injectCsp(''))
+    );
+  });
+
+  it('gives scriptless.html exactly one CSP: the injected scriptless policy, the same frame-ancestors, and a script-src that allows only its loader, by the hash of the served file', () => {
+    const csps = headersFor(SCRIPTLESS_PATH, CSP_HEADER);
+    expect(csps).toHaveLength(1);
+    const policy = parseCsp(csps[0]);
+
+    expect(policy).toContainEqual([
+      'script-src',
+      [loaderHash(SCRIPTLESS_HTML_PATH)],
+    ]);
+    expect(policy).toContainEqual(['frame-ancestors', ["'self'", APP_ORIGIN]]);
+    expect(without(policy, 'script-src', 'frame-ancestors')).toEqual(
+      without(injectedPolicy(injectScriptlessCsp('')), 'script-src')
+    );
+  });
+
+  it('serves the same loader page on both child paths, so the hash pins the loader that scripted renders run too', () => {
+    expect(readFileSync(SCRIPTLESS_HTML_PATH, 'utf8')).toBe(
+      readFileSync(CHILD_HTML_PATH, 'utf8')
     );
   });
 
@@ -149,11 +195,14 @@ describe('artifact sandbox security headers (apps/artifact-sandbox/vercel.json)'
     ]);
   });
 
-  it('serves a child.html that loads nothing and whose only script is its inline loader', () => {
-    const html = readFileSync(CHILD_HTML_PATH, 'utf8');
+  it.each([CHILD_HTML_PATH, SCRIPTLESS_HTML_PATH])(
+    'serves %s loading nothing, with its inline loader as the only script',
+    (path) => {
+      const html = readFileSync(path, 'utf8');
 
-    expect(html).not.toMatch(/\s(src|href|style)=/i);
-    expect(html).not.toMatch(/<(base|link|style)[\s>]/i);
-    expect(html.match(/<script\b[^>]*>/gi)).toEqual(['<script>']);
-  });
+      expect(html).not.toMatch(/\s(src|href|style)=/i);
+      expect(html).not.toMatch(/<(base|link|style)[\s>]/i);
+      expect(html.match(/<script\b[^>]*>/gi)).toEqual(['<script>']);
+    }
+  );
 });

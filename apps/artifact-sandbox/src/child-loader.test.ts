@@ -1,16 +1,27 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { childDocumentMessage } from './bridge-protocol';
+import { childDocumentMessage, writtenMessage } from './bridge-protocol';
 
-const CHILD_HTML = readFileSync(
-  resolve(import.meta.dirname, '../public/v1/child.html'),
-  'utf8'
-);
+const NONCE = '0123456789abcdef0123456789abcdef';
 const ARTIFACT =
   '<!doctype html><html><head><title>Artifact</title></head><body><p>Artifact</p><script>window.artifactRan = true;</script></body></html>';
+const SUPPRESSING_ARTIFACT = `<p>Artifact</p><script>
+  window.artifactRan = true;
+  window.setTimeout = () => 0;
+  window.addEventListener('load', (event) => event.stopImmediatePropagation(), true);
+  window.addEventListener = () => undefined;
+</script>`;
+
+const PAGES = ['child.html', 'scriptless.html'].map((name) => ({
+  name,
+  html: readFileSync(
+    resolve(import.meta.dirname, '../public/v1', name),
+    'utf8'
+  ),
+}));
 
 let frame: HTMLIFrameElement;
 
@@ -33,6 +44,10 @@ function deliver(
   childWindow().dispatchEvent(new MessageEvent('message', { data, source }));
 }
 
+function documentMessage(html: string): unknown {
+  return childDocumentMessage(html, NONCE);
+}
+
 function expectLoaderStillShown(): void {
   expect(childDocument().body.children).toHaveLength(0);
   expect(Reflect.get(childWindow(), 'artifactRan')).toBeUndefined();
@@ -44,22 +59,23 @@ function expectArtifactShown(): void {
   expect(Reflect.get(childWindow(), 'artifactRan')).toBe(true);
 }
 
-beforeEach(() => {
-  frame = document.createElement('iframe');
-  document.body.append(frame);
-  const loader = childDocument();
-  loader.open();
-  loader.write(CHILD_HTML);
-  loader.close();
-});
+describe.each(PAGES)('$name loader', ({ html }) => {
+  beforeEach(() => {
+    frame = document.createElement('iframe');
+    document.body.append(frame);
+    const loader = childDocument();
+    loader.open();
+    loader.write(html);
+    loader.close();
+  });
 
-afterEach(() => {
-  frame.remove();
-});
+  afterEach(() => {
+    frame.remove();
+    vi.restoreAllMocks();
+  });
 
-describe('child.html loader', () => {
-  it('writes the artifact from a document message sent by its parent, and runs its scripts', () => {
-    deliver(childDocumentMessage(ARTIFACT));
+  it('writes the artifact from a document message sent by its parent', () => {
+    deliver(documentMessage(ARTIFACT));
 
     expectArtifactShown();
   });
@@ -67,17 +83,33 @@ describe('child.html loader', () => {
   it.each<[string, unknown]>([
     ['a string', ARTIFACT],
     ['null', null],
-    ['another type', { ...childDocumentMessage(ARTIFACT), type: 'render' }],
-    ['another version', { ...childDocumentMessage(ARTIFACT), version: 2 }],
-    ['a non-string html', { ...childDocumentMessage(ARTIFACT), html: 42 }],
-    ['no html', { type: 'knowtis-sandbox:document', version: 1 }],
+    [
+      'another type',
+      { ...childDocumentMessage(ARTIFACT, NONCE), type: 'render' },
+    ],
+    [
+      'another version',
+      { ...childDocumentMessage(ARTIFACT, NONCE), version: 2 },
+    ],
+    [
+      'a non-string html',
+      { ...childDocumentMessage(ARTIFACT, NONCE), html: 42 },
+    ],
+    [
+      'no nonce',
+      { type: 'knowtis-sandbox:document', version: 1, html: ARTIFACT },
+    ],
+    [
+      'a non-string nonce',
+      { ...childDocumentMessage(ARTIFACT, NONCE), nonce: 7 },
+    ],
   ])(
     'ignores %s from its parent, then still accepts a document message',
     (_case, data) => {
       deliver(data);
       expectLoaderStillShown();
 
-      deliver(childDocumentMessage(ARTIFACT));
+      deliver(documentMessage(ARTIFACT));
       expectArtifactShown();
     }
   );
@@ -88,18 +120,41 @@ describe('child.html loader', () => {
   ])(
     'ignores a document message from %s, then still accepts one from its parent',
     (_case, source) => {
-      deliver(childDocumentMessage(ARTIFACT), source());
+      deliver(documentMessage(ARTIFACT), source());
       expectLoaderStillShown();
 
-      deliver(childDocumentMessage(ARTIFACT));
+      deliver(documentMessage(ARTIFACT));
       expectArtifactShown();
     }
   );
 
   it('writes only the first document message', () => {
-    deliver(childDocumentMessage(ARTIFACT));
-    deliver(childDocumentMessage('<title>Second</title><p>Second</p>'));
+    deliver(documentMessage(ARTIFACT));
+    deliver(
+      childDocumentMessage('<title>Second</title><p>Second</p>', 'f'.repeat(32))
+    );
 
     expectArtifactShown();
+  });
+
+  it('confirms the nonce to its parent once the written artifact has loaded, and never writes the nonce into it', async () => {
+    const toShim = vi.spyOn(childWindow().parent, 'postMessage');
+
+    deliver(documentMessage(ARTIFACT));
+
+    await vi.waitFor(() =>
+      expect(toShim.mock.calls).toEqual([[writtenMessage(NONCE), '*']])
+    );
+    expect(childDocument().documentElement.outerHTML).not.toContain(NONCE);
+  });
+
+  it('still confirms when the artifact replaces setTimeout and addEventListener and stops every later load listener', async () => {
+    const toShim = vi.spyOn(childWindow().parent, 'postMessage');
+
+    deliver(documentMessage(SUPPRESSING_ARTIFACT));
+
+    await vi.waitFor(() =>
+      expect(toShim.mock.calls).toEqual([[writtenMessage(NONCE), '*']])
+    );
   });
 });

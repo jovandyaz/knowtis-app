@@ -17,23 +17,50 @@ export type ChildFrameMessage =
 
 const CHILD_DOCUMENT_MESSAGE_TYPE = 'knowtis-sandbox:document';
 const CHILD_DOCUMENT_VERSION = 1;
+const WRITTEN_MESSAGE_TYPE = 'knowtis-sandbox:written';
 
-/** What the shim posts to `child.html`, whose loader writes `html` over itself. */
+/**
+ * What the shim posts to a child page, whose loader writes `html` over itself and keeps `nonce`
+ * out of the written document.
+ */
 export interface ChildDocumentMessage {
   type: typeof CHILD_DOCUMENT_MESSAGE_TYPE;
   version: typeof CHILD_DOCUMENT_VERSION;
   html: string;
+  nonce: string;
+}
+
+/** What the loader posts back once the document it wrote has loaded. */
+export interface WrittenMessage {
+  type: typeof WRITTEN_MESSAGE_TYPE;
+  nonce: string;
 }
 
 const SANDBOX_ERROR_MESSAGE_MAX_CHARS = 500;
 const ROLLING_WINDOW_MS = 1000;
 
-export function childDocumentMessage(html: string): ChildDocumentMessage {
+export function childDocumentMessage(
+  html: string,
+  nonce: string
+): ChildDocumentMessage {
   return {
     type: CHILD_DOCUMENT_MESSAGE_TYPE,
     version: CHILD_DOCUMENT_VERSION,
     html,
+    nonce,
   };
+}
+
+export function writtenMessage(nonce: string): WrittenMessage {
+  return { type: WRITTEN_MESSAGE_TYPE, nonce };
+}
+
+export function isWrittenMessage(data: unknown, nonce: string): boolean {
+  return (
+    isRecord(data) &&
+    data['type'] === WRITTEN_MESSAGE_TYPE &&
+    data['nonce'] === nonce
+  );
 }
 
 function isRecord(data: unknown): data is Record<string, unknown> {

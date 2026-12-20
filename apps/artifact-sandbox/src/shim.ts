@@ -8,18 +8,21 @@ import {
   childDocumentMessage,
   createRateLimiter,
   isConnectMessage,
+  isWrittenMessage,
   parseChildMessage,
   parseHostMessage,
 } from './bridge-protocol';
 import { injectFrameRuntime, injectScriptlessCsp } from './inject-csp';
 
 const CHILD_FRAME_TITLE = 'Generated artifact';
-const CHILD_DOCUMENT_PATH = '/v1/child.html';
+const SCRIPTED_PAGE_PATH = '/v1/child.html';
+const SCRIPTLESS_PAGE_PATH = '/v1/scriptless.html';
 const CHILD_SANDBOX = 'allow-scripts';
 const ANY_ORIGIN = '*';
-// Per spec the loader's document.close() fires the iframe's load again, so the written
-// artifact is the second load and only a third means the child navigated.
-const CHILD_DOCUMENT_LOADS = 2;
+const NONCE_BYTES = 16;
+// The page's own load, then the one its document.close() fires in engines that follow the
+// spec; the loader confirms only after both, so a load beyond them must be a navigation.
+const MAX_LOADS_BEFORE_WRITTEN = 2;
 const UNSUPPORTED_MESSAGE_ERROR = 'The sandbox does not support this message.';
 
 export interface ShimOptions {
@@ -37,7 +40,9 @@ export interface Shim {
 
 interface Child {
   frame: HTMLIFrameElement;
+  nonce: string;
   loads: number;
+  written: boolean;
   withinRate: () => boolean;
 }
 
@@ -59,20 +64,30 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
     child = null;
   }
 
+  function createNonce(): string {
+    return Array.from(
+      window.crypto.getRandomValues(new Uint8Array(NONCE_BYTES)),
+      (byte) => byte.toString(16).padStart(2, '0')
+    ).join('');
+  }
+
   function render({ html, scriptsEnabled }: SandboxRenderMessage): void {
     removeChild();
     const frame = document.createElement('iframe');
     const rendered: Child = {
       frame,
+      nonce: createNonce(),
       loads: 0,
+      written: false,
       withinRate: createRateLimiter(SANDBOX_MESSAGE_RATE_PER_S, now),
     };
     const artifact = childDocumentMessage(
-      scriptsEnabled ? injectFrameRuntime(html) : injectScriptlessCsp(html)
+      scriptsEnabled ? injectFrameRuntime(html) : injectScriptlessCsp(html),
+      rendered.nonce
     );
     frame.title = CHILD_FRAME_TITLE;
     frame.setAttribute('sandbox', CHILD_SANDBOX);
-    frame.src = CHILD_DOCUMENT_PATH;
+    frame.src = scriptsEnabled ? SCRIPTED_PAGE_PATH : SCRIPTLESS_PAGE_PATH;
     frame.addEventListener('load', () => {
       rendered.loads += 1;
       if (child !== rendered) {
@@ -81,7 +96,10 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
       if (rendered.loads === 1) {
         // The child's origin is opaque, so no target origin can name it.
         frame.contentWindow?.postMessage(artifact, ANY_ORIGIN);
-      } else if (rendered.loads > CHILD_DOCUMENT_LOADS) {
+      } else if (
+        rendered.written ||
+        rendered.loads > MAX_LOADS_BEFORE_WRITTEN
+      ) {
         removeChild();
         post({ type: 'navigated-away' });
       }
@@ -102,6 +120,10 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
   }
 
   function onChildMessage(current: Child, data: unknown): void {
+    if (isWrittenMessage(data, current.nonce)) {
+      current.written = true;
+      return;
+    }
     if (!current.withinRate()) {
       return;
     }

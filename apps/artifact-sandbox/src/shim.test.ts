@@ -11,7 +11,7 @@ import type {
   SandboxHostMessage,
 } from '@knowtis/shared-types';
 
-import { childDocumentMessage } from './bridge-protocol';
+import { childDocumentMessage, writtenMessage } from './bridge-protocol';
 import { injectFrameRuntime, injectScriptlessCsp } from './inject-csp';
 import { startShim, type Shim } from './shim';
 
@@ -21,7 +21,11 @@ const CONNECT: SandboxConnectMessage = {
   version: 1,
 };
 const HTML = '<p>Artifact</p>';
-const CHILD_DOCUMENT_PATH = '/v1/child.html';
+const NONCE_PATTERN = /^[0-9a-f]{32}$/;
+const PAGE_KINDS: [string, string, boolean, (html: string) => string][] = [
+  ['scripts on', '/v1/child.html', true, injectFrameRuntime],
+  ['scripts off', '/v1/scriptless.html', false, injectScriptlessCsp],
+];
 
 let shim: Shim | undefined;
 let clock = 0;
@@ -113,6 +117,17 @@ function load(frame: HTMLIFrameElement): void {
   frame.dispatchEvent(new Event('load'));
 }
 
+async function renderAndPost(
+  port: NodeMessagePort,
+  scriptsEnabled: boolean
+): Promise<{ frame: HTMLIFrameElement; nonce: string }> {
+  const frame = await render(port, HTML, scriptsEnabled);
+  const postToChild = vi.spyOn(childWindow(frame), 'postMessage');
+  load(frame);
+  const [[message]] = postToChild.mock.calls as [[{ nonce: string }]];
+  return { frame, nonce: message.nonce };
+}
+
 function fromChild(
   data: unknown,
   source: MessageEventSource | null = childFrame()?.contentWindow ?? null
@@ -171,30 +186,21 @@ describe('connect handshake', () => {
 });
 
 describe('render and stop', () => {
-  it.each([true, false])(
-    'renders each artifact in a child that loads child.html from the sandbox origin, sandboxed to allow-scripts only (scripts enabled: %s)',
-    async (scriptsEnabled) => {
+  it.each(PAGE_KINDS)(
+    'renders each artifact (%s) in a fresh child that loads %s from the sandbox origin, sandboxed to allow-scripts only',
+    async (_kind, path, scriptsEnabled) => {
       const frame = await render(connected(), HTML, scriptsEnabled);
 
       expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
-      expect(frame.src).toBe(
-        new URL(CHILD_DOCUMENT_PATH, window.location.href).href
-      );
+      expect(frame.src).toBe(new URL(path, window.location.href).href);
       expect(frame.hasAttribute('srcdoc')).toBe(false);
       expect(frame.title).not.toBe('');
     }
   );
 
-  it.each<[string, boolean, (html: string) => string]>([
-    ['with the CSP and runtime injected', true, injectFrameRuntime],
-    [
-      'with scripts off, under a CSP that forbids every script',
-      false,
-      injectScriptlessCsp,
-    ],
-  ])(
-    'posts the artifact %s to the child once child.html has loaded, and only then',
-    async (_case, scriptsEnabled, inject) => {
+  it.each(PAGE_KINDS)(
+    'posts the artifact (%s) with its injection and a fresh nonce to the child once the page has loaded, and only then',
+    async (_kind, _path, scriptsEnabled, inject) => {
       const frame = await render(connected(), HTML, scriptsEnabled);
       const postToChild = vi.spyOn(childWindow(frame), 'postMessage');
 
@@ -202,11 +208,29 @@ describe('render and stop', () => {
       load(frame);
       load(frame);
 
+      expect(postToChild.mock.calls[0]?.[0]).toHaveProperty(
+        'nonce',
+        expect.stringMatching(NONCE_PATTERN)
+      );
       expect(postToChild.mock.calls).toEqual([
-        [childDocumentMessage(inject(HTML)), '*'],
+        [
+          childDocumentMessage(
+            inject(HTML),
+            expect.stringMatching(NONCE_PATTERN)
+          ),
+          '*',
+        ],
       ]);
     }
   );
+
+  it('generates a different nonce for every render', async () => {
+    const port = connected();
+    const first = await renderAndPost(port, true);
+    const second = await renderAndPost(port, true);
+
+    expect(second.nonce).not.toBe(first.nonce);
+  });
 
   it('replaces the previous child on every render, and ignores the loads of a replaced one', async () => {
     const port = connected();
@@ -296,19 +320,106 @@ describe('messages from the child', () => {
     expect(firstSecond.at(-1)).toEqual({ type: 'resize', height: 20 });
     expect(received(port)).toEqual([{ type: 'resize', height: 26 }]);
   });
+});
 
-  it("keeps the child through child.html's load and the written artifact's load, then removes it and reports navigated-away on a third", async () => {
-    const port = connected();
-    const frame = await render(port);
-    load(frame);
-    load(frame);
+describe('navigation guard', () => {
+  function confirm(frame: HTMLIFrameElement, nonce: string): void {
+    fromChild(writtenMessage(nonce), frame.contentWindow);
+  }
 
+  function expectKept(port: NodeMessagePort, frame: HTMLIFrameElement): void {
     expect(frame.isConnected).toBe(true);
     expect(received(port)).toEqual([]);
+  }
 
-    load(frame);
-
+  function expectNavigatedAway(
+    port: NodeMessagePort,
+    frame: HTMLIFrameElement
+  ): void {
     expect(frame.isConnected).toBe(false);
     expect(received(port)).toEqual([{ type: 'navigated-away' }]);
+  }
+
+  describe.each(PAGE_KINDS)('%s', (_kind, _path, scriptsEnabled) => {
+    it('keeps the child through the load of its write, which precedes the confirmation, and removes it on any load after the confirmation', async () => {
+      const port = connected();
+      const { frame, nonce } = await renderAndPost(port, scriptsEnabled);
+
+      load(frame);
+      confirm(frame, nonce);
+      expectKept(port, frame);
+
+      load(frame);
+      expectNavigatedAway(port, frame);
+    });
+
+    it('in an engine whose write fires no load, removes the child on the first load after the confirmation', async () => {
+      const port = connected();
+      const { frame, nonce } = await renderAndPost(port, scriptsEnabled);
+
+      confirm(frame, nonce);
+      expectKept(port, frame);
+
+      load(frame);
+      expectNavigatedAway(port, frame);
+    });
+
+    it('removes the child on a second load after the post that comes before any confirmation', async () => {
+      const port = connected();
+      const { frame } = await renderAndPost(port, scriptsEnabled);
+
+      load(frame);
+      expectKept(port, frame);
+
+      load(frame);
+      expectNavigatedAway(port, frame);
+    });
+
+    it.each<[string, (frame: HTMLIFrameElement, nonce: string) => void]>([
+      ['the wrong nonce', (frame) => confirm(frame, 'f'.repeat(32))],
+      [
+        'a non-string nonce',
+        (frame) =>
+          fromChild({ ...writtenMessage(''), nonce: 1 }, frame.contentWindow),
+      ],
+      [
+        'a window other than the child',
+        (_frame, nonce) => fromChild(writtenMessage(nonce), window),
+      ],
+    ])(
+      'ignores a confirmation with %s, so the next two loads still count as before confirmation',
+      async (_case, fake) => {
+        const port = connected();
+        const { frame, nonce } = await renderAndPost(port, scriptsEnabled);
+
+        fake(frame, nonce);
+        load(frame);
+        expectKept(port, frame);
+
+        load(frame);
+        expectNavigatedAway(port, frame);
+      }
+    );
+
+    it("ignores a replaced child's confirmation", async () => {
+      const port = connected();
+      const first = await renderAndPost(port, scriptsEnabled);
+      const second = await renderAndPost(port, scriptsEnabled);
+
+      confirm(first.frame, first.nonce);
+      confirm(second.frame, first.nonce);
+      load(second.frame);
+
+      expectKept(port, second.frame);
+    });
+
+    it('forwards nothing to the app for a confirmation', async () => {
+      const port = connected();
+      const { frame, nonce } = await renderAndPost(port, scriptsEnabled);
+
+      confirm(frame, nonce);
+
+      expect(received(port)).toEqual([]);
+    });
   });
 });
