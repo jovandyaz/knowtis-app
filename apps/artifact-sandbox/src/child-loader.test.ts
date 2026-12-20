@@ -58,6 +58,37 @@ const HINTED_MARKUP: [string, string][] = [
     `<svg><link rel="preconnect" href="https://${HINT_HOST}"></link></svg>`,
   ],
 ];
+const FRAME_SELECTOR = 'iframe, frame, object, embed';
+const FRAMED_MARKUP: [string, string][] = [
+  ['an empty iframe', '<iframe></iframe>'],
+  [
+    'an iframe with srcdoc',
+    '<iframe srcdoc="<script>parent.framed = true</script>"></iframe>',
+  ],
+  [
+    'an iframe with a javascript: URL',
+    '<iframe src="javascript:parent.framed = true"></iframe>',
+  ],
+  ['an uppercase IFRAME', '<IFRAME SRCDOC="<p>framed</p>"></IFRAME>'],
+  ['an object', '<object data="data:text/html,framed"></object>'],
+  ['an embed', '<embed src="data:text/html,framed">'],
+  [
+    'an iframe inside a template',
+    '<template><p>t</p><iframe></iframe></template>',
+  ],
+  [
+    'an iframe inside a nested template',
+    '<template><template><object></object></template></template>',
+  ],
+  [
+    'an iframe inside svg foreignObject',
+    '<svg><foreignObject><iframe></iframe></foreignObject></svg>',
+  ],
+  [
+    'an embed that only appears once the markup is serialized and parsed again',
+    '<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;/mglyph&gt;&lt;embed&#9;src=data:,framed&gt;">',
+  ],
+];
 const ARTIFACT =
   '<!doctype html><html><head><title>Artifact</title></head><body><p>Artifact</p><script>window.artifactRan = true;</script></body></html>';
 const SUPPRESSING_ARTIFACT = `<p>Artifact</p><script>
@@ -124,6 +155,15 @@ function linkRels(root: Document | DocumentFragment): (string | null)[] {
     ),
     ...[...root.querySelectorAll('template')].flatMap((template) =>
       linkRels(template.content)
+    ),
+  ];
+}
+
+function frames(root: Document | DocumentFragment): Element[] {
+  return [
+    ...root.querySelectorAll(FRAME_SELECTOR),
+    ...[...root.querySelectorAll('template')].flatMap((template) =>
+      frames(template.content)
     ),
   ];
 }
@@ -229,6 +269,25 @@ describe.each(PAGES)('$name loader', ({ html }) => {
     expectHintedArtifactShown();
     expect(linkRels(childDocument())).toEqual(['stylesheet']);
     expect(childDocument().querySelectorAll('noscript')).toHaveLength(0);
+  });
+
+  it.each(FRAMED_MARKUP)('writes the artifact without %s', (_case, markup) => {
+    deliver(documentMessage(hintedArtifact(markup)));
+
+    expectHintedArtifactShown();
+    expect(frames(childDocument())).toEqual([]);
+    expect(Reflect.get(childWindow(), 'framed')).toBeUndefined();
+  });
+
+  it('writes a frameset artifact without its frames', () => {
+    deliver(
+      documentMessage(
+        '<frameset><frame src="about:blank"><frame srcdoc="framed"></frameset>'
+      )
+    );
+
+    expect(childDocument().querySelector('frameset')).not.toBeNull();
+    expect(frames(childDocument())).toEqual([]);
   });
 
   it('keeps a link whose rel only contains a hint name inside a longer token', () => {
