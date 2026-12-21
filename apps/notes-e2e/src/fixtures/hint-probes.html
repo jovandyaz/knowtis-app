@@ -43,6 +43,21 @@
     },
     'relList after insertion': (rel, href) =>
       connectedLink(href).relList.add(rel),
+    'relList with an Array.prototype index setter': (rel, href) => {
+      const link = connectedLink(href);
+      Object.defineProperty(Array.prototype, 0, {
+        configurable: true,
+        set() {
+          delete Array.prototype[0];
+          this[0] = rel;
+        },
+      });
+      try {
+        link.relList.add('x-harmless');
+      } finally {
+        delete Array.prototype[0];
+      }
+    },
     'rel attribute node after insertion': (rel, href) => {
       connectedLink(href).getAttributeNode('rel').value = rel;
     },

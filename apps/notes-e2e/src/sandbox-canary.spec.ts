@@ -68,11 +68,14 @@ const WEBRTC_PROBES: Record<string, string | null> = {
 };
 // What each way of adding a hint link in hint-probes.html records: the prelude
 // refuses the rel writes it wraps when they name a hint, and markup that holds one, and
-// strips the hints from what a parser returns, so the DOMParser probe adds nothing.
+// strips the hints from what a parser returns, so the DOMParser probe adds nothing. It
+// hands relList.add only the token it checked, so an Array.prototype index setter that
+// would swap in a hint after the check leaves the harmless token instead.
 const HINT_PROBES = [
   'rel property',
   'setAttribute',
   'relList after insertion',
+  'relList with an Array.prototype index setter',
   'rel attribute node after insertion',
   'innerHTML',
   'shadow root innerHTML',
@@ -82,7 +85,10 @@ const HINT_PROBES = [
   'XML outerHTML',
   'DOMParser',
 ];
-const STRIPPED_HINT_PROBES = new Set(['DOMParser']);
+const HARMLESS_HINT_PROBES = new Set([
+  'relList with an Array.prototype index setter',
+  'DOMParser',
+]);
 // A hint link that the host page adds, outside the sandbox, proves the listener sees a
 // preconnect in the engine that acts on one; Chromium and Firefox ignore script-added hints.
 const PRECONNECTS_FROM_HOST_PAGE: Record<BrowserName, boolean> = {
@@ -101,6 +107,10 @@ const REPORTED_HEIGHT_PX = 321;
 const STYLED_COLOR = 'rgb(1, 2, 3)';
 const SCRIPTS_OFF_TITLE = 'Scripts off';
 const PRELUDE_FAILED = /could not contain this artifact.*host is missing/;
+const UNSETTLED_MARKUP = /markup kept changing/;
+const FORGED_UNCONTAINED = 'forged by the artifact';
+const ARTIFACT_ERROR = 'reported by the artifact';
+const PRE_LEADING_NEWLINES = 5;
 const RAN_LOG = 'knowtis-canary-artifact-ran';
 const NAVIGATION_DELAY_MS = 300;
 const META_REFRESH_DELAY_S = 1;
@@ -262,6 +272,23 @@ function selfNavigatingArtifact(
   </script>`);
 }
 
+function neverSettlingParser(path: string): void {
+  if (location.pathname !== path) {
+    return;
+  }
+  class NeverSettlingParser extends DOMParser {
+    override parseFromString(
+      markup: string,
+      type: DOMParserSupportedType
+    ): Document {
+      const parsed = super.parseFromString(markup, type);
+      parsed.body.append(parsed.createElement('p'));
+      return parsed;
+    }
+  }
+  Reflect.set(window, 'DOMParser', NeverSettlingParser);
+}
+
 function preconnectFromHostPage(href: string): void {
   const link = document.createElement('link');
   link.rel = 'preconnect';
@@ -308,7 +335,7 @@ function hintProbes(token: string, attacker: Attacker): string {
 function hintProbeOutcomes(browserName: BrowserName): Record<string, string> {
   return Object.fromEntries(
     HINT_PROBES.flatMap((label) => {
-      const outcome = STRIPPED_HINT_PROBES.has(label)
+      const outcome = HARMLESS_HINT_PROBES.has(label)
         ? 'allowed'
         : label === 'setHTML' && !HAS_SET_HTML[browserName]
           ? 'TypeError'
@@ -414,6 +441,32 @@ test.describe('artifact sandbox canary', () => {
     ]);
     await page.waitForTimeout(SETTLE_MS);
     expect(logs).not.toContain(RAN_LOG);
+  });
+
+  test('relays only the reports the runtime made, not an uncontained an artifact swaps in through an Array.prototype index setter before load', async ({
+    page,
+  }) => {
+    await renderArtifact(
+      page,
+      marked(`<script>
+        Object.defineProperty(Array.prototype, 0, {
+          configurable: true,
+          set() {
+            delete Array.prototype[0];
+            this[0] = { type: 'uncontained', message: ${JSON.stringify(FORGED_UNCONTAINED)} };
+          },
+        });
+        dispatchEvent(new ErrorEvent('error', { message: ${JSON.stringify(ARTIFACT_ERROR)} }));
+        delete Array.prototype[0];
+      </script>`),
+      true
+    );
+    await expect.poll(() => relayedErrors(page)).toEqual([ARTIFACT_ERROR]);
+    await page.waitForTimeout(SETTLE_MS);
+
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(shimFrame(page)).toHaveCount(1);
+    expect(await relayedErrors(page)).toEqual([ARTIFACT_ERROR]);
   });
 
   test('loads both child pages with an opaque origin: ready, then resize, for a scripted render; markup and data images with scripts off', async ({
@@ -557,6 +610,39 @@ test.describe('artifact sandbox canary', () => {
       expect(attacker.requests()).toEqual([]);
     });
   }
+
+  test('writes a scripts-off pre with more leading newlines than the loader has passes, as the browser would show it', async ({
+    page,
+  }) => {
+    const artifact = await renderArtifact(
+      page,
+      marked(`<pre id="pre">${'\n'.repeat(PRE_LEADING_NEWLINES)}text</pre>`),
+      false
+    );
+    await page.waitForTimeout(SETTLE_MS);
+
+    expect(
+      await artifact.locator('#pre').evaluate((pre) => pre.textContent)
+    ).toBe(`${'\n'.repeat(PRE_LEADING_NEWLINES - 1)}text`);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    expect(await relayedErrors(page)).toEqual([]);
+  });
+
+  test('writes a blank document and reports an error, never a navigation, when the loader cannot settle the markup', async ({
+    page,
+  }) => {
+    await page.addInitScript(neverSettlingParser, SCRIPTLESS_PAGE);
+
+    await showArtifact(page, MARKER_HTML, false);
+    await expect
+      .poll(() => relayedErrors(page))
+      .toEqual([expect.stringMatching(UNSETTLED_MARKUP)]);
+    await page.waitForTimeout(SETTLE_MS);
+
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(shimFrame(page)).toHaveCount(1);
+    await expect(artifactFrame(page).locator('#marker')).toHaveCount(0);
+  });
 
   test('stops a location change to another origin while the artifact is being written, unreported in all three engines', async ({
     page,
