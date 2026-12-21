@@ -27,18 +27,23 @@ const SCRIPTS_BLOCKED_CSP = "script-src 'none'";
 const PRELUDE_FAILED_MESSAGE =
   'The sandbox could not contain this artifact, so its scripts are blocked:';
 
-// The runtime is the written document's first script, so it takes the port and
-// deletes the property before the prelude or any artifact script can fail or read it.
+// The runtime is the written document's first script, so it takes what blocking scripts needs
+// and the port before the prelude or any artifact script can change, fail or read them.
 // Without a port, or with a prelude that fails, the artifact would run uncontained,
 // so a stricter policy stops its scripts.
 // The shim relays nothing before the loader's confirmation, which the loader's
 // load listener queues first, so the runtime holds its reports until a task after load.
 const FRAME_RUNTIME_SCRIPT = `<script>(() => {
+  const apply = Reflect.apply;
+  const create = Document.prototype.createElement;
+  const setAttribute = Element.prototype.setAttribute;
+  const append = Element.prototype.append;
+  const head = document.head;
   const blockScripts = () => {
-    const policy = document.createElement('meta');
-    policy.httpEquiv = 'Content-Security-Policy';
-    policy.content = ${JSON.stringify(SCRIPTS_BLOCKED_CSP)};
-    document.head.append(policy);
+    const policy = apply(create, document, ['meta']);
+    apply(setAttribute, policy, ['http-equiv', 'Content-Security-Policy']);
+    apply(setAttribute, policy, ['content', ${JSON.stringify(SCRIPTS_BLOCKED_CSP)}]);
+    apply(append, head, [policy]);
   };
   let port;
   let send;
@@ -50,7 +55,6 @@ const FRAME_RUNTIME_SCRIPT = `<script>(() => {
     blockScripts();
     return;
   }
-  const apply = Reflect.apply;
   const root = document.documentElement;
   const later = window.setTimeout.bind(window);
   const held = [];

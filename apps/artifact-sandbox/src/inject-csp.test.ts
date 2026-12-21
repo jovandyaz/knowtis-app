@@ -79,6 +79,34 @@ function uncaughtErrors(child: Window): string[] {
   return errors;
 }
 
+// An accessor in place of the method leaves the wrapper the prelude installs over it unable
+// to create anything, so a fallback that still called document.createElement would throw.
+function breakCreateElementWrapper(child: Window & typeof globalThis): void {
+  const create = child.Document.prototype.createElement;
+  Object.defineProperty(child.Document.prototype, 'createElement', {
+    get: () => create,
+    configurable: true,
+  });
+}
+
+const REL_FAILURES: [string, (link: HTMLLinkElement) => void, string][] = [
+  [
+    'HTMLLinkElement.prototype.rel cannot be redefined',
+    (link) => {
+      Object.defineProperty(link, 'rel', {
+        ...Object.getOwnPropertyDescriptor(link, 'rel'),
+        configurable: false,
+      });
+    },
+    'Cannot redefine property: rel',
+  ],
+  [
+    'accessor() finds no HTMLLinkElement.prototype.rel',
+    (link) => Reflect.deleteProperty(link, 'rel'),
+    'rel is missing',
+  ],
+];
+
 function parse(html: string): Document {
   return new DOMParser().parseFromString(html, 'text/html');
 }
@@ -234,6 +262,30 @@ describe('injectFrameRuntime', () => {
     expect(scriptsBlockedPolicy(child.document)).not.toBeNull();
     frame.remove();
   });
+
+  it.each(REL_FAILURES)(
+    'blocks the artifact scripts with what it took before the prelude ran when the prelude fails after installing its wrappers, as %s',
+    async (_case, breakRel, cause) => {
+      const { frame, child, port } = openRuntimeChild();
+      breakCreateElementWrapper(child);
+      breakRel(child.HTMLLinkElement.prototype);
+
+      child.document.open();
+      const errors = uncaughtErrors(child);
+      child.document.write(injectFrameRuntime('<p>x</p>'));
+      child.document.close();
+
+      await vi.waitFor(() =>
+        expect(port.sent).toContainEqual({
+          type: 'error',
+          message: expect.stringContaining(cause),
+        })
+      );
+      expect(errors).toEqual([]);
+      expect(scriptsBlockedPolicy(child.document)).not.toBeNull();
+      frame.remove();
+    }
+  );
 
   it('blocks the artifact scripts and stops, with nothing thrown, when the loader left it no port', () => {
     const { frame, child } = openRuntimeChild();
