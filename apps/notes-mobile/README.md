@@ -19,11 +19,9 @@ A Capacitor 9 shell around a `mobile` build of [`apps/notes`](../notes). The web
 
 ## Configuration
 
-The mobile bundle reads `apps/notes/.env.mobile`, which holds only public production values. Vite also loads, from highest priority:
+The mobile bundle reads `apps/notes/.env.mobile`, which sets every public `VITE_*` key of `apps/notes/.env.example` to its production value, so nothing comes from your own `.env`. `VITE_PUBLIC_POSTHOG_KEY` is empty on purpose: analytics stay off in the app until the public key is added. A test keeps the two files in step.
 
-1. `apps/notes/.env.mobile.local` (git-ignored), for pointing a simulator build at a local API, for example `VITE_API_URL=http://localhost:3333/api/v1` and `VITE_WS_URL=http://localhost:3333`. A phone cannot reach your Mac's `localhost`: delete the file before building for the phone.
-2. `apps/notes/.env.mobile`.
-3. `apps/notes/.env` and `apps/notes/.env.local`, which fill any key `.env.mobile` leaves out.
+`apps/notes/.env.mobile.local` (git-ignored) is only for a simulator build against a local API, for example `VITE_API_URL=http://localhost:3333/api/v1` and `VITE_WS_URL=http://localhost:3333`. A phone cannot reach your Mac's `localhost`: delete the file before building for the phone.
 
 The app keeps Capacitor's default iOS origin, `capacitor://localhost`, and the browser's `fetch`. The API recognises the iOS app by that exact `Origin` together with `X-Knowtis-Client: ios`, so do not set `server.url`, `server.hostname`, `server.iosScheme` or `CapacitorHttp` here.
 
