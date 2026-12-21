@@ -5,6 +5,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -14,6 +15,7 @@ import {
 } from '@knowtis/shared-types';
 
 import {
+  DEFAULT_FRAME_HEIGHT_PX,
   SandboxedHtmlFrame,
   SHIM_READY_TIMEOUT_MS,
   type SandboxedHtmlFrameProps,
@@ -35,7 +37,6 @@ const CONNECT = {
 const NAVIGATED_AWAY_TITLE = 'ai.artifacts.html.navigatedAway.title';
 const UNAVAILABLE_TITLE = 'ai.artifacts.html.unavailable.title';
 const MAX_DELIVERY_TURNS = 100;
-const DEFAULT_FRAME_HEIGHT_PX = 320;
 const RUN_LABEL = 'ai.artifacts.html.runCover.run';
 const RUN_COVER_MESSAGE = 'ai.artifacts.html.runCover.message';
 const PORT_DELIVERY_WAIT_MS = 20;
@@ -342,21 +343,21 @@ describe('SandboxedHtmlFrame', () => {
     });
 
     it('makes the covered frame inert and leaves the run button reachable by keyboard, with nothing trapping focus', async () => {
+      const user = userEvent.setup();
       render(
         <>
+          <button type="button">before</button>
           <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
           <button type="button">after</button>
         </>
       );
+      screen.getByRole('button', { name: 'before' }).focus();
 
       expect(frame()).toHaveAttribute('inert');
-      const button = runButton();
-      expect(button.tagName).toBe('BUTTON');
-      button.focus();
-      expect(button).toHaveFocus();
-      const after = screen.getByRole('button', { name: 'after' });
-      after.focus();
-      expect(after).toHaveFocus();
+      await user.tab();
+      expect(runButton()).toHaveFocus();
+      await user.tab();
+      expect(screen.getByRole('button', { name: 'after' })).toHaveFocus();
     });
   });
 

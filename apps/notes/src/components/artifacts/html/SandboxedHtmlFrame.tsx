@@ -31,7 +31,8 @@ export interface SandboxedHtmlFrameProps {
 const SHIM_PATH = '/v1/frame.html';
 const SHIM_SANDBOX = 'allow-scripts allow-same-origin';
 const WEB_PROTOCOLS: readonly string[] = ['http:', 'https:'];
-const DEFAULT_FRAME_HEIGHT_PX = 320;
+/** The frame's height until the artifact reports its own, and for a scripts-off render. */
+export const DEFAULT_FRAME_HEIGHT_PX = 320;
 /** How long after the shim's frame loads the shim has to answer `ready` before the frame gives up. */
 export const SHIM_READY_TIMEOUT_MS = 10_000;
 const SHIM_UNANSWERED_ERROR =
