@@ -11,7 +11,7 @@ const GIT_GREP_NO_MATCH_STATUS = 1;
 // The sandbox canary sends srcdoc frames to the sandbox as attacks it must refuse.
 // Pinning their count keeps any other srcdoc out of those two files.
 const SANDBOX_CANARY_SRCDOC_ATTACKS: Record<string, number> = {
-  'apps/notes-e2e/src/fixtures/webrtc-probes.html': 17,
+  'apps/notes-e2e/src/fixtures/webrtc-probes.html': 19,
   'apps/notes-e2e/src/sandbox-canary.spec.ts': 7,
 };
 

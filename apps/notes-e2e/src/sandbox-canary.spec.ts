@@ -31,8 +31,8 @@ const HINT_PROBES_FIXTURE = resolve(
 const CONTROL_PROBE = 'host page control';
 const REFUSED = 'SecurityError';
 // What each probe in webrtc-probes.html records: the prelude leaves no
-// constructor and refuses every way to make a frame, and frames that come from
-// static markup or a parser are stripped before they load, so they record nothing.
+// constructor and refuses the ways it knows to make a frame, and frames that come
+// from static markup or a parser are stripped before they load, so they record nothing.
 const WEBRTC_PROBES: Record<string, string | null> = {
   direct: 'TypeError',
   restored: 'TypeError',
@@ -53,6 +53,7 @@ const WEBRTC_PROBES: Record<string, string | null> = {
   'createDocument after a deep template tree': REFUSED,
   'XML outerHTML': REFUSED,
   'XML template next to a deep template tree': REFUSED,
+  'XML setHTMLUnsafe': null,
   'static about:blank': null,
   'static srcdoc': null,
   'static javascript:': null,

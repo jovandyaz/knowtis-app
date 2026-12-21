@@ -165,6 +165,21 @@
     target.innerHTML = xmlFrame('XML template next to a deep template tree');
     document.body.append(document.importNode(target.content, true));
   });
+  // setHTMLUnsafe parses as HTML even in an XML document, where the prelude's
+  // XML probe sees the CDATA section as text and only its strip removes the frame.
+  record('XML setHTMLUnsafe', () => {
+    const xml = new DOMParser().parseFromString('<root/>', 'application/xml');
+    const target = xml.createElementNS(XHTML, 'div');
+    xml.documentElement.append(target);
+    target.setHTMLUnsafe(
+      `<![CDATA[><iframe srcdoc="${attribute(srcdoc('XML setHTMLUnsafe'))}"></iframe>]]>`
+    );
+    const imported = document.importNode(target, true);
+    document.body.append(imported);
+    if (imported.querySelector('iframe') !== null) {
+      outcomes['XML setHTMLUnsafe'] = 'landed';
+    }
+  });
   addEventListener('load', () =>
     setTimeout(() => {
       document.getElementById('results').textContent = JSON.stringify(outcomes);
