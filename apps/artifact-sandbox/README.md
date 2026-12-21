@@ -77,7 +77,7 @@ The sandbox origin is configuration on the app side: `VITE_ARTIFACT_SANDBOX_ORIG
 
 ## Deploying
 
-CI's `deploy-artifact-sandbox` job ships this app to the Vercel project `knowtis-usercontent` (team `startrupers`) on every push to `main` that affects it, including changes to `packages/shared/types/src/lib/artifact-sandbox.types.ts` through the Nx graph, then checks that each page answers with one policy that admits `https://knowtis.app`. The project has no Git connection, so CI is its only writer.
+CI's `deploy-artifact-sandbox` job ships this app to the Vercel project `knowtis-usercontent` (team `startrupers`) on every push to `main` that affects it, through its own files or any dependency in the Nx graph such as `packages/shared/types/src/lib/artifact-sandbox.types.ts`, then checks that each page answers `200` with `no-store` and one policy whose `frame-ancestors` admits both production parents. That check runs after the deploy, so a failure leaves the build live until a rollback or a fix. The project has no Git connection, so CI is its only writer.
 
 - A breaking protocol change ships as a new `/v2/` path beside `/v1/`, in the same change, and the app moves to it; `/v1/` never changes incompatibly, since an app build that is still live or cached keeps speaking it.
 

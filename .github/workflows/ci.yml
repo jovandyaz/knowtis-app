@@ -277,18 +277,26 @@ jobs:
       - name: Deploy
         run: pnpm dlx "vercel@$VERCEL_CLI_VERSION" deploy --prebuilt --prod --local-config=apps/artifact-sandbox/vercel.json --token="$VERCEL_TOKEN"
 
-      - name: Check every page answers with one policy that admits the app
+      - name: Check every page answers with one policy that admits both parents
         run: |
           for page in frame child scriptless; do
             headers="$(curl -sfI "$SANDBOX_ORIGIN/v1/$page.html")" || {
               echo "::error::$SANDBOX_ORIGIN/v1/$page.html did not answer 200; check Deployment Protection."
               exit 1
             }
-            policies="$(printf '%s\n' "$headers" | grep -i '^content-security-policy:')"
-            if [ "$(printf '%s\n' "$policies" | wc -l)" -ne 1 ] || ! grep -q 'frame-ancestors[^;]*https://knowtis\.app' <<<"$policies"; then
-              echo "::error::$page.html must carry exactly one Content-Security-Policy whose frame-ancestors admits https://knowtis.app."
+            headers="${headers//$'\r'/}"
+            policies="$(grep -i '^content-security-policy:' <<<"$headers" || true)"
+            ancestors="$(grep -io 'frame-ancestors[^;]*' <<<"$policies" || true)"
+            if [ -z "$policies" ] || [ "$(wc -l <<<"$policies")" -ne 1 ] ||
+              ! grep -qE '[[:space:]]https://knowtis\.app([[:space:]]|$)' <<<"$ancestors" ||
+              ! grep -qE '[[:space:]]capacitor://localhost([[:space:]]|$)' <<<"$ancestors"; then
+              echo "::error::$page.html must carry exactly one Content-Security-Policy whose frame-ancestors admits https://knowtis.app and capacitor://localhost."
               exit 1
             fi
+            grep -qi '^cache-control:.*no-store' <<<"$headers" || {
+              echo "::error::$page.html must answer with Cache-Control: no-store."
+              exit 1
+            }
           done
 
   deploy:
