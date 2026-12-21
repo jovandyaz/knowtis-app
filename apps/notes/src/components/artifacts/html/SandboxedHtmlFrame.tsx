@@ -38,6 +38,21 @@ export const DEFAULT_FRAME_HEIGHT_PX = 320;
 export const SHIM_READY_TIMEOUT_MS = 10_000;
 const SHIM_UNANSWERED_ERROR =
   'The artifact sandbox did not answer, so the artifact cannot be shown.';
+const FRAME_FAILURE_TEXT = {
+  navigatedAway: {
+    title: 'ai.artifacts.html.navigatedAway.title',
+    message: 'ai.artifacts.html.navigatedAway.message',
+  },
+  unanswered: {
+    title: 'ai.artifacts.html.unavailable.title',
+    message: 'ai.artifacts.html.unavailable.message',
+  },
+  uncontained: {
+    title: 'ai.artifacts.html.uncontained.title',
+    message: 'ai.artifacts.html.uncontained.message',
+  },
+} as const;
+type FrameFailure = keyof typeof FRAME_FAILURE_TEXT;
 
 interface SandboxBridgeOptions {
   /** The exact origin the shim is served from; the connect message goes nowhere else. */
@@ -52,10 +67,8 @@ interface SandboxBridge {
   onFrameLoad: (event: SyntheticEvent<HTMLIFrameElement>) => void;
   /** The height the shim reports for the render it was last sent, or null until that render reports one. */
   height: number | null;
-  /** The render it shows tried to leave its frame, so nothing more of it is rendered; any change starts over. */
-  navigatedAway: boolean;
-  /** The shim never answered for the render it shows, so nothing can be rendered; any change starts over. */
-  unanswered: boolean;
+  /** Why nothing more of the render it shows is rendered, or null; any change starts over. */
+  failure: FrameFailure | null;
 }
 
 const CONNECT: SandboxConnectMessage = {
@@ -99,6 +112,13 @@ function parseFrameMessage(data: unknown): SandboxFrameMessage | null {
       ? { type, message, sequence }
       : { type, message };
   }
+  if (
+    type === 'uncontained' &&
+    typeof message === 'string' &&
+    isSequence(sequence)
+  ) {
+    return { type, message, sequence };
+  }
   return null;
 }
 
@@ -111,6 +131,11 @@ interface RenderState {
 interface ReportedHeight {
   sequence: number;
   height: number;
+}
+
+interface FailedRender {
+  sequence: number;
+  failure: FrameFailure;
 }
 
 /**
@@ -134,10 +159,7 @@ function useSandboxBridge({
     setCurrent({ sequence: current.sequence + 1, html, scriptsEnabled });
   }
   const [reported, setReported] = useState<ReportedHeight | null>(null);
-  const [leftSequence, setLeftSequence] = useState<number | null>(null);
-  const [unansweredSequence, setUnansweredSequence] = useState<number | null>(
-    null
-  );
+  const [failed, setFailed] = useState<FailedRender | null>(null);
   const port = useRef<MessagePort | null>(null);
   const ready = useRef(false);
   const readyTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -204,9 +226,14 @@ function useSandboxBridge({
           case 'error':
             latestOnError.current?.(message.message);
             return;
+          case 'uncontained':
+            disconnect();
+            setFailed({ sequence: message.sequence, failure: 'uncontained' });
+            latestOnError.current?.(message.message);
+            return;
           case 'navigated-away':
             disconnect();
-            setLeftSequence(message.sequence);
+            setFailed({ sequence: message.sequence, failure: 'navigatedAway' });
             return;
         }
       };
@@ -216,7 +243,10 @@ function useSandboxBridge({
       // A shim that CSP, frame-ancestors or its parent origins refuse still loads but never answers.
       readyTimeout.current = setTimeout(() => {
         disconnect();
-        setUnansweredSequence(latestRender.current.sequence);
+        setFailed({
+          sequence: latestRender.current.sequence,
+          failure: 'unanswered',
+        });
         latestOnError.current?.(SHIM_UNANSWERED_ERROR);
       }, SHIM_READY_TIMEOUT_MS);
     },
@@ -226,8 +256,7 @@ function useSandboxBridge({
   return {
     onFrameLoad,
     height: reported?.sequence === current.sequence ? reported.height : null,
-    navigatedAway: leftSequence === current.sequence,
-    unanswered: unansweredSequence === current.sequence,
+    failure: failed?.sequence === current.sequence ? failed.failure : null,
   };
 }
 
@@ -266,7 +295,8 @@ function sandboxOrigin(): string {
  * With scripts enabled, each display of the HTML first renders scripts-off under a cover and runs
  * only once the user clicks it; new HTML or scripts turned off and on again need a new click.
  * The frame takes the height the artifact reports, and is replaced by a warning if the artifact
- * tries to leave it or by an error if the shim does not answer within `SHIM_READY_TIMEOUT_MS`.
+ * tries to leave it, or by an error if the sandbox cannot contain it or the shim does not answer
+ * within `SHIM_READY_TIMEOUT_MS`.
  */
 export function SandboxedHtmlFrame({
   html,
@@ -288,31 +318,21 @@ export function SandboxedHtmlFrame({
   }
   const running = scriptsEnabled && shown && display.clicked;
   const covered = scriptsEnabled && !running;
-  const { onFrameLoad, height, navigatedAway, unanswered } = useSandboxBridge({
+  const { onFrameLoad, height, failure } = useSandboxBridge({
     sandboxOrigin: origin,
     html,
     scriptsEnabled: running,
     onError,
   });
 
-  if (navigatedAway) {
+  if (failure !== null) {
+    const text = FRAME_FAILURE_TEXT[failure];
     return (
       <ErrorState
         role="alert"
         fullHeight={false}
-        title={t('ai.artifacts.html.navigatedAway.title')}
-        message={t('ai.artifacts.html.navigatedAway.message')}
-      />
-    );
-  }
-
-  if (unanswered) {
-    return (
-      <ErrorState
-        role="alert"
-        fullHeight={false}
-        title={t('ai.artifacts.html.unavailable.title')}
-        message={t('ai.artifacts.html.unavailable.message')}
+        title={t(text.title)}
+        message={t(text.message)}
       />
     );
   }

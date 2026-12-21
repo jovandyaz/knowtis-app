@@ -833,6 +833,10 @@
         "unavailable": {
           "title": "No se pudo cargar este artefacto",
           "message": "El marco seguro que muestra los artefactos no respondió. Inténtalo más tarde."
+        },
+        "uncontained": {
+          "title": "Este artefacto no pudo ejecutarse de forma segura",
+          "message": "Knowtis bloqueó su contenido interactivo porque el marco seguro no pudo contenerlo."
         }
       }
     },

@@ -210,6 +210,7 @@ export {
   type SandboxErrorMessage,
   type SandboxRenderReport,
   type SandboxNavigatedAwayMessage,
+  type SandboxUncontainedMessage,
   type SandboxFrameMessage,
 } from './lib/artifact-sandbox.types';
 

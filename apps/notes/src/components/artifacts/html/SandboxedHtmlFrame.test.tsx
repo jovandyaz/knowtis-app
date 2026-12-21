@@ -38,6 +38,9 @@ const CONNECT = {
 };
 const NAVIGATED_AWAY_TITLE = 'ai.artifacts.html.navigatedAway.title';
 const UNAVAILABLE_TITLE = 'ai.artifacts.html.unavailable.title';
+const UNCONTAINED_TITLE = 'ai.artifacts.html.uncontained.title';
+const UNCONTAINED_ERROR =
+  'The sandbox could not contain this artifact, so its scripts are blocked: TypeError: host is missing';
 const MAX_DELIVERY_TURNS = 100;
 const RUN_LABEL = 'ai.artifacts.html.runCover.run';
 const RUN_COVER_MESSAGE = 'ai.artifacts.html.runCover.message';
@@ -506,6 +509,14 @@ describe('SandboxedHtmlFrame', () => {
       'a navigated-away with a sequence that is not a number',
       { type: 'navigated-away', sequence: '1' },
     ],
+    [
+      'an uncontained without the sequence of a render',
+      { type: 'uncontained', message: UNCONTAINED_ERROR },
+    ],
+    [
+      'an uncontained without a string message',
+      { type: 'uncontained', message: 7, sequence: 0 },
+    ],
     ['a non-object', 'ready'],
   ])('ignores %s from the shim', async (_case, message) => {
     const onError = vi.fn();
@@ -552,6 +563,28 @@ describe('SandboxedHtmlFrame', () => {
         'ReferenceError: chart is not defined'
       )
     );
+  });
+
+  it('replaces the frame with an error and reports it when the sandbox could not contain the render it shows', async () => {
+    const onError = vi.fn();
+    render(
+      <SandboxedHtmlFrame
+        html={HTML}
+        scriptsEnabled
+        title={TITLE}
+        onError={onError}
+      />
+    );
+    const shim = await readyShim();
+    await runScripts(shim);
+
+    shim.report({ type: 'uncontained', message: UNCONTAINED_ERROR });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      UNCONTAINED_TITLE
+    );
+    expect(screen.queryByTitle(TITLE)).not.toBeInTheDocument();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(UNCONTAINED_ERROR);
   });
 
   it('replaces the frame with a warning when the artifact tried to leave, and renders nothing more of it', async () => {
@@ -664,7 +697,7 @@ describe('SandboxedHtmlFrame', () => {
     });
   });
 
-  it('ignores the heights and errors the shim reports about a render it has since replaced', async () => {
+  it('ignores the heights, errors and containment failures the shim reports about a render it has since replaced', async () => {
     const onError = vi.fn();
     const { rerender } = render(
       <SandboxedHtmlFrame
@@ -692,10 +725,12 @@ describe('SandboxedHtmlFrame', () => {
 
     shim.send({ type: 'resize', height: 321, sequence: replaced });
     shim.send({ type: 'error', message: 'stale', sequence: replaced });
+    shim.send({ type: 'uncontained', message: 'stale', sequence: replaced });
     await settle();
 
     expect(frame().style.height).toBe(`${DEFAULT_FRAME_HEIGHT_PX}px`);
     expect(onError).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     shim.report({ type: 'resize', height: 322 });
     await waitFor(() => expect(frame().style.height).toBe('322px'));
   });

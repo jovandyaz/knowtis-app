@@ -833,6 +833,10 @@
         "unavailable": {
           "title": "This artifact could not load",
           "message": "The secure frame that shows artifacts did not answer. Try again later."
+        },
+        "uncontained": {
+          "title": "This artifact could not run safely",
+          "message": "Knowtis blocked its interactive content because the secure frame could not contain it."
         }
       }
     },

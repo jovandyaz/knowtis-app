@@ -56,6 +56,12 @@ export interface SandboxNavigatedAwayMessage extends SandboxRenderReport {
   type: 'navigated-away';
 }
 
+/** The sandbox could not contain the artifact, so it blocked the artifact's scripts; `message` says why. */
+export interface SandboxUncontainedMessage {
+  type: 'uncontained';
+  message: string;
+}
+
 /**
  * Shim to app, over the port. `ready` arrives once per connection, after which the app may send
  * `render`; `navigated-away` means the artifact tried to leave its frame and was removed. What the
@@ -65,5 +71,6 @@ export interface SandboxNavigatedAwayMessage extends SandboxRenderReport {
 export type SandboxFrameMessage =
   | SandboxReadyMessage
   | SandboxErrorMessage
-  | ((SandboxResizeMessage | SandboxErrorMessage) & SandboxRenderReport)
+  | ((SandboxResizeMessage | SandboxErrorMessage | SandboxUncontainedMessage) &
+      SandboxRenderReport)
   | SandboxNavigatedAwayMessage;
