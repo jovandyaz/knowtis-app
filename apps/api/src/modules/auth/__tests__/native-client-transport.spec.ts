@@ -5,13 +5,17 @@ import {
   RefreshTokensHandler,
   RegisterUserHandler,
 } from '@jovandyaz/auth-nestjs';
-import { VersioningType, type ExecutionContext } from '@nestjs/common';
+import {
+  InternalServerErrorException,
+  VersioningType,
+  type ExecutionContext,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import cookieParser from 'cookie-parser';
 import { I18nValidationExceptionFilter } from 'nestjs-i18n';
-import { ok } from 'neverthrow';
+import { err, ok } from 'neverthrow';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -40,6 +44,14 @@ const ROTATED = {
   refreshToken: 'rotated-refresh',
 };
 const CREDENTIALS = { email: USER.email, password: 'Passw0rd!' };
+const TOKEN_REJECTED = err({
+  code: 'INVALID_REFRESH_TOKEN',
+  message: 'Invalid refresh token',
+});
+const SESSION_FAILED = err({
+  code: 'INTERNAL_ERROR',
+  message: 'Failed to persist session',
+});
 const REGISTRATION = { ...CREDENTIALS, name: USER.name };
 
 const NATIVE_HEADERS = { origin: IOS_ORIGIN, [CLIENT_HEADER]: 'ios' };
@@ -204,6 +216,27 @@ describe('auth session transport for native clients', () => {
         });
       }
     );
+
+    it('keeps a failed native login out of caches', async () => {
+      loginHandler.login.mockResolvedValue(SESSION_FAILED);
+
+      const response = await post('login', CREDENTIALS, NATIVE_HEADERS);
+
+      expect(response.status).toBe(500);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    });
+
+    it.each(WEB_CALLERS)(
+      'sends no cache-control on a failed login for $caller',
+      async ({ headers }) => {
+        loginHandler.login.mockResolvedValue(SESSION_FAILED);
+
+        const response = await post('login', CREDENTIALS, headers);
+
+        expect(response.status).toBe(500);
+        expect(response.headers.get('cache-control')).toBeNull();
+      }
+    );
   });
 
   describe('register', () => {
@@ -241,6 +274,27 @@ describe('auth session transport for native clients', () => {
         });
       }
     );
+
+    it('keeps a failed native registration out of caches', async () => {
+      registerHandler.execute.mockResolvedValue(SESSION_FAILED);
+
+      const response = await post('register', REGISTRATION, NATIVE_HEADERS);
+
+      expect(response.status).toBe(500);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    });
+
+    it.each(WEB_CALLERS)(
+      'sends no cache-control on a failed registration for $caller',
+      async ({ headers }) => {
+        registerHandler.execute.mockResolvedValue(SESSION_FAILED);
+
+        const response = await post('register', REGISTRATION, headers);
+
+        expect(response.status).toBe(500);
+        expect(response.headers.get('cache-control')).toBeNull();
+      }
+    );
   });
 
   describe('anonymous', () => {
@@ -270,6 +324,31 @@ describe('auth session transport for native clients', () => {
         expect(
           anonymousAuthService.createAnonymousSession.mock.calls
         ).toStrictEqual([[undefined]]);
+      }
+    );
+
+    it('keeps a failed native anonymous session out of caches', async () => {
+      anonymousAuthService.createAnonymousSession.mockRejectedValue(
+        new InternalServerErrorException('Failed to create anonymous session')
+      );
+
+      const response = await post('anonymous', {}, NATIVE_HEADERS);
+
+      expect(response.status).toBe(500);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    });
+
+    it.each(WEB_CALLERS)(
+      'sends no cache-control on a failed anonymous session for $caller',
+      async ({ headers }) => {
+        anonymousAuthService.createAnonymousSession.mockRejectedValue(
+          new InternalServerErrorException('Failed to create anonymous session')
+        );
+
+        const response = await post('anonymous', {}, headers);
+
+        expect(response.status).toBe(500);
+        expect(response.headers.get('cache-control')).toBeNull();
       }
     );
   });
@@ -312,8 +391,48 @@ describe('auth session transport for native clients', () => {
 
       expect(response.status).toBe(400);
       expect(response.headers.getSetCookie()).toStrictEqual([]);
+      expect(response.headers.get('cache-control')).toBe('no-store');
       expect(refreshHandler.execute).not.toHaveBeenCalled();
     });
+
+    it('keeps the refusal of a rejected body token out of caches', async () => {
+      refreshHandler.execute.mockResolvedValue(TOKEN_REJECTED);
+
+      const response = await post(
+        'refresh',
+        { refreshToken: STORED_REFRESH },
+        NATIVE_HEADERS
+      );
+
+      expect(response.status).toBe(401);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    });
+
+    it.each(WEB_CALLERS)(
+      'sends no cache-control when $caller refreshes without a token',
+      async ({ headers }) => {
+        const response = await post('refresh', {}, headers);
+
+        expect(response.status).toBe(400);
+        expect(response.headers.get('cache-control')).toBeNull();
+      }
+    );
+
+    it.each(WEB_CALLERS)(
+      'sends no cache-control when $caller refreshes with a rejected token',
+      async ({ headers }) => {
+        refreshHandler.execute.mockResolvedValue(TOKEN_REJECTED);
+
+        const response = await post(
+          'refresh',
+          {},
+          { ...headers, cookie: `rid=${COOKIE_REFRESH}` }
+        );
+
+        expect(response.status).toBe(401);
+        expect(response.headers.get('cache-control')).toBeNull();
+      }
+    );
 
     it('still rotates the rid cookie for a web origin sending the native header', async () => {
       const response = await post(
@@ -347,10 +466,41 @@ describe('auth session transport for native clients', () => {
 
       expect(response.status).toBe(204);
       expect(response.headers.getSetCookie()).toStrictEqual([]);
+      expect(response.headers.get('cache-control')).toBe('no-store');
       expect(logoutHandler.execute.mock.calls).toStrictEqual([
         [STORED_REFRESH],
       ]);
     });
+
+    it('keeps the refusal of a rejected body token out of caches', async () => {
+      logoutHandler.execute.mockResolvedValue(TOKEN_REJECTED);
+
+      const response = await post(
+        'logout',
+        { refreshToken: STORED_REFRESH },
+        NATIVE_HEADERS
+      );
+
+      expect(response.status).toBe(401);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    });
+
+    it.each(WEB_CALLERS)(
+      'sends no cache-control when $caller logs out',
+      async ({ headers }) => {
+        const response = await post(
+          'logout',
+          {},
+          {
+            ...headers,
+            cookie: `rid=${COOKIE_REFRESH}`,
+          }
+        );
+
+        expect(response.status).toBe(204);
+        expect(response.headers.get('cache-control')).toBeNull();
+      }
+    );
 
     it('still clears the rid cookie for a web origin sending the native header', async () => {
       const response = await post(
