@@ -11,11 +11,11 @@ A Capacitor 9 shell around a `mobile` build of [`apps/notes`](../notes). The web
 
 | Command                             | What it does                                                                                                                    |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm nx run notes-mobile:build`    | Builds `notes` with its `mobile` configuration (Vite mode `mobile`, output `dist/apps/notes-mobile`), then runs `cap sync ios`. |
-| `pnpm nx run notes-mobile:run:ios`  | Builds, then installs and launches the app. Add `-- --list` to list simulators and devices, and `-- --target <id>` to pick one. |
-| `pnpm nx run notes-mobile:open:ios` | Opens `ios/App/App.xcodeproj` in Xcode. Run `build` first.                                                                      |
+| `pnpm nx run notes-mobile:sync:ios` | Builds `notes` with its `mobile` configuration (Vite mode `mobile`, output `dist/apps/notes-mobile`), then runs `cap sync ios`. |
+| `pnpm nx run notes-mobile:run:ios`  | Syncs, then installs and launches the app. Add `-- --list` to list simulators and devices, and `-- --target <id>` to pick one.  |
+| `pnpm nx run notes-mobile:open:ios` | Syncs, then opens `ios/App/App.xcodeproj` in Xcode.                                                                             |
 
-`build` always rebuilds the web bundle. Nx does not hash git-ignored env files, so a cached bundle could carry the API URL of an earlier build.
+`sync:ios` always rebuilds the web bundle. Nx does not hash git-ignored env files, so a cached bundle could carry the API URL of an earlier build. The target is not called `build` so that `nx affected -t build` in CI leaves it alone.
 
 ## Configuration
 
@@ -34,7 +34,7 @@ Keychain items outlive an uninstall, so the app clears its refresh token on the 
 No paid Apple Developer Program is needed. A free Apple Account signs the app for your own devices only.
 
 1. In Xcode, open **Settings > Accounts** and add your Apple Account. Xcode creates a "Personal Team" for it.
-2. Run `pnpm nx run notes-mobile:build`, then `pnpm nx run notes-mobile:open:ios`.
+2. Run `pnpm nx run notes-mobile:open:ios`.
 3. Select the **App** target, open **Signing & Capabilities**, keep **Automatically manage signing** on and pick your Personal Team. If Xcode reports that `app.knowtis.notes` is not available, change the bundle identifier locally to something unique.
 4. Signing writes your team ID (and any bundle identifier change) into `ios/App/App.xcodeproj/project.pbxproj`. Do not commit those lines.
 5. Connect the iPhone by cable and trust the Mac. On the iPhone, turn on **Settings > Privacy & Security > Developer Mode** and restart when asked.

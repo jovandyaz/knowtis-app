@@ -5,10 +5,8 @@
   "tags": ["type:app", "scope:notes"],
   "implicitDependencies": ["notes"],
   "targets": {
-    "build": {
+    "sync:ios": {
       "executor": "nx:run-commands",
-      "cache": false,
-      "dependsOn": [],
       "options": {
         "commands": [
           "nx run notes:build:mobile --skip-nx-cache",
@@ -20,6 +18,7 @@
     },
     "open:ios": {
       "executor": "nx:run-commands",
+      "dependsOn": ["sync:ios"],
       "options": {
         "command": "cap open ios",
         "cwd": "apps/notes-mobile"
@@ -27,7 +26,7 @@
     },
     "run:ios": {
       "executor": "nx:run-commands",
-      "dependsOn": ["build"],
+      "dependsOn": ["sync:ios"],
       "options": {
         "command": "cap run ios --no-sync",
         "cwd": "apps/notes-mobile"
