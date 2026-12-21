@@ -46,8 +46,8 @@ vi.mock('@/hooks', () => ({
   useAISettings: () => ({ data: undefined }),
   useUpdateAISettings: () => ({ mutate: vi.fn() }),
 }));
-vi.mock('@/hooks/useKeyboardInset', () => ({
-  useKeyboardInset: () => keyboardInset,
+vi.mock('@/native/keyboard-height', () => ({
+  useNativeKeyboardHeight: () => keyboardInset,
 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),

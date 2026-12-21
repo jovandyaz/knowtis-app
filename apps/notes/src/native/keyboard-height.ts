@@ -30,9 +30,6 @@ function listenToPlugin(): () => void {
 }
 
 function subscribe(reader: () => void): () => void {
-  // Only the iOS app runs the plugin with `resize: 'none'`; elsewhere the web
-  // view reports the keyboard through the visual viewport, and counting it
-  // here as well would double it.
   if (nativePlatform() !== 'ios') {
     return () => {};
   }
@@ -56,10 +53,7 @@ function getServerSnapshot(): number {
   return 0;
 }
 
-/**
- * Height of the iOS keyboard, as the Keyboard plugin reports it. One pair of
- * plugin listeners serves every reader, so all of them update in one render.
- */
+/** iOS only: the Keyboard plugin hides the keyboard from WebKit; Android resizes its web view. */
 export function useNativeKeyboardHeight(): number {
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }

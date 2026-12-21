@@ -7,4 +7,3 @@ export { useLatestRef } from './useLatestRef';
 export { useMediaQuery } from './useMediaQuery';
 export { useScrollDirection } from './useScrollDirection';
 export { useTypewriter } from './useTypewriter';
-export { useVisualViewportInset } from './useVisualViewportInset';

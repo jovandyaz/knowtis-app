@@ -22,8 +22,8 @@ import {
   useCollaborativeEditor,
   useUpdateAISettings,
 } from '@/hooks';
-import { useKeyboardInset } from '@/hooks/useKeyboardInset';
 import { queryClient } from '@/lib/query-client';
+import { useNativeKeyboardHeight } from '@/native/keyboard-height';
 import { useAIMenuStore } from '@/stores/ai-menu.store';
 import { useAIStore } from '@/stores/ai.store';
 import { useAuthUser } from '@jovandyaz/auth-react';
@@ -151,7 +151,7 @@ function InternalEditor({
   const autocompletePreference = canTuneAI ? storedAutocomplete : true;
   const autocompleteEnabled = autocompletePreference ?? true;
 
-  const keyboardInset = useKeyboardInset();
+  const keyboardHeight = useNativeKeyboardHeight();
 
   const onUpdateRef = useRef(onUpdate);
   const isInitializingRef = useRef(false);
@@ -279,18 +279,16 @@ function InternalEditor({
     }
   }, [editor, onEditorReady]);
 
-  // The iOS app's Keyboard plugin keeps WebKit from scrolling the caret above
-  // the keyboard, so the editor does it once the shell has shrunk.
   useEffect(() => {
     if (
-      keyboardInset > 0 &&
+      keyboardHeight > 0 &&
       editor &&
       !editor.isDestroyed &&
       editor.isFocused
     ) {
       editor.commands.scrollIntoView();
     }
-  }, [editor, keyboardInset]);
+  }, [editor, keyboardHeight]);
 
   return (
     <>
