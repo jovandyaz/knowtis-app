@@ -47,6 +47,17 @@ describe('resolveSessionExpiry', () => {
 
     expect(expiresAt.toISOString()).toBe('2027-01-04T12:00:00.000Z');
   });
+
+  it('gives a native guest thirty days past the ninety-day cap', () => {
+    const expiresAt = resolveSessionExpiry({
+      client: 'native',
+      isAnonymous: true,
+      familyIssuedAt: SEVENTY_FIVE_DAYS_AGO_SECONDS,
+      now: NOW,
+    });
+
+    expect(expiresAt.toISOString()).toBe('2027-01-19T12:00:00.000Z');
+  });
 });
 
 describe('createSessionWithTokens', () => {

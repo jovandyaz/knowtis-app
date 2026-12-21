@@ -9,7 +9,7 @@ import {
   type UserRepository,
 } from '@jovandyaz/auth-nestjs';
 import type { AuthDomainError } from '@jovandyaz/auth/server';
-import type { ConfigService } from '@nestjs/config';
+import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { JwtService } from '@nestjs/jwt';
 import { ok, type Result } from 'neverthrow';
@@ -20,9 +20,11 @@ import { JwtTokenService } from '../infrastructure/security/jwt-token.service';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FAMILY_START = Date.parse('2027-01-01T00:00:00.000Z');
 const HASH_KEY = 'PQV5tRVJdT2jlfeIfLDEUYt4RREaWnkTZuwZ1qGf5pI=';
-const SECRETS: Readonly<Record<string, string>> = {
+const CONFIG: Readonly<Record<string, string>> = {
   JWT_SECRET: 'a'.repeat(48),
   JWT_REFRESH_SECRET: 'b'.repeat(48),
+  JWT_EXPIRES_IN: '15m',
+  JWT_REFRESH_EXPIRES_IN: '7d',
 };
 const USER: UserEntity = {
   id: '00000000-0000-4000-8000-000000000901',
@@ -127,14 +129,18 @@ class InMemorySessionRepository implements SessionRepository {
 }
 
 function createHarness() {
-  const config = {
-    getOrThrow: (key: string) => SECRETS[key],
-    get: (_key: string, fallback?: string) => fallback,
-  } as unknown as ConfigService;
-  const userRepository = {
+  const userRepository: UserRepository = {
+    findByEmail: () => Promise.resolve(USER),
     findById: () => Promise.resolve(USER),
-  } as unknown as UserRepository;
-  const tokenService = new JwtTokenService(new JwtService(), config);
+    create: () => Promise.resolve(ok(USER)),
+    emailExists: () => Promise.resolve(true),
+    updatePasswordHash: () => Promise.resolve(ok(undefined)),
+    markEmailVerified: () => Promise.resolve(ok(undefined)),
+  };
+  const tokenService = new JwtTokenService(
+    new JwtService(),
+    new ConfigService(CONFIG)
+  );
   const sessionRepository = new InMemorySessionRepository();
   const tokenHasher = new TokenHasher(HASH_KEY);
   const handler = new RefreshTokensHandler(
@@ -228,6 +234,27 @@ describe('native session lifetime across real token rotation', () => {
       'day 60: refreshed',
       'day 80: refreshed',
       'day 100: INVALID_REFRESH_TOKEN',
+    ]);
+  });
+
+  it('refuses a guest that stays idle for more than thirty days', async () => {
+    const { deps, handler } = createHarness();
+    const opened = await createSessionWithTokens(deps, {
+      userId: USER.id,
+      email: USER.email,
+      isAnonymous: true,
+      client: 'native',
+    });
+
+    const outcomes = await refreshOnDays(
+      handler,
+      opened._unsafeUnwrap().refreshToken,
+      [20, 51]
+    );
+
+    expect(outcomes).toStrictEqual([
+      'day 20: refreshed',
+      'day 51: INVALID_REFRESH_TOKEN',
     ]);
   });
 });

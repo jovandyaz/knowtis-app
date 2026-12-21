@@ -55,6 +55,10 @@ const WEB_CALLERS = [
     headers: { origin: IOS_ORIGIN },
   },
   {
+    caller: 'the iOS origin with the X-prefixed header',
+    headers: { origin: IOS_ORIGIN, 'x-knowtis-client': 'ios' },
+  },
+  {
     caller: 'the Android WebView origin with the android header',
     headers: { origin: 'https://localhost', [CLIENT_HEADER]: 'android' },
   },
