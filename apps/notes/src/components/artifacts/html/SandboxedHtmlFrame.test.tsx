@@ -1,3 +1,5 @@
+import { useLayoutEffect, type ReactNode } from 'react';
+
 import {
   act,
   fireEvent,
@@ -80,6 +82,42 @@ function lastSequence(received: unknown[]): number {
 
 const openPorts: MessagePort[] = [];
 
+function captureAppPorts(): MessagePort[] {
+  const ports: MessagePort[] = [];
+  const Channel = MessageChannel;
+  vi.stubGlobal(
+    'MessageChannel',
+    class extends Channel {
+      constructor() {
+        super();
+        ports.push(this.port1);
+      }
+    }
+  );
+  return ports;
+}
+
+function deliverNow(port: MessagePort | undefined, data: unknown): void {
+  if (port?.onmessage == null) {
+    throw new Error('the app is not listening on this port');
+  }
+  port.onmessage(new MessageEvent('message', { data }));
+}
+
+const NOTHING = () => undefined;
+
+interface DuringCommitProps {
+  onCommit: () => void;
+  children: ReactNode;
+}
+
+// A parent's layout effect runs after its children's and before any passive effect, which is
+// the window a port message can land in once React has committed new props.
+function DuringCommit({ onCommit, children }: DuringCommitProps) {
+  useLayoutEffect(() => onCommit(), [onCommit]);
+  return children;
+}
+
 function frame(): HTMLIFrameElement {
   const element = screen.getByTitle(TITLE);
   if (!(element instanceof HTMLIFrameElement)) {
@@ -159,6 +197,7 @@ describe('SandboxedHtmlFrame', () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     for (const port of openPorts.splice(0)) {
       port.close();
@@ -561,6 +600,68 @@ describe('SandboxedHtmlFrame', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       NAVIGATED_AWAY_TITLE
     );
+  });
+
+  describe('when the shim speaks while a props change commits', () => {
+    it('answers a ready with the display it now shows, never the scripted one it replaced', async () => {
+      const appPorts = captureAppPorts();
+      const { rerender } = render(
+        <DuringCommit onCommit={NOTHING}>
+          <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
+        </DuringCommit>
+      );
+      const shim = connectShim();
+      fireEvent.click(runButton());
+
+      rerender(
+        <DuringCommit
+          onCommit={() => deliverNow(appPorts[0], { type: 'ready' })}
+        >
+          <SandboxedHtmlFrame
+            html={HTML}
+            scriptsEnabled={false}
+            title={TITLE}
+          />
+        </DuringCommit>
+      );
+      await settle();
+
+      expect(shim.received).toEqual([renderOf(HTML, false)]);
+    });
+
+    it('treats a navigated-away about the render it replaced as stale, and sends the new one', async () => {
+      const appPorts = captureAppPorts();
+      const { rerender } = render(
+        <DuringCommit onCommit={NOTHING}>
+          <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
+        </DuringCommit>
+      );
+      const shim = await readyShim();
+      await runScripts(shim);
+      const replaced = lastSequence(shim.received);
+
+      rerender(
+        <DuringCommit
+          onCommit={() =>
+            deliverNow(appPorts[0], {
+              type: 'navigated-away',
+              sequence: replaced,
+            })
+          }
+        >
+          <SandboxedHtmlFrame
+            html={HTML}
+            scriptsEnabled={false}
+            title={TITLE}
+          />
+        </DuringCommit>
+      );
+
+      await waitFor(() =>
+        expect(shim.received.at(-1)).toEqual(renderOf(HTML, false))
+      );
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
   });
 
   it('ignores the heights and errors the shim reports about a render it has since replaced', async () => {

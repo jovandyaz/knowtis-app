@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type SyntheticEvent,
@@ -148,7 +149,9 @@ function useSandboxBridge({
     latestOnError.current = onError;
   }, [onError]);
 
-  useEffect(() => {
+  // A port message can land between a commit and its passive effects, and must not see the
+  // display the commit replaced.
+  useLayoutEffect(() => {
     latestRender.current = { type: 'render', ...current };
     if (ready.current) {
       port.current?.postMessage(latestRender.current);
