@@ -13,6 +13,7 @@ import {
   renderArtifact,
   runButton,
   runInteractiveContent,
+  SCRIPTED_PAGE,
   SCRIPTLESS_PAGE,
   shimFrame,
   showArtifact,
@@ -99,6 +100,7 @@ const ONE_PIXEL_PNG =
 const REPORTED_HEIGHT_PX = 321;
 const STYLED_COLOR = 'rgb(1, 2, 3)';
 const SCRIPTS_OFF_TITLE = 'Scripts off';
+const PRELUDE_FAILED = /could not contain this artifact.*host is missing/;
 const NAVIGATION_DELAY_MS = 300;
 const META_REFRESH_DELAY_S = 1;
 const SETTLE_MS = 2_000;
@@ -377,6 +379,32 @@ test.describe('artifact sandbox canary', () => {
 
     await expect(artifact.locator('#marker')).toHaveText('ran');
     await expect(runButton(page)).toHaveCount(0);
+  });
+
+  test('blocks the scripts of an artifact the containment prelude fails to contain, and reports why', async ({
+    page,
+  }) => {
+    const artifact = `${MARKER_HTML}<script>document.getElementById('marker').textContent = 'ran';</script>`;
+    const control = await page.context().newPage();
+    const ran = await renderArtifact(control, artifact, true);
+    await expect(ran.locator('#marker')).toHaveText('ran');
+    await control.close();
+    await page.addInitScript(
+      ([path]) => {
+        if (location.pathname === path) {
+          Reflect.deleteProperty(ShadowRoot.prototype, 'host');
+        }
+      },
+      [SCRIPTED_PAGE]
+    );
+
+    const blocked = await renderArtifact(page, artifact, true);
+    await page.waitForTimeout(SETTLE_MS);
+
+    await expect(blocked.locator('#marker')).toHaveText('written');
+    expect(await relayedErrors(page)).toEqual([
+      expect.stringMatching(PRELUDE_FAILED),
+    ]);
   });
 
   test('loads both child pages with an opaque origin: ready, then resize, for a scripted render; markup and data images with scripts off', async ({

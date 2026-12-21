@@ -32,7 +32,8 @@ const HOST_PAGE = `${E2E.frontend}${SANDBOX_CANARY_HOST_PATH}index.html`;
 const SANDBOX_HOSTNAME = new URL(E2E.sandbox).hostname;
 const SHIM_FRAME = 'iframe[src$="/v1/frame.html"]';
 const ARTIFACT_FRAME = 'iframe';
-const SCRIPTED_PAGE = '/v1/child.html';
+/** The path of the child page that a scripted render loads once the user has clicked it. */
+export const SCRIPTED_PAGE = '/v1/child.html';
 /** The path of the child page that a scripts-off render, and every render before its click, loads. */
 export const SCRIPTLESS_PAGE = '/v1/scriptless.html';
 const MARKER = '#marker';
