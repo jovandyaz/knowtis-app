@@ -3,6 +3,7 @@ import {
   type SandboxErrorMessage,
   type SandboxReadyMessage,
   type SandboxResizeMessage,
+  type SandboxUncontainedMessage,
 } from '@knowtis/shared-types';
 
 import { CONTAINMENT_PRELUDE } from './containment-prelude';
@@ -19,6 +20,7 @@ const SCRIPTLESS_CSP_META = `<meta http-equiv="Content-Security-Policy" content=
 const READY: SandboxReadyMessage = { type: 'ready' };
 const RESIZE_TYPE: SandboxResizeMessage['type'] = 'resize';
 const ERROR_TYPE: SandboxErrorMessage['type'] = 'error';
+const UNCONTAINED_TYPE: SandboxUncontainedMessage['type'] = 'uncontained';
 
 /** The window property through which the loader hands the render's port to the frame runtime. */
 export const RUNTIME_PORT_PROPERTY = 'knowtisSandboxPort';
@@ -71,7 +73,7 @@ const FRAME_RUNTIME_SCRIPT = `<script>(() => {
     ${CONTAINMENT_PRELUDE}
   } catch (error) {
     blockScripts();
-    report({ type: ${JSON.stringify(ERROR_TYPE)}, message: ${JSON.stringify(PRELUDE_FAILED_MESSAGE)} + ' ' + String(error) });
+    report({ type: ${JSON.stringify(UNCONTAINED_TYPE)}, message: ${JSON.stringify(PRELUDE_FAILED_MESSAGE)} + ' ' + String(error) });
   }
   addEventListener('error', (event) => {
     report({ type: ${JSON.stringify(ERROR_TYPE)}, message: String(event.message) });

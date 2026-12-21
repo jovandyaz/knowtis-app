@@ -242,7 +242,7 @@ describe('injectFrameRuntime', () => {
     frame.remove();
   });
 
-  it('takes the port before the containment prelude runs, and when the prelude fails, reports it on the port and blocks the artifact scripts', async () => {
+  it('takes the port before the containment prelude runs, and when the prelude fails, reports the render uncontained on the port and blocks the artifact scripts', async () => {
     const { frame, child, port } = openRuntimeChild();
     Reflect.deleteProperty(child.ShadowRoot.prototype, 'host');
 
@@ -254,7 +254,7 @@ describe('injectFrameRuntime', () => {
 
     await vi.waitFor(() =>
       expect(port.sent).toContainEqual({
-        type: 'error',
+        type: 'uncontained',
         message: expect.stringContaining('host is missing'),
       })
     );
@@ -277,7 +277,7 @@ describe('injectFrameRuntime', () => {
 
       await vi.waitFor(() =>
         expect(port.sent).toContainEqual({
-          type: 'error',
+          type: 'uncontained',
           message: expect.stringContaining(cause),
         })
       );

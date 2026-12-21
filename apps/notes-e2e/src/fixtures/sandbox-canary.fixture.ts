@@ -172,6 +172,7 @@ const frameStringsSchema = z.object({
       html: z.object({
         navigatedAway: z.object({ title: z.string() }),
         runCover: z.object({ message: z.string(), run: z.string() }),
+        uncontained: z.object({ title: z.string() }),
       }),
     }),
   }),

@@ -101,6 +101,7 @@ const REPORTED_HEIGHT_PX = 321;
 const STYLED_COLOR = 'rgb(1, 2, 3)';
 const SCRIPTS_OFF_TITLE = 'Scripts off';
 const PRELUDE_FAILED = /could not contain this artifact.*host is missing/;
+const RAN_LOG = 'knowtis-canary-artifact-ran';
 const NAVIGATION_DELAY_MS = 300;
 const META_REFRESH_DELAY_S = 1;
 const SETTLE_MS = 2_000;
@@ -378,14 +379,20 @@ test.describe('artifact sandbox canary', () => {
     await expect(runButton(page)).toHaveCount(0);
   });
 
-  test('blocks the scripts of an artifact the containment prelude fails to contain, and reports why', async ({
+  // The error replaces the frame, so the artifact's script proves it ran by a console line,
+  // which it builds at run time so that no blocked-script warning can quote it.
+  test('blocks the scripts of an artifact the containment prelude fails to contain, reports why and shows an error in its place', async ({
     page,
   }) => {
-    const artifact = `${MARKER_HTML}<script>document.getElementById('marker').textContent = 'ran';</script>`;
+    const artifact = `${MARKER_HTML}<script>console.log(${JSON.stringify(RAN_LOG.split('-'))}.join('-'));</script>`;
     const control = await page.context().newPage();
-    const ran = await renderArtifact(control, artifact, true);
-    await expect(ran.locator('#marker')).toHaveText('ran');
+    const controlLogs: string[] = [];
+    control.on('console', (message) => controlLogs.push(message.text()));
+    await renderArtifact(control, artifact, true);
+    await expect.poll(() => controlLogs).toContain(RAN_LOG);
     await control.close();
+    const logs: string[] = [];
+    page.on('console', (message) => logs.push(message.text()));
     await page.addInitScript(
       ([path]) => {
         if (location.pathname === path) {
@@ -395,13 +402,18 @@ test.describe('artifact sandbox canary', () => {
       [SCRIPTED_PAGE]
     );
 
-    const blocked = await renderArtifact(page, artifact, true);
-    await page.waitForTimeout(SETTLE_MS);
+    await showArtifact(page, artifact, true);
+    await runButton(page).click();
 
-    await expect(blocked.locator('#marker')).toHaveText('written');
+    await expect(page.getByRole('alert')).toContainText(
+      FRAME_STRINGS.uncontained.title
+    );
+    await expect(shimFrame(page)).toHaveCount(0);
     expect(await relayedErrors(page)).toEqual([
       expect.stringMatching(PRELUDE_FAILED),
     ]);
+    await page.waitForTimeout(SETTLE_MS);
+    expect(logs).not.toContain(RAN_LOG);
   });
 
   test('loads both child pages with an opaque origin: ready, then resize, for a scripted render; markup and data images with scripts off', async ({

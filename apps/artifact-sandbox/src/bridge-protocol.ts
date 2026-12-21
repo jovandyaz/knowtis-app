@@ -7,13 +7,15 @@ import {
   type SandboxHostMessage,
   type SandboxReadyMessage,
   type SandboxResizeMessage,
+  type SandboxUncontainedMessage,
 } from '@knowtis/shared-types';
 
 /** What an artifact may send the shim; `navigated-away` is the shim's own verdict. */
 export type ChildFrameMessage =
   | SandboxReadyMessage
   | SandboxResizeMessage
-  | SandboxErrorMessage;
+  | SandboxErrorMessage
+  | SandboxUncontainedMessage;
 
 const CHILD_DOCUMENT_MESSAGE_TYPE = 'knowtis-sandbox:document';
 const CHILD_DOCUMENT_VERSION = 1;
@@ -106,7 +108,10 @@ export function parseChildMessage(data: unknown): ChildFrameMessage | null {
       height: Math.min(Math.max(Math.ceil(height), 0), SANDBOX_MAX_HEIGHT_PX),
     };
   }
-  if (type === 'error' && typeof message === 'string') {
+  if (
+    (type === 'error' || type === 'uncontained') &&
+    typeof message === 'string'
+  ) {
     return { type, message: message.slice(0, SANDBOX_ERROR_MESSAGE_MAX_CHARS) };
   }
   return null;

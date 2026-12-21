@@ -360,16 +360,18 @@ describe('messages from the child', () => {
     expect(frame.style.height).toBe('4000px');
   });
 
-  it("forwards the child's errors but not its ready, which the app already had on connect", async () => {
+  it("forwards the child's errors and containment failures but not its ready, which the app already had on connect", async () => {
     const port = connected();
     const { port: child, sequence } = await confirmedRender(port);
 
     child.postMessage({ type: 'ready' });
     child.postMessage({ type: 'error', message: 'boom' });
+    child.postMessage({ type: 'uncontained', message: 'host is missing' });
     child.postMessage({ type: 'navigated-away' });
 
     expect(received(port)).toEqual([
       { type: 'error', message: 'boom', sequence },
+      { type: 'uncontained', message: 'host is missing', sequence },
     ]);
   });
 
