@@ -48,6 +48,9 @@ const PRELUDE_CONSTANTS: PreludeConstants = {
 // Serialized into the render, so it may use only its parameters and the realm's globals.
 // A frame's realm and a hint's connection both exist on insertion, before any
 // MutationObserver runs, so creation and markup paths must refuse them up front.
+// The artifact then owns every prototype and iterator here, so code that runs after setup never
+// assigns to an array or object (assignment runs setters up the prototype chain) and never
+// iterates, spreads or destructures; it hands array literals to the built-ins it captured.
 function containmentPrelude({
   webrtcGlobals,
   frameTags,
@@ -316,28 +319,21 @@ function containmentPrelude({
   const watch = (target: unknown): void => {
     call(observe, observer, [target, { childList: true, subtree: true }]);
   };
-  const owners = (object: object, name: string): object[] => {
-    const found: object[] = [];
+  const wrap = (object: object, name: string, wrapper: Wrapper): void => {
     for (
       let proto: object | null = object;
       proto !== null;
       proto = prototypeOf(proto)
     ) {
-      if (describe(proto, name) !== undefined) {
-        found[found.length] = proto;
+      const original = describe(proto, name);
+      if (original !== undefined) {
+        define(proto, name, {
+          value: wrapper(original.value),
+          enumerable: original.enumerable === true,
+          writable: false,
+          configurable: false,
+        });
       }
-    }
-    return found;
-  };
-  const wrap = (object: object, name: string, wrapper: Wrapper): void => {
-    for (const proto of owners(object, name)) {
-      const original = accessor(proto, name);
-      define(proto, name, {
-        value: wrapper(original.value),
-        enumerable: original.enumerable === true,
-        writable: false,
-        configurable: false,
-      });
     }
   };
   const wrapAccessor = (
@@ -586,13 +582,11 @@ function containmentPrelude({
     'add',
     (original) =>
       function (this: unknown, ...args: unknown[]) {
-        const tokens: string[] = [];
         for (let index = 0; index < args.length; index += 1) {
           const token = toText(args[index]);
           refuseHintToken(this, token);
-          tokens[index] = token;
+          call(original, this, [token]);
         }
-        return call(original, this, tokens);
       }
   );
   wrap(
