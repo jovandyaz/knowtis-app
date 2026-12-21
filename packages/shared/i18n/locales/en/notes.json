@@ -829,6 +829,10 @@
           "title": "Interactive content is paused",
           "message": "Interactive content may connect to the internet.",
           "run": "Run interactive content"
+        },
+        "unavailable": {
+          "title": "This artifact could not load",
+          "message": "The secure frame that shows artifacts did not answer. Try again later."
         }
       }
     },

@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -9,6 +15,7 @@ import {
 
 import {
   SandboxedHtmlFrame,
+  SHIM_READY_TIMEOUT_MS,
   type SandboxedHtmlFrameProps,
 } from './SandboxedHtmlFrame';
 
@@ -26,6 +33,8 @@ const CONNECT = {
   version: SANDBOX_PROTOCOL_VERSION,
 };
 const NAVIGATED_AWAY_TITLE = 'ai.artifacts.html.navigatedAway.title';
+const UNAVAILABLE_TITLE = 'ai.artifacts.html.unavailable.title';
+const MAX_DELIVERY_TURNS = 100;
 const DEFAULT_FRAME_HEIGHT_PX = 320;
 const RUN_LABEL = 'ai.artifacts.html.runCover.run';
 const RUN_COVER_MESSAGE = 'ai.artifacts.html.runCover.message';
@@ -108,6 +117,16 @@ function connectShim(element: HTMLIFrameElement = frame()): Shim {
     report: (data) =>
       port.postMessage({ ...data, sequence: lastSequence(received) }),
   };
+}
+
+// Fake timers leave waitFor without a clock, so port delivery is awaited turn by turn instead.
+async function untilReceived(shim: Shim, count: number): Promise<void> {
+  for (let turn = 0; shim.received.length < count; turn += 1) {
+    if (turn === MAX_DELIVERY_TURNS) {
+      throw new Error(`the shim received ${shim.received.length} of ${count}`);
+    }
+    await new Promise((done) => setImmediate(done));
+  }
 }
 
 function settle(): Promise<void> {
@@ -598,6 +617,71 @@ describe('SandboxedHtmlFrame', () => {
       expect(second.received).toEqual([renderOf(NEXT_HTML, false)])
     );
     expect(first.received).toHaveLength(1);
+  });
+
+  describe('when the shim does not answer', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('replaces the frame with an error and reports it once no ready arrives in time after the frame loads', () => {
+      const onError = vi.fn();
+      render(
+        <SandboxedHtmlFrame
+          html={HTML}
+          scriptsEnabled
+          title={TITLE}
+          onError={onError}
+        />
+      );
+      connectShim();
+
+      act(() => vi.advanceTimersByTime(SHIM_READY_TIMEOUT_MS - 1));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(1));
+
+      expect(screen.getByRole('alert')).toHaveTextContent(UNAVAILABLE_TITLE);
+      expect(screen.queryByTitle(TITLE)).not.toBeInTheDocument();
+      expect(onError).toHaveBeenCalledExactlyOnceWith(expect.any(String));
+    });
+
+    it('shows no error when ready arrives in time', async () => {
+      const onError = vi.fn();
+      render(
+        <SandboxedHtmlFrame
+          html={HTML}
+          scriptsEnabled
+          title={TITLE}
+          onError={onError}
+        />
+      );
+      const shim = connectShim();
+
+      shim.send({ type: 'ready' });
+      await untilReceived(shim, 1);
+      act(() => vi.advanceTimersByTime(SHIM_READY_TIMEOUT_MS));
+
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('starts the wait again when the shim reloads', () => {
+      render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />);
+      connectShim();
+      act(() => vi.advanceTimersByTime(SHIM_READY_TIMEOUT_MS - 1));
+      vi.restoreAllMocks();
+
+      connectShim();
+      act(() => vi.advanceTimersByTime(SHIM_READY_TIMEOUT_MS - 1));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(1));
+
+      expect(screen.getByRole('alert')).toHaveTextContent(UNAVAILABLE_TITLE);
+    });
   });
 
   it('connects again when the shim reloads, and no longer listens to the old port', async () => {

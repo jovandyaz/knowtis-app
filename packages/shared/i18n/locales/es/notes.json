@@ -829,6 +829,10 @@
           "title": "El contenido interactivo está en pausa",
           "message": "El contenido interactivo puede conectarse a internet.",
           "run": "Ejecutar contenido interactivo"
+        },
+        "unavailable": {
+          "title": "No se pudo cargar este artefacto",
+          "message": "El marco seguro que muestra los artefactos no respondió. Inténtalo más tarde."
         }
       }
     },

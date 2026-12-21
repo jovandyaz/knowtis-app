@@ -32,6 +32,10 @@ const SHIM_PATH = '/v1/frame.html';
 const SHIM_SANDBOX = 'allow-scripts allow-same-origin';
 const WEB_PROTOCOLS: readonly string[] = ['http:', 'https:'];
 const DEFAULT_FRAME_HEIGHT_PX = 320;
+/** How long after the shim's frame loads the shim has to answer `ready` before the frame gives up. */
+export const SHIM_READY_TIMEOUT_MS = 10_000;
+const SHIM_UNANSWERED_ERROR =
+  'The artifact sandbox did not answer, so the artifact cannot be shown.';
 
 interface SandboxBridgeOptions {
   /** The exact origin the shim is served from; the connect message goes nowhere else. */
@@ -48,6 +52,8 @@ interface SandboxBridge {
   height: number | null;
   /** This artifact tried to leave its frame; nothing more of it is rendered, and new HTML starts over. */
   navigatedAway: boolean;
+  /** The shim never answered for this artifact, so nothing of it can be rendered; new HTML starts over. */
+  unanswered: boolean;
 }
 
 const CONNECT: SandboxConnectMessage = {
@@ -127,8 +133,10 @@ function useSandboxBridge({
   }
   const [reported, setReported] = useState<ReportedHeight | null>(null);
   const [leftHtml, setLeftHtml] = useState<string | null>(null);
+  const [unansweredHtml, setUnansweredHtml] = useState<string | null>(null);
   const port = useRef<MessagePort | null>(null);
   const ready = useRef(false);
+  const readyTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestRender = useRef<SandboxRenderMessage>({
     type: 'render',
     ...current,
@@ -146,11 +154,19 @@ function useSandboxBridge({
     }
   }, [current]);
 
+  const stopWaitingForReady = useCallback(() => {
+    if (readyTimeout.current !== null) {
+      clearTimeout(readyTimeout.current);
+      readyTimeout.current = null;
+    }
+  }, []);
+
   const disconnect = useCallback(() => {
+    stopWaitingForReady();
     port.current?.close();
     port.current = null;
     ready.current = false;
-  }, []);
+  }, [stopWaitingForReady]);
 
   useEffect(() => disconnect, [disconnect]);
 
@@ -171,6 +187,7 @@ function useSandboxBridge({
         }
         switch (message.type) {
           case 'ready':
+            stopWaitingForReady();
             ready.current = true;
             setReported(null);
             channel.port1.postMessage(latestRender.current);
@@ -190,14 +207,21 @@ function useSandboxBridge({
       event.currentTarget.contentWindow?.postMessage(CONNECT, sandboxOrigin, [
         channel.port2,
       ]);
+      // A shim that CSP, frame-ancestors or its parent origins refuse still loads but never answers.
+      readyTimeout.current = setTimeout(() => {
+        disconnect();
+        setUnansweredHtml(latestRender.current.html);
+        latestOnError.current?.(SHIM_UNANSWERED_ERROR);
+      }, SHIM_READY_TIMEOUT_MS);
     },
-    [disconnect, sandboxOrigin]
+    [disconnect, sandboxOrigin, stopWaitingForReady]
   );
 
   return {
     onFrameLoad,
     height: reported?.sequence === current.sequence ? reported.height : null,
     navigatedAway: leftHtml === html,
+    unanswered: unansweredHtml === html,
   };
 }
 
@@ -234,8 +258,9 @@ function sandboxOrigin(): string {
 /**
  * Renders model-written HTML through the sandbox shim on its own origin, never in the app's.
  * With scripts enabled, each display of the HTML first renders scripts-off under a cover and runs
- * only once the user clicks it; new HTML or scripts turned off and on again need a new click. The frame takes the height the artifact reports and is replaced by a
- * warning if the artifact tries to leave it.
+ * only once the user clicks it; new HTML or scripts turned off and on again need a new click.
+ * The frame takes the height the artifact reports, and is replaced by a warning if the artifact
+ * tries to leave it or by an error if the shim does not answer within `SHIM_READY_TIMEOUT_MS`.
  */
 export function SandboxedHtmlFrame({
   html,
@@ -257,7 +282,7 @@ export function SandboxedHtmlFrame({
   }
   const running = scriptsEnabled && shown && display.clicked;
   const covered = scriptsEnabled && !running;
-  const { onFrameLoad, height, navigatedAway } = useSandboxBridge({
+  const { onFrameLoad, height, navigatedAway, unanswered } = useSandboxBridge({
     sandboxOrigin: origin,
     html,
     scriptsEnabled: running,
@@ -271,6 +296,17 @@ export function SandboxedHtmlFrame({
         fullHeight={false}
         title={t('ai.artifacts.html.navigatedAway.title')}
         message={t('ai.artifacts.html.navigatedAway.message')}
+      />
+    );
+  }
+
+  if (unanswered) {
+    return (
+      <ErrorState
+        role="alert"
+        fullHeight={false}
+        title={t('ai.artifacts.html.unavailable.title')}
+        message={t('ai.artifacts.html.unavailable.message')}
       />
     );
   }
