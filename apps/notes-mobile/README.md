@@ -23,7 +23,7 @@ The mobile bundle reads `apps/notes/.env.mobile`, which sets every public `VITE_
 
 `apps/notes/.env.mobile.local` (git-ignored) is only for a simulator build against a local API, for example `VITE_API_URL=http://localhost:3333/api/v1` and `VITE_WS_URL=http://localhost:3333`. A phone cannot reach your Mac's `localhost`: delete the file before building for the phone.
 
-The app keeps Capacitor's default iOS origin, `capacitor://localhost`, and the browser's `fetch`. The API recognises the iOS app by that exact `Origin` together with `X-Knowtis-Client: ios`, so do not set `server.url`, `server.hostname`, `server.iosScheme` or `CapacitorHttp` here.
+The app keeps Capacitor's default iOS origin, `capacitor://localhost`, and the browser's `fetch`. The API recognises the iOS app by that exact `Origin` together with `Knowtis-Client: ios`, so do not set `server.url`, `server.hostname`, `server.iosScheme` or `CapacitorHttp` here.
 
 Keychain items outlive an uninstall, so the app clears its refresh token on the first launch after an install (`apps/notes/src/native/first-launch-vault.ts`).
 
