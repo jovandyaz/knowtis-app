@@ -38,15 +38,20 @@ interface CreateSessionParams {
 
 export function resolveSessionExpiry(params: {
   client: SessionClient;
+  isAnonymous: boolean;
   familyIssuedAt: number;
   now: number;
 }): Date {
   if (params.client === 'web') {
     return new Date(params.now + SESSION_EXPIRY_MS);
   }
+  const idleExpiry = params.now + NATIVE_SESSION_IDLE_MS;
+  if (params.isAnonymous) {
+    return new Date(idleExpiry);
+  }
   return new Date(
     Math.min(
-      params.now + NATIVE_SESSION_IDLE_MS,
+      idleExpiry,
       params.familyIssuedAt * MS_PER_SECOND + NATIVE_SESSION_ABSOLUTE_MS
     )
   );
@@ -61,7 +66,12 @@ export async function createSessionWithTokens(
   const client = params.client ?? 'web';
   const familyIssuedAt =
     params.familyIssuedAt ?? Math.floor(now / MS_PER_SECOND);
-  const expiresAt = resolveSessionExpiry({ client, familyIssuedAt, now });
+  const expiresAt = resolveSessionExpiry({
+    client,
+    isAnonymous: params.isAnonymous === true,
+    familyIssuedAt,
+    now,
+  });
 
   const tokensResult = await deps.tokenService.generateTokens(
     UserId.fromTrusted(params.userId),

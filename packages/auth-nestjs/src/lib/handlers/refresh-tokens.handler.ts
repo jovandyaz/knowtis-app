@@ -38,6 +38,7 @@ function hasOutlivedAbsoluteLifetime(payload: JwtPayload): boolean {
   const now = Date.now();
   const expiresAt = resolveSessionExpiry({
     client: payload.client,
+    isAnonymous: payload.isAnonymous === true,
     familyIssuedAt: payload.familyIssuedAt,
     now,
   });

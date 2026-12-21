@@ -18,6 +18,7 @@ describe('resolveSessionExpiry', () => {
   it('gives a web session seven days', () => {
     const expiresAt = resolveSessionExpiry({
       client: 'web',
+      isAnonymous: false,
       familyIssuedAt: SEVENTY_FIVE_DAYS_AGO_SECONDS,
       now: NOW,
     });
@@ -28,6 +29,7 @@ describe('resolveSessionExpiry', () => {
   it('gives a fresh native family thirty days', () => {
     const expiresAt = resolveSessionExpiry({
       client: 'native',
+      isAnonymous: false,
       familyIssuedAt: NOW_SECONDS,
       now: NOW,
     });
@@ -38,6 +40,7 @@ describe('resolveSessionExpiry', () => {
   it('caps a native family at ninety days from its start', () => {
     const expiresAt = resolveSessionExpiry({
       client: 'native',
+      isAnonymous: false,
       familyIssuedAt: SEVENTY_FIVE_DAYS_AGO_SECONDS,
       now: NOW,
     });
