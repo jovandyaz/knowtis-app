@@ -31,6 +31,14 @@ describe('parseParentOrigins', () => {
     ).toEqual(['https://knowtis.app', 'http://127.0.0.1:4273']);
   });
 
+  it('keeps the first occurrence of an origin listed more than once', () => {
+    expect(
+      parseParentOrigins(
+        'capacitor://localhost, https://knowtis.app ,capacitor://localhost,https://knowtis.app'
+      )
+    ).toEqual(['capacitor://localhost', 'https://knowtis.app']);
+  });
+
   it('accepts the Capacitor iOS app origin, capacitor://localhost, as it is', () => {
     expect(parseParentOrigins('capacitor://localhost')).toEqual([
       'capacitor://localhost',

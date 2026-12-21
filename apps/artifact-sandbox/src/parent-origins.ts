@@ -29,9 +29,9 @@ interface ParentOriginsOptions {
 }
 
 /**
- * The app origins allowed to connect, from the comma-separated build variable. Unset means local
- * development against the notes dev server, except in a Vercel build, where it fails like anything
- * that is not an exact origin.
+ * The app origins allowed to connect, each once, from the comma-separated build variable. Unset
+ * means local development against the notes dev server, except in a Vercel build, where it fails
+ * like anything that is not an exact origin.
  */
 export function parseParentOrigins(
   raw: string | undefined,
@@ -43,11 +43,15 @@ export function parseParentOrigins(
     );
   }
   const list = raw?.trim() ? raw : LOCAL_NOTES_ORIGIN;
-  const origins = list
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter((entry) => entry !== '')
-    .map(toExactOrigin);
+  const origins = [
+    ...new Set(
+      list
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter((entry) => entry !== '')
+        .map(toExactOrigin)
+    ),
+  ];
   if (origins.length === 0) {
     throw new Error(`VITE_ARTIFACT_PARENT_ORIGINS: "${list}" lists no origin`);
   }
