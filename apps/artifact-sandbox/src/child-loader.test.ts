@@ -6,9 +6,22 @@ import {
   type MessagePort as NodeMessagePort,
 } from 'node:worker_threads';
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 
-import { childDocumentMessage, writtenMessage } from './bridge-protocol';
+import {
+  aliveMessage,
+  childDocumentMessage,
+  probeMessage,
+  writtenMessage,
+} from './bridge-protocol';
 import { RESOURCE_HINT_RELS } from './containment-prelude';
 import {
   injectFrameRuntime,
@@ -166,6 +179,11 @@ const SUPPRESSING_ARTIFACT = `<p>Artifact</p><script>
   Reflect.apply = () => undefined;
 </script>`;
 const PORT_PROBE = `<script>window.portSeen = ${JSON.stringify(RUNTIME_PORT_PROPERTY)} in window;</script>`;
+const TAMPERING_ARTIFACT = `<p>Artifact</p><script>
+  tamperWithThePort();
+  Reflect.apply = () => undefined;
+  window.artifactRan = true;
+</script>`;
 
 const PAGES = ['child.html', 'scriptless.html'].map((name) => ({
   name,
@@ -177,6 +195,21 @@ const PAGES = ['child.html', 'scriptless.html'].map((name) => ({
 
 let frame: HTMLIFrameElement;
 let renderChannel: MessageChannel;
+let portEventPrototype: { readonly data: unknown };
+
+// Node's ports dispatch an event class of their own, not jsdom's, so only a received event
+// shows which data getter a handler that read the event would run.
+async function receivedEventPrototype(): Promise<{ readonly data: unknown }> {
+  const { port1, port2 } = new MessageChannel();
+  const event = await new Promise<Event>((resolve) => {
+    port2.addEventListener('message', resolve, { once: true });
+    port2.start();
+    port1.postMessage(null);
+  });
+  port1.close();
+  port2.close();
+  return Object.getPrototypeOf(event) as { readonly data: unknown };
+}
 
 function childWindow(): Window {
   const child = frame.contentWindow;
@@ -191,7 +224,7 @@ function childDocument(): Document {
 }
 
 // jsdom has no MessagePort, so Node's ports stand in for the transferred one;
-// the loader and the runtime only call postMessage on it.
+// the loader and the runtime only call postMessage, addEventListener and start on it.
 function asDomPort(port: NodeMessagePort): MessagePort {
   return port as unknown as MessagePort;
 }
@@ -227,6 +260,32 @@ function onPort(): unknown[] {
     messages.push(next.message);
   }
   return messages;
+}
+
+async function nextOnPort(count: number): Promise<unknown[]> {
+  const messages: unknown[] = [];
+  await vi.waitFor(() => {
+    messages.push(...onPort());
+    expect(messages).toHaveLength(count);
+  });
+  return messages;
+}
+
+function probe(): void {
+  renderChannel.port1.postMessage(probeMessage());
+}
+
+// What an artifact that replaced MessagePort.prototype and the MessageEvent data getter
+// in its realm would make every later lookup on the transferred port find.
+function tamperWithThePort(): void {
+  const port = renderChannel.port2;
+  const ignored = (): undefined => undefined;
+  vi.spyOn(port, 'postMessage').mockImplementation(ignored);
+  vi.spyOn(port, 'addEventListener').mockImplementation(ignored);
+  vi.spyOn(port, 'start').mockImplementation(ignored);
+  vi.spyOn(portEventPrototype, 'data', 'get').mockImplementation(() => {
+    throw new Error('the artifact owns the data getter');
+  });
 }
 
 function expectLoaderStillShown(): void {
@@ -317,6 +376,10 @@ function neverSettlingParser(child: Window & typeof globalThis): void {
   }
   Reflect.set(child, 'DOMParser', NeverSettlingParser);
 }
+
+beforeAll(async () => {
+  portEventPrototype = await receivedEventPrototype();
+});
 
 describe.each(PAGES)('$name loader', ({ html }) => {
   beforeEach(() => {
@@ -556,5 +619,46 @@ describe.each(PAGES)('$name loader', ({ html }) => {
     deliver(documentMessage(SUPPRESSING_ARTIFACT));
 
     await vi.waitFor(() => expect(onPort()).toEqual([writtenMessage()]));
+  });
+
+  it('answers every probe on the port, from before the written document has loaded until after, and posts nothing to its parent', async () => {
+    const toParent = vi.spyOn(childWindow().parent, 'postMessage');
+
+    deliver(documentMessage(ARTIFACT));
+    probe();
+    expect(await nextOnPort(2)).toEqual(
+      expect.arrayContaining([writtenMessage(), aliveMessage()])
+    );
+    probe();
+    probe();
+
+    expect(await nextOnPort(2)).toEqual([aliveMessage(), aliveMessage()]);
+    expect(toParent).not.toHaveBeenCalled();
+  });
+
+  it('keeps answering beside a message handler that the frame runtime could set on the port', async () => {
+    deliver(documentMessage(ARTIFACT));
+    expect(await nextOnPort(1)).toEqual([writtenMessage()]);
+    const runtimeHandler = vi.fn();
+    asDomPort(renderChannel.port2).onmessage = runtimeHandler;
+
+    probe();
+
+    expect(await nextOnPort(1)).toEqual([aliveMessage()]);
+    expect(runtimeHandler).toHaveBeenCalledOnce();
+  });
+
+  it("still answers when the artifact replaces Reflect.apply and the port's postMessage, addEventListener and start, and makes reading a message event throw", async () => {
+    frame.remove();
+    openLoader(html, (child) =>
+      Reflect.set(child, 'tamperWithThePort', tamperWithThePort)
+    );
+
+    deliver(documentMessage(TAMPERING_ARTIFACT));
+    expect(Reflect.get(childWindow(), 'artifactRan')).toBe(true);
+    expect(await nextOnPort(1)).toEqual([writtenMessage()]);
+    probe();
+
+    expect(await nextOnPort(1)).toEqual([aliveMessage()]);
   });
 });

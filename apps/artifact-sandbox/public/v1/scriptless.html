@@ -41,6 +41,7 @@
         const UNSETTLED_DOCUMENT = '<!doctype html>';
         const UNSETTLED_ERROR =
           'The sandbox could not prepare this artifact: its markup kept changing when parsed again.';
+        const ALIVE = { type: 'knowtis-sandbox:alive' };
         const shouldRemove = (element) =>
           element.localName === 'noscript' ||
           FRAMES.includes(element.localName) ||
@@ -129,6 +130,14 @@
               apply(send, port, [{ type: 'error', message: UNSETTLED_ERROR }]);
             }
           };
+          // A listener rather than onmessage, which a handler the runtime set would replace. The
+          // port keeps it through document.open(), and a document that replaces this one has no
+          // port, so only the written document answers the shim's question after an extra load.
+          apply(port.addEventListener, port, [
+            'message',
+            () => apply(send, port, [ALIVE]),
+          ]);
+          apply(port.start, port, []);
           defineProperty(window, PORT_PROPERTY, {
             value: port,
             configurable: true,

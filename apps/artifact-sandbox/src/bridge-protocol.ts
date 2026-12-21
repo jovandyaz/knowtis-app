@@ -20,6 +20,8 @@ export type ChildFrameMessage =
 const CHILD_DOCUMENT_MESSAGE_TYPE = 'knowtis-sandbox:document';
 const CHILD_DOCUMENT_VERSION = 1;
 const WRITTEN_MESSAGE_TYPE = 'knowtis-sandbox:written';
+const PROBE_MESSAGE_TYPE = 'knowtis-sandbox:probe';
+const ALIVE_MESSAGE_TYPE = 'knowtis-sandbox:alive';
 
 /**
  * What the shim posts to a child page, transferring with it the port of this render's channel;
@@ -34,6 +36,19 @@ export interface ChildDocumentMessage {
 /** What the loader posts on the render's port once the document it wrote has loaded. */
 export interface WrittenMessage {
   type: typeof WRITTEN_MESSAGE_TYPE;
+}
+
+/** What the shim posts on the render's port after each load of the child frame but its first. */
+export interface ProbeMessage {
+  type: typeof PROBE_MESSAGE_TYPE;
+}
+
+/**
+ * What the loader answers on the render's port to every message the shim posts there. Only the
+ * document the loader wrote can answer: one that replaced it has no port.
+ */
+export interface AliveMessage {
+  type: typeof ALIVE_MESSAGE_TYPE;
 }
 
 const SANDBOX_ERROR_MESSAGE_MAX_CHARS = 500;
@@ -53,6 +68,18 @@ export function writtenMessage(): WrittenMessage {
 
 export function isWrittenMessage(data: unknown): boolean {
   return isRecord(data) && data['type'] === WRITTEN_MESSAGE_TYPE;
+}
+
+export function probeMessage(): ProbeMessage {
+  return { type: PROBE_MESSAGE_TYPE };
+}
+
+export function aliveMessage(): AliveMessage {
+  return { type: ALIVE_MESSAGE_TYPE };
+}
+
+export function isAliveMessage(data: unknown): boolean {
+  return isRecord(data) && data['type'] === ALIVE_MESSAGE_TYPE;
 }
 
 function isRecord(data: unknown): data is Record<string, unknown> {
