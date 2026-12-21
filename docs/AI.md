@@ -466,7 +466,7 @@ These hold even when the model is fully attacker-controlled — every token and 
 **Planned (B2, not yet enforced):** these two join the table when the code that enforces them lands; they are not guarantees today. See [ADR 0004](./adr/0004-render-model-html-on-a-separate-origin.md).
 
 - G10 Artifact HTML executes only in an opaque-origin frame on the sandbox domain, never in the app origin.
-- G11 Artifact scripts never run until the user clicks, on any surface, whether or not the draft is tainted (owner decision 2026-12-20; it was: a draft from a tainted turn never runs scripts until the user clicks). Taint still decides how an artifact is labelled. The click is the backstop because containing WebRTC inside the page is best-effort, with a recurring class of bypasses through fresh realms.
+- G11 Artifact scripts never run until the user clicks, on any surface, whether or not the draft is tainted (owner decision 2026-12-20). The click holds for one display: new HTML, or scripts turned off and on again, needs another. Taint still decides how an artifact is labelled. The click is the backstop because containing WebRTC inside the page is best-effort, with a recurring class of bypasses through fresh realms.
 
 Scope and residuals:
 
