@@ -109,3 +109,35 @@ describe('LoginUserHandler.validateCredentials', () => {
     expect(failingHasher.verify).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('LoginUserHandler.login', () => {
+  it('forwards a native client to the session it opens', async () => {
+    const tokenService = {
+      generateTokens: vi
+        .fn()
+        .mockResolvedValue(ok({ accessToken: 'at', refreshToken: 'rt' })),
+    } as unknown as TokenService;
+    const handler = new LoginUserHandler(
+      {} as UserRepository,
+      {} as PasswordHasher,
+      tokenService,
+      {
+        create: vi.fn().mockResolvedValue(ok({ id: 's1' })),
+      } as unknown as SessionRepository,
+      tokenHasher,
+      new EventEmitter2()
+    );
+
+    const result = await handler.login(
+      { id: 'user-1', email: 'u@example.com', name: 'U', avatarUrl: null },
+      { client: 'native' }
+    );
+
+    expect(result.isOk()).toBe(true);
+    expect(tokenService.generateTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ value: 'user-1' }),
+      'u@example.com',
+      expect.objectContaining({ client: 'native' })
+    );
+  });
+});

@@ -29,8 +29,8 @@ Inside this monorepo, import through the `tsconfig.base.json` aliases `@jovandya
 - `createPasswordHasher(saltRounds = 12)` and the `PasswordHasher` type (`hash`/`verify` returning plain promises)
 - `hashToken(token, key: Buffer)`: HMAC-SHA256 hex digest
 - Events: `AuthEventName`, `EMAIL_VERIFICATION_SOURCE`, `EmailVerificationSource`, and the event classes `UserRegisteredEvent`, `EmailVerifiedEvent`, `UserLoggedInEvent`, `LoginFailedEvent`, `TokenRefreshedEvent`, `UserLoggedOutEvent`, `PasswordResetRequestedEvent`, `PasswordResetCompletedEvent`
-- `SessionContext` (`{ userAgent?, ipAddress? }`)
-- Constants: `SESSION_EXPIRY_MS` (7 d), `REFRESH_TOKEN_GRACE_MS` (30 s), `VERIFICATION_TOKEN_EXPIRY_MS` (24 h), `VERIFICATION_CODE_EXPIRY_MS` (15 min), `VERIFICATION_CODE_MAX_ATTEMPTS` (5), `RESET_TOKEN_EXPIRY_MS` (1 h), plus the two browser-safe ones
+- `SessionContext` (`{ userAgent?, ipAddress?, client? }`) and `SessionClient` (`'web' | 'native'`)
+- Constants: `SESSION_EXPIRY_MS` (7 d), `NATIVE_SESSION_IDLE_MS` (30 d), `NATIVE_SESSION_ABSOLUTE_MS` (90 d), `REFRESH_TOKEN_GRACE_MS` (30 s), `VERIFICATION_TOKEN_EXPIRY_MS` (24 h), `VERIFICATION_CODE_EXPIRY_MS` (15 min), `VERIFICATION_CODE_MAX_ATTEMPTS` (5), `RESET_TOKEN_EXPIRY_MS` (1 h), plus the two browser-safe ones
 - `msUntilResendAllowed(issuedAt: Date)`
 
 ## Dependencies

@@ -1,7 +1,7 @@
 import { AuthErrors } from '@jovandyaz/auth/server';
 import type { EventEmitter2 } from '@nestjs/event-emitter';
 import { err, ok } from 'neverthrow';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   SessionEntity,
@@ -283,5 +283,114 @@ describe('RefreshTokensHandler', () => {
     expect(result.isOk()).toBe(true);
     const call = vi.mocked(deps.tokenService.generateTokens).mock.calls[0];
     expect(call?.[2]).not.toHaveProperty('isAnonymous');
+  });
+
+  describe('session lifetime', () => {
+    const NOW_SECONDS = 1_797_768_000;
+    const DAY_SECONDS = 24 * 60 * 60;
+
+    beforeEach(() => {
+      vi.useFakeTimers({
+        toFake: ['Date'],
+        now: new Date('2026-12-20T12:00:00.000Z'),
+      });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('refuses a native family past its absolute lifetime', async () => {
+      const deps = createDeps({
+        sub: 'user-1',
+        email: 'u@example.com',
+        familyId: 'fam-1',
+        client: 'native',
+        familyIssuedAt: NOW_SECONDS - 91 * DAY_SECONDS,
+      });
+      const handler = createHandler(deps);
+
+      const result = await handler.execute('aged-native-token');
+
+      expect(result.isErr()).toBe(true);
+      expect(result._unsafeUnwrapErr().code).toBe('SESSION_EXPIRED');
+      expect(deps.sessionRepository.deleteByFamilyId).toHaveBeenCalledWith(
+        'fam-1'
+      );
+      expect(deps.tokenService.generateTokens).not.toHaveBeenCalled();
+      expect(deps.sessionRepository.markRotated).not.toHaveBeenCalled();
+    });
+
+    it('refuses a native token that carries no family start', async () => {
+      const deps = createDeps({
+        sub: 'user-1',
+        email: 'u@example.com',
+        familyId: 'fam-1',
+        client: 'native',
+      });
+      const handler = createHandler(deps);
+
+      const result = await handler.execute('startless-native-token');
+
+      expect(result.isErr()).toBe(true);
+      expect(result._unsafeUnwrapErr().code).toBe('SESSION_EXPIRED');
+      expect(deps.sessionRepository.deleteByFamilyId).toHaveBeenCalledWith(
+        'fam-1'
+      );
+      expect(deps.tokenService.generateTokens).not.toHaveBeenCalled();
+    });
+
+    it('keeps the native client and the original family start across rotation', async () => {
+      const familyIssuedAt = NOW_SECONDS - 10 * DAY_SECONDS;
+      const expiresAt = new Date('2027-01-19T12:00:00.000Z');
+      const deps = createDeps({
+        sub: 'user-1',
+        email: 'u@example.com',
+        familyId: 'fam-1',
+        client: 'native',
+        familyIssuedAt,
+      });
+      const handler = createHandler(deps);
+
+      const result = await handler.execute('native-token');
+
+      expect(result.isOk()).toBe(true);
+      expect(deps.tokenService.generateTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ value: 'user-1' }),
+        'u@example.com',
+        {
+          familyId: 'fam-1',
+          client: 'native',
+          familyIssuedAt,
+          refreshExpiresAt: expiresAt,
+        }
+      );
+      expect(deps.sessionRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ familyId: 'fam-1', expiresAt })
+      );
+    });
+
+    it('keeps a web refresh at a seven-day session with no native claims', async () => {
+      const deps = createDeps({
+        sub: 'user-1',
+        email: 'u@example.com',
+        familyId: 'fam-1',
+      });
+      const handler = createHandler(deps);
+
+      const result = await handler.execute('web-token');
+
+      expect(result.isOk()).toBe(true);
+      expect(deps.tokenService.generateTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ value: 'user-1' }),
+        'u@example.com',
+        { familyId: 'fam-1' }
+      );
+      expect(deps.sessionRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expiresAt: new Date('2026-12-27T12:00:00.000Z'),
+        })
+      );
+    });
   });
 });

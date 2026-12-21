@@ -140,6 +140,7 @@ export class LoginUserHandler {
         email: user.email,
         userAgent: context.userAgent,
         ipAddress: context.ipAddress,
+        client: context.client,
       }
     );
     if (tokensResult.isErr()) {

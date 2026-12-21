@@ -10,6 +10,8 @@ export interface JwtPayload {
   readonly email: string;
   readonly isAnonymous?: boolean;
   readonly familyId?: string;
+  readonly client?: 'native';
+  readonly familyIssuedAt?: number;
   readonly iss?: string;
   readonly aud?: string | string[];
   /** Set on externally-scoped tokens (e.g. MCP `source: 'mcp'`); absent on session tokens. */
@@ -18,11 +20,19 @@ export interface JwtPayload {
   readonly exp?: number;
 }
 
+export interface GenerateTokensOptions {
+  readonly isAnonymous?: boolean;
+  readonly familyId?: string;
+  readonly client?: 'native';
+  readonly familyIssuedAt?: number;
+  readonly refreshExpiresAt?: Date;
+}
+
 export interface TokenService {
   generateTokens(
     userId: UserId,
     email: string,
-    options?: { isAnonymous?: boolean; familyId?: string }
+    options?: GenerateTokensOptions
   ): Promise<Result<AuthTokens, AuthDomainError>>;
 
   verifyRefreshToken(

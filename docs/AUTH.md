@@ -10,16 +10,19 @@ JWT-based auth with refresh token rotation, email verification, and password res
 | Database | PostgreSQL 16, Drizzle ORM                                                                                   |
 | Frontend | React 19, TanStack Query, Zustand, react-hook-form, Zod                                                      |
 
-| Token                     | TTL        | Source                                  |
-| ------------------------- | ---------- | --------------------------------------- |
-| Access token (JWT)        | 15 minutes | env `JWT_EXPIRES_IN`                    |
-| Refresh token (JWT)       | 7 days     | env `JWT_REFRESH_EXPIRES_IN`            |
-| Email verification (link) | 24 hours   | constant (`@jovandyaz/auth`, hardcoded) |
-| Email verification (code) | 15 minutes | constant (`@jovandyaz/auth`, hardcoded) |
-| Password reset            | 1 hour     | constant (`@jovandyaz/auth`, hardcoded) |
-| Session                   | 7 days     | constant (`@jovandyaz/auth`, hardcoded) |
+| Token                      | TTL                              | Source                                           |
+| -------------------------- | -------------------------------- | ------------------------------------------------ |
+| Access token (JWT)         | 15 minutes                       | env `JWT_EXPIRES_IN`                             |
+| Refresh token (JWT)        | 7 days                           | env `JWT_REFRESH_EXPIRES_IN`                     |
+| Email verification (link)  | 24 hours                         | constant (`@jovandyaz/auth`, hardcoded)          |
+| Email verification (code)  | 15 minutes                       | constant (`@jovandyaz/auth`, hardcoded)          |
+| Password reset             | 1 hour                           | constant (`@jovandyaz/auth`, hardcoded)          |
+| Session                    | 7 days                           | constant (`@jovandyaz/auth`, hardcoded)          |
+| Native session (idle)      | 30 days, renewed by each refresh | constant (`@jovandyaz/auth`, hardcoded)          |
+| Native session (absolute)  | 90 days from the family's start  | constant (`@jovandyaz/auth`, hardcoded)          |
+| Native refresh token (JWT) | until its session expires        | the session expiry, not `JWT_REFRESH_EXPIRES_IN` |
 
-> Only the JWT TTLs are env-configurable. The verification/reset/session windows are constants in [`packages/auth/src/lib/constants.ts`](../packages/auth/src/lib/constants.ts) (`VERIFICATION_TOKEN_EXPIRY_MS`, `VERIFICATION_CODE_EXPIRY_MS`, `RESET_TOKEN_EXPIRY_MS`, `SESSION_EXPIRY_MS`) — alongside the code's attempt cap (`VERIFICATION_CODE_MAX_ATTEMPTS`, 5) and resend cooldown (`VERIFICATION_RESEND_COOLDOWN_MS`, 60 seconds).
+> Only the JWT TTLs are env-configurable. The verification/reset/session windows are constants in [`packages/auth/src/lib/constants.ts`](../packages/auth/src/lib/constants.ts) (`VERIFICATION_TOKEN_EXPIRY_MS`, `VERIFICATION_CODE_EXPIRY_MS`, `RESET_TOKEN_EXPIRY_MS`, `SESSION_EXPIRY_MS`, `NATIVE_SESSION_IDLE_MS`, `NATIVE_SESSION_ABSOLUTE_MS`) — alongside the code's attempt cap (`VERIFICATION_CODE_MAX_ATTEMPTS`, 5) and resend cooldown (`VERIFICATION_RESEND_COOLDOWN_MS`, 60 seconds).
 
 ---
 
@@ -82,6 +85,8 @@ The wire `tokens` object carries **only `accessToken`** (`AuthSessionController.
 `POST /auth/refresh` → read refresh token from the HttpOnly cookie, falling back to `refreshToken` in the JSON body (`RefreshTokenDto`) → verify + hash → find session → check expiry → mark session rotated → issue new tokens **in the same family** → set new cookie → `200 { accessToken }`
 
 **Rotation & token-family theft detection:** Refresh tokens are grouped by a `familyId` (issued at login). Each refresh stamps the current session `rotatedAt` and issues a fresh token in the same family. Reusing an already-rotated (or missing) token **past a 30s grace window** (`REFRESH_TOKEN_GRACE_MS`) is treated as theft → only **that family** is revoked (`deleteByFamilyId`), never every session the user owns. The grace window lets concurrent tabs refresh simultaneously without a false-positive theft signal. Legacy tokens carrying no `familyId` (pre-rotation) are simply rejected; rotated sessions are pruned after the grace window.
+
+**Native session lifetime:** a session opened with `SessionContext.client: 'native'` signs `client: 'native'` and `familyIssuedAt` (epoch seconds when the family began) into both tokens, and rotation carries both forward unchanged. Each session then expires at the earlier of `now + NATIVE_SESSION_IDLE_MS` and the family start plus `NATIVE_SESSION_ABSOLUTE_MS` (`resolveSessionExpiry`), and the refresh JWT `exp` matches it. A refresh whose native family is past the absolute cap, or whose native token carries no `familyIssuedAt`, revokes the whole family (`deleteByFamilyId`) and fails with `SESSION_EXPIRED`. The family start lives only in the signed token, so there is no `sessions` column for it. Web sessions carry neither claim and keep `SESSION_EXPIRY_MS` and `JWT_REFRESH_EXPIRES_IN`.
 
 ### Logout
 

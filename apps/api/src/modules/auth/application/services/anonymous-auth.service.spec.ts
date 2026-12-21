@@ -69,6 +69,16 @@ describe('AnonymousAuthService', () => {
     });
   });
 
+  it('forwards a native client to the anonymous session', async () => {
+    await service.createAnonymousSession(undefined, { client: 'native' });
+
+    expect(tokenService.generateTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ value: 'new-anon' }),
+      expect.any(String),
+      expect.objectContaining({ isAnonymous: true, client: 'native' })
+    );
+  });
+
   it('reuses the existing anonymous user when a valid long-lived legacy token is presented', async () => {
     const now = Math.floor(Date.now() / 1000);
     jwtService.verifyAsync.mockResolvedValue({

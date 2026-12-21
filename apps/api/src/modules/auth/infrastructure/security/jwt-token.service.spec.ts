@@ -33,7 +33,10 @@ interface DecodedClaims {
   aud?: string;
   sub?: string;
   iat?: number;
+  exp?: number;
   jti?: string;
+  client?: string;
+  familyIssuedAt?: number;
 }
 
 describe('JwtTokenService', () => {
@@ -96,6 +99,87 @@ describe('JwtTokenService', () => {
         jwtService.decode<DecodedClaims>(secondToken).iat
       );
       expect(firstToken).not.toBe(secondToken);
+    });
+  });
+
+  describe('session lifetime claims', () => {
+    const NOW_SECONDS = 1_797_768_000;
+    const FAMILY_ISSUED_AT = 1_796_904_000;
+    let jwtService: JwtService;
+    let service: JwtTokenService;
+
+    beforeEach(() => {
+      vi.useFakeTimers({
+        toFake: ['Date'],
+        now: new Date('2026-12-20T12:00:00.000Z'),
+      });
+      jwtService = new JwtService({
+        signOptions: { algorithm: 'HS256', expiresIn: '15m' },
+      });
+      service = new JwtTokenService(jwtService, createConfig());
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('round-trips the native client and family start through the refresh token', async () => {
+      const generated = await service.generateTokens(userId, 'u@example.com', {
+        familyId: 'fam-9',
+        client: 'native',
+        familyIssuedAt: FAMILY_ISSUED_AT,
+        refreshExpiresAt: new Date('2027-01-19T12:00:00.000Z'),
+      });
+      expect(generated.isOk()).toBe(true);
+
+      const verified = await service.verifyRefreshToken(
+        generated._unsafeUnwrap().refreshToken
+      );
+
+      expect(verified._unsafeUnwrap()).toEqual({
+        sub: userId.value,
+        email: 'u@example.com',
+        familyId: 'fam-9',
+        client: 'native',
+        familyIssuedAt: FAMILY_ISSUED_AT,
+      });
+    });
+
+    it('expires a native refresh token at refreshExpiresAt, rounded up to the second, despite the module default expiresIn', async () => {
+      const generated = await service.generateTokens(userId, 'u@example.com', {
+        familyId: 'fam-9',
+        client: 'native',
+        familyIssuedAt: FAMILY_ISSUED_AT,
+        refreshExpiresAt: new Date('2027-01-19T12:00:00.250Z'),
+      });
+      expect(generated.isOk()).toBe(true);
+      const { accessToken, refreshToken } = generated._unsafeUnwrap();
+
+      expect(jwtService.decode<DecodedClaims>(refreshToken)).toMatchObject({
+        iat: NOW_SECONDS,
+        exp: 1_800_360_001,
+      });
+      expect(jwtService.decode<DecodedClaims>(accessToken)).toMatchObject({
+        client: 'native',
+        familyIssuedAt: FAMILY_ISSUED_AT,
+        exp: NOW_SECONDS + 15 * 60,
+      });
+    });
+
+    it('keeps web tokens free of native claims and on JWT_REFRESH_EXPIRES_IN', async () => {
+      const generated = await service.generateTokens(userId, 'u@example.com', {
+        familyId: 'fam-9',
+      });
+      const { accessToken, refreshToken } = generated._unsafeUnwrap();
+
+      for (const token of [accessToken, refreshToken]) {
+        const claims = jwtService.decode<DecodedClaims>(token);
+        expect(claims).not.toHaveProperty('client');
+        expect(claims).not.toHaveProperty('familyIssuedAt');
+      }
+      expect(jwtService.decode<DecodedClaims>(refreshToken).exp).toBe(
+        NOW_SECONDS + 7 * 24 * 60 * 60
+      );
     });
   });
 
