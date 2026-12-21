@@ -22,6 +22,13 @@
         "command": "tools/typecheck-project.sh {projectRoot}"
       }
     },
+    "build-sandbox-host": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "vite build --config apps/notes-e2e/support/sandbox-host/vite.config.ts"
+      }
+    },
     "serve-preview": {
       "executor": "nx:run-commands",
       "cache": false,

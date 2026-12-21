@@ -240,13 +240,7 @@ export default async function globalSetup() {
     await run(
       'sandbox-canary-host',
       'pnpm',
-      [
-        'exec',
-        'vite',
-        'build',
-        '--config',
-        'apps/notes-e2e/support/sandbox-host/vite.config.ts',
-      ],
+      ['nx', 'run', 'notes-e2e:build-sandbox-host'],
       { NODE_ENV: 'production' }
     );
     sandbox = await serveArtifactSandbox({
