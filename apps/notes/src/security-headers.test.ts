@@ -17,6 +17,7 @@ const ENFORCED_CSP_HEADER = 'Content-Security-Policy';
 const API_HOST = 'api.knowtis.app';
 const CSP_REPORT_URL = `https://${API_HOST}/api/v1/csp-reports`;
 const CSP_REPORT_GROUP = 'csp';
+const ARTIFACT_SANDBOX_ORIGIN = 'https://knowtis-usercontent.vercel.app';
 
 const IMG_SRC_DIRECTIVE: [string, string[]] = [
   'img-src',
@@ -35,7 +36,7 @@ const EXPECTED_REPORT_ONLY_CSP_DIRECTIVES: [string, string[]][] = [
   IMG_SRC_DIRECTIVE,
   ['font-src', ["'self'", 'data:']],
   ['connect-src', ["'self'", `https://${API_HOST}`, `wss://${API_HOST}`]],
-  ['frame-src', ["'none'"]],
+  ['frame-src', [ARTIFACT_SANDBOX_ORIGIN]],
   ['object-src', ["'none'"]],
   ['base-uri', ["'none'"]],
   ['form-action', ["'self'"]],

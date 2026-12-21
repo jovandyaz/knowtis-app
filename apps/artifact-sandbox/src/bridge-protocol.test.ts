@@ -33,11 +33,17 @@ describe('parseHostMessage', () => {
       expect(
         parseHostMessage({
           type: 'render',
+          sequence: 7,
           html: '<p>x</p>',
           scriptsEnabled,
           extra: 'dropped',
         })
-      ).toEqual({ type: 'render', html: '<p>x</p>', scriptsEnabled });
+      ).toEqual({
+        type: 'render',
+        sequence: 7,
+        html: '<p>x</p>',
+        scriptsEnabled,
+      });
     }
   );
 
@@ -47,9 +53,18 @@ describe('parseHostMessage', () => {
 
   it.each([
     undefined,
-    { type: 'render', html: 1, scriptsEnabled: true },
-    { type: 'render', html: '<p>x</p>' },
-    { type: 'render', html: '<p>x</p>', scriptsEnabled: 'yes' },
+    { type: 'render', sequence: 1, html: 1, scriptsEnabled: true },
+    { type: 'render', sequence: 1, html: '<p>x</p>' },
+    { type: 'render', sequence: 1, html: '<p>x</p>', scriptsEnabled: 'yes' },
+    { type: 'render', html: '<p>x</p>', scriptsEnabled: true },
+    { type: 'render', sequence: '1', html: '<p>x</p>', scriptsEnabled: true },
+    { type: 'render', sequence: 1.5, html: '<p>x</p>', scriptsEnabled: true },
+    {
+      type: 'render',
+      sequence: Number.NaN,
+      html: '<p>x</p>',
+      scriptsEnabled: true,
+    },
     { type: 'ready' },
   ])('refuses %j', (data) => {
     expect(parseHostMessage(data)).toBeNull();
@@ -75,15 +90,23 @@ describe('parseChildMessage', () => {
       { type: 'error', message: 'boom', stack: 'dropped' },
       { type: 'error', message: 'boom' },
     ],
+    [
+      { type: 'uncontained', message: 'host is missing', stack: 'dropped' },
+      { type: 'uncontained', message: 'host is missing' },
+    ],
   ])('turns %j into %j', (data, expected) => {
     expect(parseChildMessage(data)).toEqual(expected);
   });
 
-  it('cuts an error message to 500 characters', () => {
-    expect(
-      parseChildMessage({ type: 'error', message: 'x'.repeat(600) })
-    ).toEqual({ type: 'error', message: 'x'.repeat(500) });
-  });
+  it.each(['error', 'uncontained'])(
+    'cuts the message of an %s to 500 characters',
+    (type) => {
+      expect(parseChildMessage({ type, message: 'x'.repeat(600) })).toEqual({
+        type,
+        message: 'x'.repeat(500),
+      });
+    }
+  );
 
   it.each([
     null,
@@ -91,6 +114,7 @@ describe('parseChildMessage', () => {
     { type: 'resize', height: Number.POSITIVE_INFINITY },
     { type: 'resize', height: '100' },
     { type: 'error', message: 42 },
+    { type: 'uncontained' },
     { type: 'navigated-away' },
     { type: 'render', html: '', scriptsEnabled: true },
     { type: 'knowtis-sandbox:connect', version: 1 },

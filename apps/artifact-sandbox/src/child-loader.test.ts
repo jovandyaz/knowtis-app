@@ -1,11 +1,133 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import {
+  MessageChannel,
+  receiveMessageOnPort,
+  type MessagePort as NodeMessagePort,
+} from 'node:worker_threads';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { childDocumentMessage, writtenMessage } from './bridge-protocol';
+import { RESOURCE_HINT_RELS } from './containment-prelude';
+import {
+  injectFrameRuntime,
+  injectScriptlessCsp,
+  RUNTIME_PORT_PROPERTY,
+} from './inject-csp';
 
-const NONCE = '0123456789abcdef0123456789abcdef';
+const HINT_HOST = 'hint.example';
+const KEPT_STYLESHEET =
+  '<link rel="stylesheet" href="data:text/css,p%7Bmargin:0%7D">';
+const HINTED_MARKUP: [string, string][] = [
+  ...RESOURCE_HINT_RELS.map((rel): [string, string] => [
+    rel,
+    `<link rel="${rel}" href="https://${HINT_HOST}/">`,
+  ]),
+  ['a mixed-case rel', `<LINK REL="PreConnect" HREF="https://${HINT_HOST}">`],
+  [
+    'a hint among other rel tokens',
+    `<link rel="stylesheet\tDNS-Prefetch  icon" href="//${HINT_HOST}">`,
+  ],
+  [
+    'a hint in the body',
+    `<span>text</span><link rel="preconnect" href="https://${HINT_HOST}">`,
+  ],
+  [
+    'a hint inside a template',
+    `<template><p>t</p><link rel="preconnect" href="https://${HINT_HOST}"></template>`,
+  ],
+  [
+    'a hint inside a nested template',
+    `<template><template><link rel="dns-prefetch" href="//${HINT_HOST}"></template></template>`,
+  ],
+  [
+    'a hint inside noscript',
+    `<noscript><link rel="preconnect" href="https://${HINT_HOST}"></noscript>`,
+  ],
+  [
+    'a hint that a noscript attribute hides from a scripting-disabled parse, in the head',
+    `<noscript><p title="</noscript><link rel=preconnect href=https://${HINT_HOST}>"></p></noscript>`,
+  ],
+  [
+    'a hint that a noscript attribute hides from a scripting-disabled parse, in the body',
+    `<span>text</span><noscript><p title="</noscript><link rel=preconnect href=https://${HINT_HOST}>"></p></noscript>`,
+  ],
+  [
+    'a hint that only appears once the markup is serialized and parsed again',
+    `<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;/mglyph&gt;&lt;link&#9;rel=preconnect&#9;href=https://${HINT_HOST}&gt;">`,
+  ],
+  [
+    'a hint inside svg',
+    `<svg><link rel="preconnect" href="https://${HINT_HOST}"></link></svg>`,
+  ],
+];
+const FRAME_SELECTOR = 'iframe, frame, object, embed';
+const FRAMED_MARKUP: [string, string][] = [
+  ['an empty iframe', '<iframe></iframe>'],
+  [
+    'an iframe with srcdoc',
+    '<iframe srcdoc="<script>parent.framed = true</script>"></iframe>',
+  ],
+  [
+    'an iframe with a javascript: URL',
+    '<iframe src="javascript:parent.framed = true"></iframe>',
+  ],
+  ['an uppercase IFRAME', '<IFRAME SRCDOC="<p>framed</p>"></IFRAME>'],
+  ['an object', '<object data="data:text/html,framed"></object>'],
+  ['an embed', '<embed src="data:text/html,framed">'],
+  [
+    'an iframe inside a template',
+    '<template><p>t</p><iframe></iframe></template>',
+  ],
+  [
+    'an iframe inside a nested template',
+    '<template><template><object></object></template></template>',
+  ],
+  [
+    'an iframe inside svg foreignObject',
+    '<svg><foreignObject><iframe></iframe></foreignObject></svg>',
+  ],
+  [
+    'an iframe in an open declarative shadow root',
+    '<div><template shadowrootmode="open"><iframe srcdoc="x"></iframe></template></div>',
+  ],
+  [
+    'an iframe in a closed declarative shadow root',
+    '<div><template shadowrootmode="closed"><iframe></iframe></template></div>',
+  ],
+  [
+    'an iframe in a legacy declarative shadow root',
+    '<div><template shadowroot="open"><iframe></iframe></template></div>',
+  ],
+  [
+    'an embed that only appears once the markup is serialized and parsed again',
+    '<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;/mglyph&gt;&lt;embed&#9;src=data:,framed&gt;">',
+  ],
+];
+const REFRESH_SELECTOR = 'meta[http-equiv="refresh" i]';
+const REFRESH_MARKUP: [string, string][] = [
+  [
+    'a meta refresh to a sandbox path',
+    '<meta http-equiv="refresh" content="0;url=/v1/child.html">',
+  ],
+  [
+    'an uppercase META REFRESH',
+    '<META HTTP-EQUIV="REFRESH" CONTENT="0;URL=/v1/scriptless.html">',
+  ],
+  [
+    'a meta refresh that breaks out of svg',
+    '<svg><meta http-equiv="Refresh" content="0;url=/v1/child.html"></svg>',
+  ],
+  [
+    'a meta refresh inside a template',
+    '<template><meta http-equiv="refresh" content="0"></template>',
+  ],
+  [
+    'a meta refresh that only appears once the markup is serialized and parsed again',
+    '<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;/mglyph&gt;&lt;meta&#9;http-equiv=refresh&#9;content=0&gt;">',
+  ],
+];
 const ARTIFACT =
   '<!doctype html><html><head><title>Artifact</title></head><body><p>Artifact</p><script>window.artifactRan = true;</script></body></html>';
 const SUPPRESSING_ARTIFACT = `<p>Artifact</p><script>
@@ -13,7 +135,9 @@ const SUPPRESSING_ARTIFACT = `<p>Artifact</p><script>
   window.setTimeout = () => 0;
   window.addEventListener('load', (event) => event.stopImmediatePropagation(), true);
   window.addEventListener = () => undefined;
+  Reflect.apply = () => undefined;
 </script>`;
+const PORT_PROBE = `<script>window.portSeen = ${JSON.stringify(RUNTIME_PORT_PROPERTY)} in window;</script>`;
 
 const PAGES = ['child.html', 'scriptless.html'].map((name) => ({
   name,
@@ -24,6 +148,7 @@ const PAGES = ['child.html', 'scriptless.html'].map((name) => ({
 }));
 
 let frame: HTMLIFrameElement;
+let renderChannel: MessageChannel;
 
 function childWindow(): Window {
   const child = frame.contentWindow;
@@ -37,20 +162,98 @@ function childDocument(): Document {
   return childWindow().document;
 }
 
+// jsdom has no MessagePort, so Node's ports stand in for the transferred one;
+// the loader and the runtime only call postMessage on it.
+function asDomPort(port: NodeMessagePort): MessagePort {
+  return port as unknown as MessagePort;
+}
+
+interface Delivery {
+  source?: MessageEventSource | null;
+  ports?: NodeMessagePort[];
+}
+
 function deliver(
   data: unknown,
-  source: MessageEventSource | null = childWindow().parent
+  {
+    source = childWindow().parent,
+    ports = [renderChannel.port2],
+  }: Delivery = {}
 ): void {
-  childWindow().dispatchEvent(new MessageEvent('message', { data, source }));
+  childWindow().dispatchEvent(
+    new MessageEvent('message', { data, source, ports: ports.map(asDomPort) })
+  );
 }
 
 function documentMessage(html: string): unknown {
-  return childDocumentMessage(html, NONCE);
+  return childDocumentMessage(html);
+}
+
+function onPort(): unknown[] {
+  const messages: unknown[] = [];
+  for (
+    let next = receiveMessageOnPort(renderChannel.port1);
+    next !== undefined;
+    next = receiveMessageOnPort(renderChannel.port1)
+  ) {
+    messages.push(next.message);
+  }
+  return messages;
 }
 
 function expectLoaderStillShown(): void {
   expect(childDocument().body.children).toHaveLength(0);
   expect(Reflect.get(childWindow(), 'artifactRan')).toBeUndefined();
+}
+
+function hintedArtifact(markup: string): string {
+  return `<title>Artifact</title>${markup}<output id="marker">Artifact</output><script>window.artifactRan = true;</script>`;
+}
+
+function expectHintedArtifactShown(): void {
+  expect(childDocument().title).toBe('Artifact');
+  expect(childDocument().getElementById('marker')?.textContent).toBe(
+    'Artifact'
+  );
+  expect(Reflect.get(childWindow(), 'artifactRan')).toBe(true);
+}
+
+function linkRels(root: Document | DocumentFragment): (string | null)[] {
+  return [
+    ...[...root.querySelectorAll('link')].map((link) =>
+      link.getAttribute('rel')
+    ),
+    ...[...root.querySelectorAll('template')].flatMap((template) =>
+      linkRels(template.content)
+    ),
+  ];
+}
+
+function frames(root: Document | DocumentFragment): Element[] {
+  return [
+    ...root.querySelectorAll(FRAME_SELECTOR),
+    ...[...root.querySelectorAll('template')].flatMap((template) =>
+      frames(template.content)
+    ),
+  ];
+}
+
+function refreshes(root: Document | DocumentFragment): Element[] {
+  return [
+    ...root.querySelectorAll(REFRESH_SELECTOR),
+    ...[...root.querySelectorAll('template')].flatMap((template) =>
+      refreshes(template.content)
+    ),
+  ];
+}
+
+function declarativeRoots(root: Document | DocumentFragment): Element[] {
+  return [
+    ...root.querySelectorAll('template[shadowrootmode], template[shadowroot]'),
+    ...[...root.querySelectorAll('template')].flatMap((template) =>
+      declarativeRoots(template.content)
+    ),
+  ];
 }
 
 function expectArtifactShown(): void {
@@ -59,18 +262,44 @@ function expectArtifactShown(): void {
   expect(Reflect.get(childWindow(), 'artifactRan')).toBe(true);
 }
 
+function openLoader(
+  html: string,
+  prepare: (child: Window & typeof globalThis) => void = () => undefined
+): void {
+  frame = document.createElement('iframe');
+  document.body.append(frame);
+  prepare(childWindow() as Window & typeof globalThis);
+  const loader = childDocument();
+  loader.open();
+  loader.write(html);
+  loader.close();
+}
+
+// Each parse adds an element, so serializing never reproduces the input.
+function neverSettlingParser(child: Window & typeof globalThis): void {
+  class NeverSettlingParser extends child.DOMParser {
+    override parseFromString(
+      markup: string,
+      type: DOMParserSupportedType
+    ): Document {
+      const parsed = super.parseFromString(markup, type);
+      parsed.body.append(parsed.createElement('p'));
+      return parsed;
+    }
+  }
+  Reflect.set(child, 'DOMParser', NeverSettlingParser);
+}
+
 describe.each(PAGES)('$name loader', ({ html }) => {
   beforeEach(() => {
-    frame = document.createElement('iframe');
-    document.body.append(frame);
-    const loader = childDocument();
-    loader.open();
-    loader.write(html);
-    loader.close();
+    renderChannel = new MessageChannel();
+    openLoader(html);
   });
 
   afterEach(() => {
     frame.remove();
+    renderChannel.port1.close();
+    renderChannel.port2.close();
     vi.restoreAllMocks();
   });
 
@@ -83,26 +312,9 @@ describe.each(PAGES)('$name loader', ({ html }) => {
   it.each<[string, unknown]>([
     ['a string', ARTIFACT],
     ['null', null],
-    [
-      'another type',
-      { ...childDocumentMessage(ARTIFACT, NONCE), type: 'render' },
-    ],
-    [
-      'another version',
-      { ...childDocumentMessage(ARTIFACT, NONCE), version: 2 },
-    ],
-    [
-      'a non-string html',
-      { ...childDocumentMessage(ARTIFACT, NONCE), html: 42 },
-    ],
-    [
-      'no nonce',
-      { type: 'knowtis-sandbox:document', version: 1, html: ARTIFACT },
-    ],
-    [
-      'a non-string nonce',
-      { ...childDocumentMessage(ARTIFACT, NONCE), nonce: 7 },
-    ],
+    ['another type', { ...childDocumentMessage(ARTIFACT), type: 'render' }],
+    ['another version', { ...childDocumentMessage(ARTIFACT), version: 2 }],
+    ['a non-string html', { ...childDocumentMessage(ARTIFACT), html: 42 }],
   ])(
     'ignores %s from its parent, then still accepts a document message',
     (_case, data) => {
@@ -114,13 +326,18 @@ describe.each(PAGES)('$name loader', ({ html }) => {
     }
   );
 
-  it.each<[string, () => MessageEventSource | null]>([
-    ['its own window', childWindow],
-    ['no window', () => null],
+  it.each<[string, () => Delivery]>([
+    ['its own window', () => ({ source: childWindow() })],
+    ['no window', () => ({ source: null })],
+    ['its parent, without a port', () => ({ ports: [] })],
+    [
+      'its parent, with two ports',
+      () => ({ ports: [renderChannel.port2, new MessageChannel().port1] }),
+    ],
   ])(
-    'ignores a document message from %s, then still accepts one from its parent',
-    (_case, source) => {
-      deliver(documentMessage(ARTIFACT), source());
+    'ignores a document message from %s, then still accepts one from its parent with one port',
+    (_case, delivery) => {
+      deliver(documentMessage(ARTIFACT), delivery());
       expectLoaderStillShown();
 
       deliver(documentMessage(ARTIFACT));
@@ -128,33 +345,157 @@ describe.each(PAGES)('$name loader', ({ html }) => {
     }
   );
 
+  it('writes an empty document when the markup still changes after the last pass, and still confirms', async () => {
+    frame.remove();
+    openLoader(html, neverSettlingParser);
+
+    deliver(documentMessage(ARTIFACT));
+
+    expect(childDocument().querySelectorAll('head *, body *')).toHaveLength(0);
+    expect(childDocument().documentElement?.textContent ?? '').toBe('');
+    expect(Reflect.get(childWindow(), 'artifactRan')).toBeUndefined();
+    await vi.waitFor(() => expect(onPort()).toEqual([writtenMessage()]));
+  });
+
   it('writes only the first document message', () => {
     deliver(documentMessage(ARTIFACT));
-    deliver(
-      childDocumentMessage('<title>Second</title><p>Second</p>', 'f'.repeat(32))
-    );
+    deliver(documentMessage('<title>Second</title><p>Second</p>'));
 
     expectArtifactShown();
   });
 
-  it('confirms the nonce to its parent once the written artifact has loaded, and never writes the nonce into it', async () => {
-    const toShim = vi.spyOn(childWindow().parent, 'postMessage');
+  it('confirms the render on the transferred port once the written artifact has loaded, and posts nothing to its parent', async () => {
+    const toParent = vi.spyOn(childWindow().parent, 'postMessage');
 
     deliver(documentMessage(ARTIFACT));
 
-    await vi.waitFor(() =>
-      expect(toShim.mock.calls).toEqual([[writtenMessage(NONCE), '*']])
-    );
-    expect(childDocument().documentElement.outerHTML).not.toContain(NONCE);
+    await vi.waitFor(() => expect(onPort()).toEqual([writtenMessage()]));
+    expect(toParent).not.toHaveBeenCalled();
   });
 
-  it('still confirms when the artifact replaces setTimeout and addEventListener and stops every later load listener', async () => {
-    const toShim = vi.spyOn(childWindow().parent, 'postMessage');
+  it('hands the port to the runtime through a window property that no artifact script sees and that is gone once written', async () => {
+    Reflect.set(
+      childWindow(),
+      'ResizeObserver',
+      class {
+        observe(): void {}
+      }
+    );
 
-    deliver(documentMessage(SUPPRESSING_ARTIFACT));
+    deliver(
+      documentMessage(injectFrameRuntime(`<p>Artifact</p>${PORT_PROBE}`))
+    );
 
     await vi.waitFor(() =>
-      expect(toShim.mock.calls).toEqual([[writtenMessage(NONCE), '*']])
+      expect(onPort()).toEqual([writtenMessage(), { type: 'ready' }])
     );
+    expect(Reflect.get(childWindow(), 'portSeen')).toBe(false);
+    expect(RUNTIME_PORT_PROPERTY in childWindow()).toBe(false);
+  });
+
+  it('removes the port property after writing an artifact without the runtime', () => {
+    deliver(documentMessage(`<p>Artifact</p>${PORT_PROBE}`));
+
+    expect(Reflect.get(childWindow(), 'portSeen')).toBe(true);
+    expect(RUNTIME_PORT_PROPERTY in childWindow()).toBe(false);
+  });
+
+  it.each(HINTED_MARKUP)('writes the artifact without %s', (_case, markup) => {
+    deliver(documentMessage(hintedArtifact(`${KEPT_STYLESHEET}${markup}`)));
+
+    expectHintedArtifactShown();
+    expect(linkRels(childDocument())).toEqual(['stylesheet']);
+    expect(childDocument().querySelectorAll('noscript')).toHaveLength(0);
+  });
+
+  it.each(FRAMED_MARKUP)('writes the artifact without %s', (_case, markup) => {
+    deliver(documentMessage(hintedArtifact(markup)));
+
+    expectHintedArtifactShown();
+    expect(frames(childDocument())).toEqual([]);
+    expect(Reflect.get(childWindow(), 'framed')).toBeUndefined();
+  });
+
+  it.each(REFRESH_MARKUP)('writes the artifact without %s', (_case, markup) => {
+    deliver(documentMessage(hintedArtifact(markup)));
+
+    expectHintedArtifactShown();
+    expect(refreshes(childDocument())).toEqual([]);
+  });
+
+  it.each([
+    ['an open declarative shadow root', 'shadowrootmode="open"'],
+    ['a closed declarative shadow root', 'shadowrootmode="closed"'],
+    ['a legacy declarative shadow root', 'shadowroot="open"'],
+    [
+      'a declarative shadow root inside a template',
+      'shadowrootmode="open"',
+      '<template>',
+    ],
+  ])('writes the artifact without %s', (_case, attribute, wrapper = '') => {
+    deliver(
+      documentMessage(
+        hintedArtifact(
+          `${wrapper}<div><template ${attribute}><p>shadow</p></template></div>${wrapper === '' ? '' : '</template>'}`
+        )
+      )
+    );
+
+    expectHintedArtifactShown();
+    expect(declarativeRoots(childDocument())).toEqual([]);
+  });
+
+  it('writes a frameset artifact without its frames', () => {
+    deliver(
+      documentMessage(
+        '<frameset><frame src="about:blank"><frame srcdoc="framed"></frameset>'
+      )
+    );
+
+    expect(childDocument().querySelector('frameset')).not.toBeNull();
+    expect(frames(childDocument())).toEqual([]);
+  });
+
+  it('keeps a link whose rel only contains a hint name inside a longer token', () => {
+    deliver(
+      documentMessage(
+        hintedArtifact('<link rel="preconnected x-preload" href="data:,">')
+      )
+    );
+
+    expectHintedArtifactShown();
+    expect(linkRels(childDocument())).toEqual(['preconnected x-preload']);
+  });
+
+  it.each([
+    ['a scripted render, with the runtime', injectFrameRuntime, 2],
+    ['a scripts-off render', injectScriptlessCsp, 1],
+  ])(
+    'keeps what the shim injected first in the head of %s',
+    (_case, inject, injectedElements) => {
+      const injected = inject(
+        `<link rel="preconnect" href="https://${HINT_HOST}"><title>Artifact</title><p>Artifact</p>`
+      );
+      const injectedHead = [
+        ...new DOMParser().parseFromString(injected, 'text/html').head.children,
+      ]
+        .slice(0, injectedElements)
+        .map((element) => element.outerHTML);
+
+      deliver(documentMessage(injected));
+
+      const head = [...childDocument().head.children].map(
+        (element) => element.outerHTML
+      );
+      expect(head.slice(0, injectedElements)).toEqual(injectedHead);
+      expect(head[0]).toContain('http-equiv="Content-Security-Policy"');
+      expect(linkRels(childDocument())).toEqual([]);
+    }
+  );
+
+  it('still confirms when the artifact replaces setTimeout, addEventListener and Reflect.apply and stops every later load listener', async () => {
+    deliver(documentMessage(SUPPRESSING_ARTIFACT));
+
+    await vi.waitFor(() => expect(onPort()).toEqual([writtenMessage()]));
   });
 });

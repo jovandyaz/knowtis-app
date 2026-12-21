@@ -4,7 +4,7 @@
   "sourceRoot": "apps/notes-e2e/src",
   "projectType": "application",
   "tags": ["type:app", "scope:notes"],
-  "implicitDependencies": ["notes", "api"],
+  "implicitDependencies": ["notes", "api", "artifact-sandbox"],
   "targets": {
     "e2e": {
       "executor": "@nx/playwright:playwright",
@@ -20,6 +20,13 @@
       "executor": "nx:run-commands",
       "options": {
         "command": "tools/typecheck-project.sh {projectRoot}"
+      }
+    },
+    "build-sandbox-host": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "options": {
+        "command": "vite build --config apps/notes-e2e/support/sandbox-host/vite.config.ts"
       }
     },
     "serve-preview": {

@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { injectCsp, injectScriptlessCsp } from './inject-csp';
+import { CHILD_PAGE_PATHS } from './shim';
 
 interface VercelHeader {
   key: string;
@@ -21,16 +22,21 @@ type CspDirectives = [string, string[]][];
 const APP_ROOT = resolve(import.meta.dirname, '..');
 const VERCEL_CONFIG_PATH = resolve(APP_ROOT, 'vercel.json');
 const FRAME_HTML_PATH = resolve(APP_ROOT, 'v1/frame.html');
-const CHILD_HTML_PATH = resolve(APP_ROOT, 'public/v1/child.html');
-const SCRIPTLESS_HTML_PATH = resolve(APP_ROOT, 'public/v1/scriptless.html');
+const CHILD_HTML_PATH = resolve(APP_ROOT, `public${CHILD_PAGE_PATHS.scripted}`);
+const SCRIPTLESS_HTML_PATH = resolve(
+  APP_ROOT,
+  `public${CHILD_PAGE_PATHS.scriptless}`
+);
 
 const ALL_ROUTES_SOURCE = '/(.*)';
 const ALL_BUT_CHILD_PAGES_SOURCE = '/((?!v1/(?:child|scriptless)\\.html).*)';
 const FRAME_PATH = '/v1/frame.html';
-const CHILD_PATH = '/v1/child.html';
-const SCRIPTLESS_PATH = '/v1/scriptless.html';
 const CSP_HEADER = 'Content-Security-Policy';
 const APP_ORIGIN = 'https://knowtis.app';
+const DNS_PREFETCH_OFF: VercelHeader = {
+  key: 'X-DNS-Prefetch-Control',
+  value: 'off',
+};
 
 const SHIM_CSP_DIRECTIVES: CspDirectives = [
   ['default-src', ["'none'"]],
@@ -52,6 +58,7 @@ const CHILD_CSP_DIRECTIVES: CspDirectives = [
   ['connect-src', ["'none'"]],
   ['form-action', ["'none'"]],
   ['base-uri', ["'none'"]],
+  ['webrtc', ["'block'"]],
   ['frame-ancestors', ["'self'", APP_ORIGIN]],
 ];
 
@@ -104,7 +111,7 @@ function without(policy: CspDirectives, ...names: string[]): CspDirectives {
 }
 
 describe('artifact sandbox security headers (apps/artifact-sandbox/vercel.json)', () => {
-  it('sends exactly these rules: no-referrer and nosniff everywhere, the shim CSP everywhere but the two child pages, each child page its own CSP, and no-store on all three pages', () => {
+  it('sends exactly these rules: no-referrer and nosniff everywhere, the shim CSP everywhere but the two child pages, each child page its own CSP and DNS prefetching off, and no-store on all three pages', () => {
     expect(headerRules()).toEqual([
       {
         source: ALL_ROUTES_SOURCE,
@@ -122,16 +129,18 @@ describe('artifact sandbox security headers (apps/artifact-sandbox/vercel.json)'
         headers: [{ key: 'Cache-Control', value: 'no-store' }],
       },
       {
-        source: CHILD_PATH,
+        source: CHILD_PAGE_PATHS.scripted,
         headers: [
           { key: CSP_HEADER, value: expect.any(String) },
+          DNS_PREFETCH_OFF,
           { key: 'Cache-Control', value: 'no-store' },
         ],
       },
       {
-        source: SCRIPTLESS_PATH,
+        source: CHILD_PAGE_PATHS.scriptless,
         headers: [
           { key: CSP_HEADER, value: expect.any(String) },
+          DNS_PREFETCH_OFF,
           { key: 'Cache-Control', value: 'no-store' },
         ],
       },
@@ -149,14 +158,16 @@ describe('artifact sandbox security headers (apps/artifact-sandbox/vercel.json)'
   );
 
   it('gives child.html exactly one CSP, the child policy', () => {
-    const csps = headersFor(CHILD_PATH, CSP_HEADER);
+    const csps = headersFor(CHILD_PAGE_PATHS.scripted, CSP_HEADER);
 
     expect(csps).toHaveLength(1);
     expect(parseCsp(csps[0])).toEqual(CHILD_CSP_DIRECTIVES);
   });
 
   it('makes the child policy the injected artifact policy plus frame-ancestors', () => {
-    const childPolicy = parseCsp(headersFor(CHILD_PATH, CSP_HEADER)[0]);
+    const childPolicy = parseCsp(
+      headersFor(CHILD_PAGE_PATHS.scripted, CSP_HEADER)[0]
+    );
 
     expect(without(childPolicy, 'frame-ancestors')).toEqual(
       injectedPolicy(injectCsp(''))
@@ -164,7 +175,7 @@ describe('artifact sandbox security headers (apps/artifact-sandbox/vercel.json)'
   });
 
   it('gives scriptless.html exactly one CSP: the injected scriptless policy, the same frame-ancestors, and a script-src that allows only its loader, by the hash of the served file', () => {
-    const csps = headersFor(SCRIPTLESS_PATH, CSP_HEADER);
+    const csps = headersFor(CHILD_PAGE_PATHS.scriptless, CSP_HEADER);
     expect(csps).toHaveLength(1);
     const policy = parseCsp(csps[0]);
 

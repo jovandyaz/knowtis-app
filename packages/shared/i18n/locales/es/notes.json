@@ -819,6 +819,25 @@
         },
         "cardMeta": "Tarjeta {{current}}/{{total}}",
         "trackLabel": "{{done}} de {{count}} respondidas"
+      },
+      "html": {
+        "navigatedAway": {
+          "title": "Este artefacto intentó salir de la página",
+          "message": "Knowtis lo detuvo y lo quitó de la página."
+        },
+        "runCover": {
+          "title": "El contenido interactivo está en pausa",
+          "message": "El contenido interactivo puede conectarse a internet.",
+          "run": "Ejecutar contenido interactivo"
+        },
+        "unavailable": {
+          "title": "No se pudo cargar este artefacto",
+          "message": "El marco seguro que muestra los artefactos no respondió. Inténtalo más tarde."
+        },
+        "uncontained": {
+          "title": "Este artefacto no pudo ejecutarse de forma segura",
+          "message": "Knowtis bloqueó su contenido interactivo porque el marco seguro no pudo contenerlo."
+        }
       }
     },
     "linkConfirm": {

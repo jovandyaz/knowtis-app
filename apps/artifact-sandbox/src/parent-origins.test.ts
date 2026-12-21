@@ -10,6 +10,21 @@ describe('parseParentOrigins', () => {
     }
   );
 
+  it.each([undefined, '', '   '])(
+    'fails a Vercel build when the variable is %j, since the deployed shim would accept only the notes dev server',
+    (raw) => {
+      expect(() => parseParentOrigins(raw, { vercelBuild: true })).toThrow(
+        /VITE_ARTIFACT_PARENT_ORIGINS must be set for a Vercel build/
+      );
+    }
+  );
+
+  it('accepts the configured list in a Vercel build', () => {
+    expect(
+      parseParentOrigins('https://knowtis.app', { vercelBuild: true })
+    ).toEqual(['https://knowtis.app']);
+  });
+
   it('splits a comma-separated list and trims each origin', () => {
     expect(
       parseParentOrigins(' https://knowtis.app , http://127.0.0.1:4273 ,')

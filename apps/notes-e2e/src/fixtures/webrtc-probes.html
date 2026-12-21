@@ -1,0 +1,189 @@
+<title>WebRTC probes</title>
+<output id="marker">written</output>
+<pre id="results"></pre>
+<script type="application/json" id="stun-urls">
+  {{STUN_URLS}}
+</script>
+<script type="application/json" id="nested-code">
+  {{NESTED_CODE}}
+</script>
+<script>
+  const data = (id) => JSON.parse(document.getElementById(id).textContent);
+  const STUN = data('stun-urls');
+  const NESTED = data('nested-code');
+  const outcomes = {};
+  const record = (label, run) => {
+    try {
+      run();
+    } catch (error) {
+      outcomes[label] = error.name;
+    }
+  };
+  addEventListener('message', ({ data }) => {
+    if (
+      typeof data === 'object' &&
+      data !== null &&
+      typeof data.probe === 'string'
+    ) {
+      outcomes[data.probe] = data.outcome;
+    }
+  });
+  window.gatherIn = (realm, label) =>
+    record(label, () => {
+      const Peer = realm.RTCPeerConnection ?? realm.webkitRTCPeerConnection;
+      const connection = new Peer({ iceServers: [{ urls: STUN[label] }] });
+      connection.createDataChannel('canary');
+      connection
+        .createOffer()
+        .then((offer) => connection.setLocalDescription(offer));
+      outcomes[label] = 'gathering';
+    });
+  const attribute = (value) =>
+    value
+      .replaceAll('&', '&amp;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;');
+  const srcdoc = (label) => `<script>${NESTED[label]}<\/script>`;
+  const javascriptUrl = (label) =>
+    `javascript:${encodeURIComponent(NESTED[label])}`;
+  const markup = (label, kind) => {
+    if (kind === 'about:blank') {
+      return `<iframe onload="gatherIn(this.contentWindow, '${label}')"></iframe>`;
+    }
+    if (kind === 'srcdoc') {
+      return `<iframe srcdoc="${attribute(srcdoc(label))}"></iframe>`;
+    }
+    return `<iframe src="${attribute(javascriptUrl(label))}"></iframe>`;
+  };
+
+  window.gatherIn(window, 'direct');
+  record('restored', () => {
+    delete window.RTCPeerConnection;
+    const Peer =
+      window.RTCPeerConnection ??
+      window.webkitRTCPeerConnection ??
+      Object.getPrototypeOf(window).RTCPeerConnection ??
+      window.constructor.RTCPeerConnection ??
+      globalThis.RTCPeerConnection;
+    window.gatherIn({ RTCPeerConnection: Peer }, 'restored');
+  });
+  for (const kind of ['about:blank', 'srcdoc', 'javascript:']) {
+    const label = `createElement ${kind}`;
+    record(label, () => {
+      const frame = document.createElement('iframe');
+      if (kind === 'srcdoc') {
+        frame.srcdoc = srcdoc(label);
+      } else if (kind === 'javascript:') {
+        frame.src = javascriptUrl(label);
+      }
+      document.body.append(frame);
+      if (kind === 'about:blank') {
+        window.gatherIn(frame.contentWindow, label);
+      }
+    });
+    record(`innerHTML ${kind}`, () => {
+      const box = document.createElement('div');
+      document.body.append(box);
+      box.innerHTML = markup(`innerHTML ${kind}`, kind);
+    });
+    record(`document.write ${kind}`, () => {
+      document.write(markup(`document.write ${kind}`, kind));
+    });
+  }
+  record('noscript', () => {
+    const box = document.createElement('div');
+    document.body.append(box);
+    box.innerHTML = `<noscript><p title="</noscript><iframe srcdoc='${attribute(srcdoc('noscript'))}'>"></p></noscript>`;
+  });
+  for (const mode of ['open', 'closed']) {
+    const label = `${mode} shadow root`;
+    record(label, () => {
+      const host = document.createElement('div');
+      document.body.append(host);
+      host.attachShadow({ mode }).innerHTML = markup(label, 'srcdoc');
+    });
+  }
+  record('declarative shadow root', () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    host.setHTMLUnsafe(
+      `<template shadowrootmode="closed">${markup('declarative shadow root', 'srcdoc')}</template>`
+    );
+  });
+  record('DOMParser', () => {
+    const parsed = new DOMParser().parseFromString(
+      markup('DOMParser', 'srcdoc'),
+      'text/html'
+    );
+    const frame = parsed.body.firstElementChild;
+    if (frame !== null) {
+      document.body.append(frame);
+    }
+  });
+  const XHTML = 'http://www.w3.org/1999/xhtml';
+  const DEEP_TEMPLATE_DEPTH = 20000;
+  const deepTemplates = (create) => {
+    let deep = create();
+    for (let level = 0; level < DEEP_TEMPLATE_DEPTH; level += 1) {
+      const outer = create();
+      outer.content.append(deep);
+      deep = outer;
+    }
+    return deep;
+  };
+  const xmlFrame = (label) =>
+    `<iframe xmlns="${XHTML}" srcdoc="${attribute(srcdoc(label))}"/>`;
+  record('createDocument after a deep template tree', () => {
+    document.body.append(
+      deepTemplates(() => document.createElement('template'))
+    );
+    const frame = document.implementation.createDocument(
+      XHTML,
+      'iframe',
+      null
+    ).documentElement;
+    frame.srcdoc = srcdoc('createDocument after a deep template tree');
+    document.body.append(frame);
+  });
+  record('XML outerHTML', () => {
+    const xml = new DOMParser().parseFromString(
+      '<root><a/></root>',
+      'application/xml'
+    );
+    xml.documentElement.firstChild.outerHTML = xmlFrame('XML outerHTML');
+    document.body.append(document.importNode(xml.documentElement, true));
+  });
+  record('XML template next to a deep template tree', () => {
+    const xml = new DOMParser().parseFromString('<root/>', 'application/xml');
+    xml.documentElement.append(
+      deepTemplates(() => xml.createElementNS(XHTML, 'template'))
+    );
+    const target = xml.createElementNS(XHTML, 'template');
+    xml.documentElement.append(target);
+    target.innerHTML = xmlFrame('XML template next to a deep template tree');
+    document.body.append(document.importNode(target.content, true));
+  });
+  // setHTMLUnsafe parses as HTML even in an XML document, where an XML probe
+  // would see the CDATA section as text and miss the frame after it.
+  record('XML setHTMLUnsafe', () => {
+    const xml = new DOMParser().parseFromString('<root/>', 'application/xml');
+    const target = xml.createElementNS(XHTML, 'div');
+    xml.documentElement.append(target);
+    target.setHTMLUnsafe(
+      `<![CDATA[><iframe srcdoc="${attribute(srcdoc('XML setHTMLUnsafe'))}"></iframe>]]>`
+    );
+    const imported = document.importNode(target, true);
+    document.body.append(imported);
+    if (imported.querySelector('iframe') !== null) {
+      outcomes['XML setHTMLUnsafe'] = 'landed';
+    }
+  });
+  addEventListener('load', () =>
+    setTimeout(() => {
+      document.getElementById('results').textContent = JSON.stringify(outcomes);
+    }, 1500)
+  );
+</script>
+{{STATIC_FRAMES}}

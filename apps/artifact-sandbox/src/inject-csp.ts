@@ -1,13 +1,18 @@
-import type {
-  SandboxErrorMessage,
-  SandboxReadyMessage,
-  SandboxResizeMessage,
+import {
+  SANDBOX_MESSAGE_RATE_PER_S,
+  type SandboxErrorMessage,
+  type SandboxReadyMessage,
+  type SandboxResizeMessage,
+  type SandboxUncontainedMessage,
 } from '@knowtis/shared-types';
 
+import { CONTAINMENT_PRELUDE } from './containment-prelude';
+
+// No engine recognises webrtc 'block' yet, so it only takes effect once one ships it.
 const FRAME_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'";
 const SCRIPTLESS_FRAME_CSP =
-  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'";
 
 const CSP_META = `<meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}">`;
 const SCRIPTLESS_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${SCRIPTLESS_FRAME_CSP}">`;
@@ -15,21 +20,74 @@ const SCRIPTLESS_CSP_META = `<meta http-equiv="Content-Security-Policy" content=
 const READY: SandboxReadyMessage = { type: 'ready' };
 const RESIZE_TYPE: SandboxResizeMessage['type'] = 'resize';
 const ERROR_TYPE: SandboxErrorMessage['type'] = 'error';
+const UNCONTAINED_TYPE: SandboxUncontainedMessage['type'] = 'uncontained';
 
-// The parent is always the shim, and a sandboxed child cannot navigate it, so
-// the target origin needs no pinning. It is captured up front because an
-// artifact's own top-level `let parent` would shadow the global for later calls.
+/** The window property through which the loader hands the render's port to the frame runtime. */
+export const RUNTIME_PORT_PROPERTY = 'knowtisSandboxPort';
+
+const SCRIPTS_BLOCKED_CSP = "script-src 'none'";
+const PRELUDE_FAILED_MESSAGE =
+  'The sandbox could not contain this artifact, so its scripts are blocked:';
+
+// The runtime is the written document's first script, so it takes what blocking scripts needs
+// and the port before the prelude or any artifact script can change, fail or read them.
+// Without a port, or with a prelude that fails, the artifact would run uncontained,
+// so a stricter policy stops its scripts.
+// The shim relays nothing before the loader's confirmation, which the loader's
+// load listener queues first, so the runtime holds its reports until a task after load.
 const FRAME_RUNTIME_SCRIPT = `<script>(() => {
-  const shim = window.parent;
+  const apply = Reflect.apply;
+  const create = Document.prototype.createElement;
+  const setAttribute = Element.prototype.setAttribute;
+  const append = Element.prototype.append;
+  const head = document.head;
+  const blockScripts = () => {
+    const policy = apply(create, document, ['meta']);
+    apply(setAttribute, policy, ['http-equiv', 'Content-Security-Policy']);
+    apply(setAttribute, policy, ['content', ${JSON.stringify(SCRIPTS_BLOCKED_CSP)}]);
+    apply(append, head, [policy]);
+  };
+  let port;
+  let send;
+  try {
+    port = window[${JSON.stringify(RUNTIME_PORT_PROPERTY)}];
+    delete window[${JSON.stringify(RUNTIME_PORT_PROPERTY)}];
+    send = port.postMessage;
+  } catch {
+    blockScripts();
+    return;
+  }
   const root = document.documentElement;
-  const post = (message) => shim.postMessage(message, '*');
-  post(${JSON.stringify(READY)});
-  new ResizeObserver(() => {
-    post({ type: ${JSON.stringify(RESIZE_TYPE)}, height: Math.ceil(root.getBoundingClientRect().height) });
-  }).observe(root);
+  const later = window.setTimeout.bind(window);
+  const held = [];
+  let relaying = false;
+  const post = (message) => apply(send, port, [message]);
+  const report = (message) => {
+    if (relaying) {
+      post(message);
+    } else if (held.length < ${SANDBOX_MESSAGE_RATE_PER_S}) {
+      held[held.length] = message;
+    }
+  };
+  try {
+    ${CONTAINMENT_PRELUDE}
+  } catch (error) {
+    blockScripts();
+    report({ type: ${JSON.stringify(UNCONTAINED_TYPE)}, message: ${JSON.stringify(PRELUDE_FAILED_MESSAGE)} + ' ' + String(error) });
+  }
   addEventListener('error', (event) => {
-    post({ type: ${JSON.stringify(ERROR_TYPE)}, message: String(event.message) });
+    report({ type: ${JSON.stringify(ERROR_TYPE)}, message: String(event.message) });
   });
+  addEventListener('load', () => later(() => {
+    relaying = true;
+    post(${JSON.stringify(READY)});
+    for (let index = 0; index < held.length; index += 1) {
+      post(held[index]);
+    }
+    new ResizeObserver(() => {
+      post({ type: ${JSON.stringify(RESIZE_TYPE)}, height: Math.ceil(root.getBoundingClientRect().height) });
+    }).observe(root);
+  }, 0), { capture: true, once: true });
 })();</script>`;
 
 /**

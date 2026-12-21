@@ -6,10 +6,11 @@ import { defineConfig, loadEnv } from 'vite';
 import { parseParentOrigins } from './src/parent-origins';
 
 export default defineConfig(({ mode }) => {
-  // A malformed list fails the build here, but an unset one still builds with
-  // the local default, so the owner's deploy steps check the production value.
+  // Parsing here fails the build, instead of shipping a shim that refuses the
+  // app, on a malformed list or on an unset one in a Vercel build.
   parseParentOrigins(
-    loadEnv(mode, __dirname, 'VITE_').VITE_ARTIFACT_PARENT_ORIGINS
+    loadEnv(mode, __dirname, 'VITE_').VITE_ARTIFACT_PARENT_ORIGINS,
+    { vercelBuild: process.env['VERCEL'] === '1' }
   );
 
   return {

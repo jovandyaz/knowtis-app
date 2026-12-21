@@ -819,6 +819,25 @@
         },
         "cardMeta": "Card {{current}}/{{total}}",
         "trackLabel": "{{done}} of {{count}} answered"
+      },
+      "html": {
+        "navigatedAway": {
+          "title": "This artifact tried to leave the page",
+          "message": "Knowtis stopped it and removed it from the page."
+        },
+        "runCover": {
+          "title": "Interactive content is paused",
+          "message": "Interactive content may connect to the internet.",
+          "run": "Run interactive content"
+        },
+        "unavailable": {
+          "title": "This artifact could not load",
+          "message": "The secure frame that shows artifacts did not answer. Try again later."
+        },
+        "uncontained": {
+          "title": "This artifact could not run safely",
+          "message": "Knowtis blocked its interactive content because the secure frame could not contain it."
+        }
       }
     },
     "linkConfirm": {

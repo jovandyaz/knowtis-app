@@ -7,60 +7,52 @@ import {
   type SandboxHostMessage,
   type SandboxReadyMessage,
   type SandboxResizeMessage,
+  type SandboxUncontainedMessage,
 } from '@knowtis/shared-types';
 
 /** What an artifact may send the shim; `navigated-away` is the shim's own verdict. */
 export type ChildFrameMessage =
   | SandboxReadyMessage
   | SandboxResizeMessage
-  | SandboxErrorMessage;
+  | SandboxErrorMessage
+  | SandboxUncontainedMessage;
 
 const CHILD_DOCUMENT_MESSAGE_TYPE = 'knowtis-sandbox:document';
 const CHILD_DOCUMENT_VERSION = 1;
 const WRITTEN_MESSAGE_TYPE = 'knowtis-sandbox:written';
 
 /**
- * What the shim posts to a child page, whose loader writes `html` over itself and keeps `nonce`
- * out of the written document.
+ * What the shim posts to a child page, transferring with it the port of this render's channel;
+ * the loader writes `html` over itself and leaves the port to the frame runtime alone.
  */
 export interface ChildDocumentMessage {
   type: typeof CHILD_DOCUMENT_MESSAGE_TYPE;
   version: typeof CHILD_DOCUMENT_VERSION;
   html: string;
-  nonce: string;
 }
 
-/** What the loader posts back once the document it wrote has loaded. */
+/** What the loader posts on the render's port once the document it wrote has loaded. */
 export interface WrittenMessage {
   type: typeof WRITTEN_MESSAGE_TYPE;
-  nonce: string;
 }
 
 const SANDBOX_ERROR_MESSAGE_MAX_CHARS = 500;
 const ROLLING_WINDOW_MS = 1000;
 
-export function childDocumentMessage(
-  html: string,
-  nonce: string
-): ChildDocumentMessage {
+export function childDocumentMessage(html: string): ChildDocumentMessage {
   return {
     type: CHILD_DOCUMENT_MESSAGE_TYPE,
     version: CHILD_DOCUMENT_VERSION,
     html,
-    nonce,
   };
 }
 
-export function writtenMessage(nonce: string): WrittenMessage {
-  return { type: WRITTEN_MESSAGE_TYPE, nonce };
+export function writtenMessage(): WrittenMessage {
+  return { type: WRITTEN_MESSAGE_TYPE };
 }
 
-export function isWrittenMessage(data: unknown, nonce: string): boolean {
-  return (
-    isRecord(data) &&
-    data['type'] === WRITTEN_MESSAGE_TYPE &&
-    data['nonce'] === nonce
-  );
+export function isWrittenMessage(data: unknown): boolean {
+  return isRecord(data) && data['type'] === WRITTEN_MESSAGE_TYPE;
 }
 
 function isRecord(data: unknown): data is Record<string, unknown> {
@@ -80,13 +72,15 @@ export function parseHostMessage(data: unknown): SandboxHostMessage | null {
   if (!isRecord(data)) {
     return null;
   }
-  const { type, html, scriptsEnabled } = data;
+  const { type, sequence, html, scriptsEnabled } = data;
   if (
     type === 'render' &&
+    typeof sequence === 'number' &&
+    Number.isSafeInteger(sequence) &&
     typeof html === 'string' &&
     typeof scriptsEnabled === 'boolean'
   ) {
-    return { type, html, scriptsEnabled };
+    return { type, sequence, html, scriptsEnabled };
   }
   return type === 'stop' ? { type } : null;
 }
@@ -114,7 +108,10 @@ export function parseChildMessage(data: unknown): ChildFrameMessage | null {
       height: Math.min(Math.max(Math.ceil(height), 0), SANDBOX_MAX_HEIGHT_PX),
     };
   }
-  if (type === 'error' && typeof message === 'string') {
+  if (
+    (type === 'error' || type === 'uncontained') &&
+    typeof message === 'string'
+  ) {
     return { type, message: message.slice(0, SANDBOX_ERROR_MESSAGE_MAX_CHARS) };
   }
   return null;

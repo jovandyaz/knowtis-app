@@ -19,11 +19,25 @@ function toExactOrigin(candidate: string): string {
   return candidate;
 }
 
+interface ParentOriginsOptions {
+  /** A Vercel build (`VERCEL=1`), which deploys the shim and so may not fall back to localhost. */
+  readonly vercelBuild?: boolean;
+}
+
 /**
  * The app origins allowed to connect, from the comma-separated build variable. Unset means local
- * development against the notes dev server; anything that is not an exact origin fails loudly.
+ * development against the notes dev server, except in a Vercel build, where it fails like anything
+ * that is not an exact origin.
  */
-export function parseParentOrigins(raw: string | undefined): string[] {
+export function parseParentOrigins(
+  raw: string | undefined,
+  { vercelBuild = false }: ParentOriginsOptions = {}
+): string[] {
+  if (!raw?.trim() && vercelBuild) {
+    throw new Error(
+      `VITE_ARTIFACT_PARENT_ORIGINS must be set for a Vercel build, for example https://knowtis.app; unset, the shim would accept only ${LOCAL_NOTES_ORIGIN}`
+    );
+  }
   const list = raw?.trim() ? raw : LOCAL_NOTES_ORIGIN;
   const origins = list
     .split(',')

@@ -16,12 +16,16 @@ server a test starts on loopback; production refuses to boot with it set.
 
 `accessibility.spec.ts` runs axe with the WCAG A and AA rules over the critical surfaces, on mobile, desktop and desktop in dark mode. Serious and critical violations fail the run. Lesser ones are attached to the Playwright report.
 
+## Artifact sandbox canary
+
+`sandbox-canary.spec.ts` is the only spec that also runs in Firefox and WebKit. Setup builds `artifact-sandbox` for the loopback notes origin and serves it on `http://localhost:4373`, another site from the notes preview, with the header rules read from `apps/artifact-sandbox/vercel.json` and `frame-ancestors` rewritten to that origin. The spec's host page (`apps/notes-e2e/support/sandbox-host/`) mounts the real `SandboxedHtmlFrame` and is built into the Notes bundle under `/__e2e__/sandbox-host/`, because Chromium refuses to let a page fulfilled by `page.route` frame a loopback origin. Each attack runs against a loopback listener that counts TCP connections, HTTP requests and UDP packets; the resource-hint cases also read Chromium's net log and Firefox's `MOZ_LOG` for DNS lookups. The WebRTC probes each get a STUN listener of their own, and a peer connection from the host page proves the listeners can hear one. Open residual risks from ADR 0004 (unreported navigation in Firefox, the unrecognised `webrtc` directive, and `setHTML`, which WebKit lacks) are per-engine expectations, so a browser that changes them fails the run.
+
 ## Run locally
 
 Use the repository's Node 24 and pnpm versions, with Docker running:
 
 ```sh
-pnpm exec playwright install --with-deps chromium
+pnpm exec playwright install --with-deps chromium firefox webkit
 NX_DAEMON=false NX_ISOLATE_PLUGINS=false pnpm nx e2e notes-e2e
 ```
 
@@ -32,9 +36,9 @@ One worker shares four HTTP-authenticated test accounts and one real anonymous
 session. Every scenario creates a separate note. Browser routes used for an
 intentional failure are removed in `finally` blocks.
 
-Setup checks that ports 3373, 3374, 4273, 5573 and 6573 are free before doing work.
-It rejects local dotenv files in the workspace root and API, Notes and E2E
-project directories, and disables Nx dotenv loading for child tasks. Example
+Setup checks that ports 3373, 3374, 4273, 4373, 5573 and 6573 are free before doing work.
+It rejects local dotenv files in the workspace root and API, Notes, E2E and
+artifact sandbox project directories, and disables Nx dotenv loading for child tasks. Example
 files are allowed; local files are never renamed, removed or read by the guard.
 It creates a uniquely named Compose project, generates disposable authentication
 secrets, migrates its own database, seeds the `ai_enabled` flag before the API boots
