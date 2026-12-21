@@ -48,7 +48,7 @@ function configureNativeClient(): RefreshTokenVault | undefined {
   if (nativePlatform() !== 'ios') {
     return undefined;
   }
-  httpClient.setDefaultHeaders({ 'X-Knowtis-Client': 'ios' });
+  httpClient.setDefaultHeaders({ 'Knowtis-Client': 'ios' });
   return purgeVaultOnFirstLaunch(
     createKeychainRefreshTokenVault(),
     localStorage

@@ -141,23 +141,23 @@ describe('HttpClient', () => {
 
     it('sends them with every request', async () => {
       mockFetch.mockResolvedValue(okResponse());
-      client.setDefaultHeaders({ 'X-Knowtis-Client': 'ios' });
+      client.setDefaultHeaders({ 'Knowtis-Client': 'ios' });
 
       await client.post('/auth/refresh', {}, { skipAuth: true });
 
       expect(sentHeaders()).toMatchObject({
         'Content-Type': 'application/json',
-        'X-Knowtis-Client': 'ios',
+        'Knowtis-Client': 'ios',
       });
     });
 
     it("lets a request's own headers override them", async () => {
       mockFetch.mockResolvedValue(okResponse());
-      client.setDefaultHeaders({ 'X-Knowtis-Client': 'ios' });
+      client.setDefaultHeaders({ 'Knowtis-Client': 'ios' });
 
-      await client.get('/test', { headers: { 'X-Knowtis-Client': 'other' } });
+      await client.get('/test', { headers: { 'Knowtis-Client': 'other' } });
 
-      expect(sentHeaders()['X-Knowtis-Client']).toBe('other');
+      expect(sentHeaders()['Knowtis-Client']).toBe('other');
     });
 
     it('sends none until they are set', async () => {
@@ -165,7 +165,7 @@ describe('HttpClient', () => {
 
       await client.get('/test');
 
-      expect(sentHeaders()).not.toHaveProperty('X-Knowtis-Client');
+      expect(sentHeaders()).not.toHaveProperty('Knowtis-Client');
     });
   });
 

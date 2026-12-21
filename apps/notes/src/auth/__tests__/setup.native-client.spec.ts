@@ -64,7 +64,7 @@ describe('auth setup per platform', () => {
 
     const request = sentRequest();
     expect(request.url).toMatch(/\/auth\/refresh$/);
-    expect(request.headers).toMatchObject({ 'X-Knowtis-Client': 'ios' });
+    expect(request.headers).toMatchObject({ 'Knowtis-Client': 'ios' });
     expect(request.body).toEqual({ refreshToken: 'stored-rt' });
     expect(plugin.set).toHaveBeenCalledWith({
       key: 'knowtis.refresh_token',
@@ -100,7 +100,7 @@ describe('auth setup per platform', () => {
       await authApi.refreshToken();
 
       const request = sentRequest();
-      expect(request.headers).not.toHaveProperty('X-Knowtis-Client');
+      expect(request.headers).not.toHaveProperty('Knowtis-Client');
       expect(request.body).toEqual({});
       expect(plugin.get).not.toHaveBeenCalled();
       expect(plugin.set).not.toHaveBeenCalled();
