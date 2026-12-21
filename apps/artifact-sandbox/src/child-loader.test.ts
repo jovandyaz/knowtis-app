@@ -230,15 +230,38 @@ function expectArtifactShown(): void {
   expect(Reflect.get(childWindow(), 'artifactRan')).toBe(true);
 }
 
+function openLoader(
+  html: string,
+  prepare: (child: Window & typeof globalThis) => void = () => undefined
+): void {
+  frame = document.createElement('iframe');
+  document.body.append(frame);
+  prepare(childWindow() as Window & typeof globalThis);
+  const loader = childDocument();
+  loader.open();
+  loader.write(html);
+  loader.close();
+}
+
+// Each parse adds an element, so serializing never reproduces the input.
+function neverSettlingParser(child: Window & typeof globalThis): void {
+  class NeverSettlingParser extends child.DOMParser {
+    override parseFromString(
+      markup: string,
+      type: DOMParserSupportedType
+    ): Document {
+      const parsed = super.parseFromString(markup, type);
+      parsed.body.append(parsed.createElement('p'));
+      return parsed;
+    }
+  }
+  Reflect.set(child, 'DOMParser', NeverSettlingParser);
+}
+
 describe.each(PAGES)('$name loader', ({ html }) => {
   beforeEach(() => {
     renderChannel = new MessageChannel();
-    frame = document.createElement('iframe');
-    document.body.append(frame);
-    const loader = childDocument();
-    loader.open();
-    loader.write(html);
-    loader.close();
+    openLoader(html);
   });
 
   afterEach(() => {
@@ -289,6 +312,18 @@ describe.each(PAGES)('$name loader', ({ html }) => {
       expectArtifactShown();
     }
   );
+
+  it('writes an empty document when the markup still changes after the last pass, and still confirms', async () => {
+    frame.remove();
+    openLoader(html, neverSettlingParser);
+
+    deliver(documentMessage(ARTIFACT));
+
+    expect(childDocument().querySelectorAll('head *, body *')).toHaveLength(0);
+    expect(childDocument().documentElement?.textContent ?? '').toBe('');
+    expect(Reflect.get(childWindow(), 'artifactRan')).toBeUndefined();
+    await vi.waitFor(() => expect(onPort()).toEqual([writtenMessage()]));
+  });
 
   it('writes only the first document message', () => {
     deliver(documentMessage(ARTIFACT));
