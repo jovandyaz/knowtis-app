@@ -194,7 +194,6 @@ async function confirmedRender(
   scriptsEnabled = true
 ): Promise<PostedRender> {
   const posted = await renderAndPost(port, scriptsEnabled);
-  load(posted.frame);
   confirm(posted);
   return posted;
 }
@@ -441,48 +440,6 @@ describe('messages from the child', () => {
       ]);
     });
 
-    it.each<[string, (posted: PostedRender) => void]>([
-      [
-        'posted to the window by the child',
-        ({ frame }) => toWindow(writtenMessage(), frame.contentWindow),
-      ],
-      [
-        'posted to the window by another window',
-        () => toWindow(writtenMessage(), window),
-      ],
-      [
-        'of another type on the port',
-        ({ port }) => port.postMessage({ type: 'knowtis-sandbox:document' }),
-      ],
-    ])(
-      'ignores a confirmation %s, and relays nothing until the real one',
-      async (_case, fake) => {
-        const port = connected();
-        const posted = await renderAndPost(port, scriptsEnabled);
-
-        fake(posted);
-        posted.port.postMessage({ type: 'resize', height: 10 });
-        expect(received(port)).toEqual([]);
-
-        confirm(posted);
-        posted.port.postMessage({ type: 'resize', height: 20 });
-        expect(received(port)).toEqual([
-          { type: 'resize', height: 20, sequence: posted.sequence },
-        ]);
-      }
-    );
-
-    it("ignores a replaced child's confirmation, and relays nothing from the current one", async () => {
-      const port = connected();
-      const first = await renderAndPost(port, scriptsEnabled);
-      const second = await renderAndPost(port, scriptsEnabled);
-
-      confirm(first);
-      second.port.postMessage({ type: 'resize', height: 10 });
-
-      expect(received(port)).toEqual([]);
-    });
-
     it('relays nothing more from a frame once a load after its confirmation removed it', async () => {
       const port = connected();
       const posted = await confirmedRender(port, scriptsEnabled);
@@ -526,13 +483,12 @@ describe('navigation guard', () => {
       expectNavigatedAway(port, posted);
     });
 
-    it('keeps the child through the load of its write when it arrives after the confirmation, as Chromium can deliver it to a child in a process of its own, and removes it on the next load', async () => {
+    it('in an engine whose write fires no load, removes the child on the first load after the confirmation', async () => {
       const port = connected();
       const posted = await renderAndPost(port, scriptsEnabled);
       const { frame } = posted;
 
       confirm(posted);
-      load(frame);
       expectKept(port, frame);
 
       load(frame);
@@ -549,6 +505,46 @@ describe('navigation guard', () => {
 
       load(frame);
       expectNavigatedAway(port, posted);
+    });
+
+    it.each<[string, (posted: PostedRender) => void]>([
+      [
+        'posted to the window by the child',
+        ({ frame }) => toWindow(writtenMessage(), frame.contentWindow),
+      ],
+      [
+        'posted to the window by another window',
+        () => toWindow(writtenMessage(), window),
+      ],
+      [
+        'of another type on the port',
+        ({ port }) => port.postMessage({ type: 'knowtis-sandbox:document' }),
+      ],
+    ])(
+      'ignores a confirmation %s, so the next two loads still count as before confirmation',
+      async (_case, fake) => {
+        const port = connected();
+        const posted = await renderAndPost(port, scriptsEnabled);
+        const { frame } = posted;
+
+        fake(posted);
+        load(frame);
+        expectKept(port, frame);
+
+        load(frame);
+        expectNavigatedAway(port, posted);
+      }
+    );
+
+    it("ignores a replaced child's confirmation", async () => {
+      const port = connected();
+      const first = await renderAndPost(port, scriptsEnabled);
+      const second = await renderAndPost(port, scriptsEnabled);
+
+      confirm(first);
+      load(second.frame);
+
+      expectKept(port, second.frame);
     });
 
     it('forwards nothing to the app for a confirmation', async () => {
