@@ -302,22 +302,20 @@ describe.each([
       vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(platform);
     });
 
-    it('writes each tooltip shortcut in the platform notation', async () => {
-      mount(TOOLBAR_FOLD_WIDTHS.early);
-      // Looked up before any focus because focusing changes the DOM, which empties
-      // jsdom's style cache: a later name lookup recomputes every button's styles.
-      const shortcuts = Object.entries(SHORTCUT_HINTS).map(([name, hints]) => ({
-        button: screen.getByRole('button', { name }),
-        tooltip: `${name} (${hints[notation]})`,
-      }));
+    it.each(Object.entries(SHORTCUT_HINTS))(
+      'writes the %s tooltip shortcut in the platform notation',
+      async (name, hints) => {
+        mount(TOOLBAR_FOLD_WIDTHS.early);
 
-      for (const { button, tooltip } of shortcuts) {
         act(() => {
-          button.focus();
+          screen.getByRole('button', { name }).focus();
         });
-        expect(await screen.findByRole('tooltip')).toHaveTextContent(tooltip);
+
+        expect(await screen.findByRole('tooltip')).toHaveTextContent(
+          `${name} (${hints[notation]})`
+        );
       }
-    });
+    );
 
     it('labels the link control without a shortcut it does not have', async () => {
       mount(TOOLBAR_FOLD_WIDTHS.early);
