@@ -7,7 +7,10 @@ import {
   SANDBOX_PROTOCOL_VERSION,
 } from '@knowtis/shared-types';
 
-import { SandboxedHtmlFrame } from './SandboxedHtmlFrame';
+import {
+  SandboxedHtmlFrame,
+  type SandboxedHtmlFrameProps,
+} from './SandboxedHtmlFrame';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -276,6 +279,33 @@ describe('SandboxedHtmlFrame', () => {
       expect(runButton()).toBeVisible();
       await runScripts(shim, NEXT_HTML);
     });
+
+    it.each<[string, Partial<SandboxedHtmlFrameProps>]>([
+      ['other HTML', { html: NEXT_HTML }],
+      ['scripts turned off', { scriptsEnabled: false }],
+    ])(
+      'asks for a new click when the HTML it ran is shown again after %s',
+      async (_case, between) => {
+        const props: SandboxedHtmlFrameProps = {
+          html: HTML,
+          scriptsEnabled: true,
+          title: TITLE,
+        };
+        const { rerender } = render(<SandboxedHtmlFrame {...props} />);
+        const shim = await readyShim();
+        await runScripts(shim);
+
+        rerender(<SandboxedHtmlFrame {...props} {...between} />);
+        await waitFor(() => expect(shim.received).toHaveLength(3));
+        rerender(<SandboxedHtmlFrame {...props} />);
+        await settle();
+
+        expect(shim.received.at(-1)).toEqual(renderOf(HTML, false));
+        expect(shim.received.slice(3)).not.toContainEqual(renderOf(HTML, true));
+        expect(runButton()).toBeVisible();
+        expect(frame()).toHaveAttribute('inert');
+      }
+    );
 
     it('shows no cover and keeps the render scripts-off when scripts are disabled', async () => {
       render(

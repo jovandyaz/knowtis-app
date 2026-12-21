@@ -21,7 +21,7 @@ import {
 
 export interface SandboxedHtmlFrameProps {
   html: string;
-  /** Whether the artifact may run its scripts; it still waits for the user's click on this HTML. */
+  /** Whether the artifact may run its scripts; each display still waits for the user's click. */
   scriptsEnabled: boolean;
   /** The frame's accessible name. */
   title: string;
@@ -201,6 +201,13 @@ function useSandboxBridge({
   };
 }
 
+/** What the frame shows; a click runs scripts for this display only, and any change ends it. */
+interface Display {
+  html: string;
+  scriptsEnabled: boolean;
+  clicked: boolean;
+}
+
 function sandboxOrigin(): string {
   const configured = import.meta.env.VITE_ARTIFACT_SANDBOX_ORIGIN as
     | string
@@ -221,8 +228,8 @@ function sandboxOrigin(): string {
 
 /**
  * Renders model-written HTML through the sandbox shim on its own origin, never in the app's.
- * With scripts enabled, each new HTML first renders scripts-off under a cover and runs only once
- * the user clicks it. The frame takes the height the artifact reports and is replaced by a
+ * With scripts enabled, each display of the HTML first renders scripts-off under a cover and runs
+ * only once the user clicks it; new HTML or scripts turned off and on again need a new click. The frame takes the height the artifact reports and is replaced by a
  * warning if the artifact tries to leave it.
  */
 export function SandboxedHtmlFrame({
@@ -233,8 +240,17 @@ export function SandboxedHtmlFrame({
 }: SandboxedHtmlFrameProps) {
   const { t } = useTranslation('notes');
   const origin = sandboxOrigin();
-  const [runHtml, setRunHtml] = useState<string | null>(null);
-  const running = scriptsEnabled && runHtml === html;
+  const [display, setDisplay] = useState<Display>({
+    html,
+    scriptsEnabled,
+    clicked: false,
+  });
+  const shown =
+    display.html === html && display.scriptsEnabled === scriptsEnabled;
+  if (!shown) {
+    setDisplay({ html, scriptsEnabled, clicked: false });
+  }
+  const running = scriptsEnabled && shown && display.clicked;
   const covered = scriptsEnabled && !running;
   const { onFrameLoad, height, navigatedAway } = useSandboxBridge({
     sandboxOrigin: origin,
@@ -276,7 +292,7 @@ export function SandboxedHtmlFrame({
           description={t('ai.artifacts.html.runCover.message')}
           action={{
             label: t('ai.artifacts.html.runCover.run'),
-            onClick: () => setRunHtml(html),
+            onClick: () => setDisplay({ html, scriptsEnabled, clicked: true }),
           }}
           className="absolute inset-0 overflow-auto bg-(--background)/90 py-4"
         />
