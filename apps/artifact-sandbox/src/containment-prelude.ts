@@ -1,4 +1,5 @@
-const WEBRTC_GLOBALS = [
+/** The WebRTC constructors the prelude removes from the window of a scripted render. */
+export const WEBRTC_GLOBALS: readonly string[] = [
   'RTCPeerConnection',
   'webkitRTCPeerConnection',
   'RTCDataChannel',
@@ -7,10 +8,6 @@ const WEBRTC_GLOBALS = [
   'RTCRtpSender',
   'RTCRtpReceiver',
 ];
-const FRAME_TAGS = ['iframe', 'frame', 'object', 'embed'];
-const DECLARATIVE_SHADOW_ROOTS =
-  'template[shadowrootmode], template[shadowroot]';
-const OUTSIDE_POSITIONS = ['beforebegin', 'afterend'];
 /** The link types that name a resource hint. The child page's loader strips the same set. */
 export const RESOURCE_HINT_RELS: readonly string[] = [
   'dns-prefetch',
@@ -20,55 +17,94 @@ export const RESOURCE_HINT_RELS: readonly string[] = [
   'preload',
   'modulepreload',
 ];
-const HINT_LINKS = RESOURCE_HINT_RELS.map(
-  (rel) => `link[rel~="${rel}" i]`
-).join(', ');
 
-function lookup(keys: readonly string[]): string {
-  return `Object.assign(Object.create(null), ${JSON.stringify(Object.fromEntries(keys.map((key) => [key, true])))})`;
+interface PreludeConstants {
+  webrtcGlobals: readonly string[];
+  frameTags: readonly string[];
+  hintLinks: string;
+  declarativeShadowRoots: string;
+  outsidePositions: readonly string[];
+  htmlNamespace: string;
 }
 
-// A frame's about:blank document has a realm of its own, with its own
-// RTCPeerConnection, reachable as soon as the frame is inserted and before any
-// MutationObserver runs, and a hint link reaches the network on insertion too. So
-// every API that makes elements from markup refuses both, or removes them from a tree
-// that is not connected yet, and no rel write may name a hint. A closed shadow root is
-// only reachable from attachShadow, so markup may not declare one.
-/**
- * The first script of every scripted render. It removes the WebRTC constructors, which
- * `connect-src` does not govern, keeps the artifact from creating a frame whose fresh realm
- * would still have them, and refuses resource hint links, which `connect-src` does not govern
- * either. Scripts-off renders need none of it: no artifact script runs in them.
- */
-export const CONTAINMENT_PRELUDE = `(() => {
-  const apply = Reflect.apply;
+type Method = (...args: never[]) => unknown;
+type Wrapper = (original: Method) => Method;
+
+const PRELUDE_CONSTANTS: PreludeConstants = {
+  webrtcGlobals: WEBRTC_GLOBALS,
+  frameTags: ['iframe', 'frame', 'object', 'embed'],
+  hintLinks: RESOURCE_HINT_RELS.map((rel) => `link[rel~="${rel}" i]`).join(
+    ', '
+  ),
+  declarativeShadowRoots: 'template[shadowrootmode], template[shadowroot]',
+  outsidePositions: ['beforebegin', 'afterend'],
+  htmlNamespace: 'http://www.w3.org/1999/xhtml',
+};
+
+// Serialized into the render, so it may use only its parameters and the realm's globals.
+// A frame's realm and a hint's connection both exist on insertion, before any
+// MutationObserver runs, so creation and markup paths must refuse them up front.
+function containmentPrelude({
+  webrtcGlobals,
+  frameTags,
+  hintLinks,
+  declarativeShadowRoots,
+  outsidePositions,
+  htmlNamespace,
+}: PreludeConstants): void {
+  const call: (
+    method: Method,
+    self: unknown,
+    args: ArrayLike<unknown>
+  ) => unknown = Reflect.apply;
   const describe = Object.getOwnPropertyDescriptor;
   const define = Object.defineProperty;
   const prototypeOf = Object.getPrototypeOf;
   const toText = String;
   const SecurityError = DOMException;
-  const refuse = () => {
-    throw new SecurityError('Knowtis artifacts cannot open connections or frames.', 'SecurityError');
+  const ELEMENT_NODE = Node.ELEMENT_NODE;
+  const ATTRIBUTE_NODE = Node.ATTRIBUTE_NODE;
+  const DOCUMENT_NODE = Node.DOCUMENT_NODE;
+  const DOCUMENT_FRAGMENT_NODE = Node.DOCUMENT_FRAGMENT_NODE;
+  const SET_ATTRIBUTE_NS_ARITY = 3;
+  const refuse = (): never => {
+    throw new SecurityError(
+      'Knowtis artifacts cannot open connections or frames.',
+      'SecurityError'
+    );
   };
-  for (const name of ${JSON.stringify(WEBRTC_GLOBALS)}) {
-    delete window[name];
+  for (const name of webrtcGlobals) {
+    Reflect.deleteProperty(window, name);
     if (name in window) {
       define(window, name, { get: refuse, configurable: false });
     }
   }
 
+  const lookup = (keys: readonly string[]): Record<string, boolean> => {
+    const table: Record<string, boolean> = Object.create(null);
+    for (const key of keys) {
+      table[key] = true;
+    }
+    return table;
+  };
   const live = document;
-  const FRAME_TAG = ${lookup(FRAME_TAGS)};
-  const OUTSIDE = ${lookup(OUTSIDE_POSITIONS)};
-  const FRAMES = ${JSON.stringify(FRAME_TAGS.join(', '))};
-  const HINTS = ${JSON.stringify(HINT_LINKS)};
-  const STRIPPED = FRAMES + ', ' + HINTS;
-  const PROBED = STRIPPED + ', noscript, ' + ${JSON.stringify(DECLARATIVE_SHADOW_ROOTS)};
-  const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
-  const getter = (proto, name) => describe(proto, name).get;
-  const lower = String.prototype.toLowerCase;
-  const lastIndexOf = String.prototype.lastIndexOf;
-  const sliceText = String.prototype.slice;
+  const FRAME_TAG = lookup(frameTags);
+  const OUTSIDE = lookup(outsidePositions);
+  const FRAMES = frameTags.join(', ');
+  const STRIPPED = `${FRAMES}, ${hintLinks}`;
+  const PROBED = `${STRIPPED}, noscript, ${declarativeShadowRoots}`;
+  const accessor = (proto: object, name: string): PropertyDescriptor => {
+    const found = describe(proto, name);
+    if (found === undefined) {
+      throw new TypeError(`${name} is missing`);
+    }
+    return found;
+  };
+  const getter = (proto: object, name: string): Method =>
+    accessor(proto, name).get as Method;
+  const lower = String.prototype.toLowerCase as Method;
+  const lastIndexOf = String.prototype.lastIndexOf as Method;
+  const sliceText = String.prototype.slice as Method;
   const nodeType = getter(Node.prototype, 'nodeType');
   const ownerDocument = getter(Node.prototype, 'ownerDocument');
   const parentNode = getter(Node.prototype, 'parentNode');
@@ -82,216 +118,355 @@ export const CONTAINMENT_PRELUDE = `(() => {
   const attributeName = getter(Attr.prototype, 'localName');
   const attributeValue = getter(Attr.prototype, 'value');
   const attributeOwner = getter(Attr.prototype, 'ownerElement');
-  const attachedRoots = new WeakMap();
-  const linkTokenLists = new WeakMap();
-  const attributeMaps = new WeakMap();
-  const weakGet = WeakMap.prototype.get;
-  const weakSet = WeakMap.prototype.set;
-  const observe = MutationObserver.prototype.observe;
+  const attachedRoots = new WeakMap<object, unknown>();
+  const linkTokenLists = new WeakMap<object, unknown>();
+  const attributeMaps = new WeakMap<object, unknown>();
+  const weakGet = WeakMap.prototype.get as Method;
+  const weakSet = WeakMap.prototype.set as Method;
+  const observe = MutationObserver.prototype.observe as Method;
   const listLength = getter(NodeList.prototype, 'length');
-  const listItem = NodeList.prototype.item;
+  const listItem = NodeList.prototype.item as Method;
   const addedNodes = getter(MutationRecord.prototype, 'addedNodes');
-  const removeElement = Element.prototype.remove;
-  const matches = Element.prototype.matches;
-  const importNode = Document.prototype.importNode;
-  const createElement = Document.prototype.createElement;
-  const setAttribute = Element.prototype.setAttribute;
-  const setInnerHTML = describe(Element.prototype, 'innerHTML').set;
-  const QUERY = Object.assign(Object.create(null), {
-    1: Element.prototype.querySelectorAll,
-    9: Document.prototype.querySelectorAll,
-    11: DocumentFragment.prototype.querySelectorAll,
+  const removeElement = Element.prototype.remove as Method;
+  const matches = Element.prototype.matches as Method;
+  const importNode = Document.prototype.importNode as Method;
+  const createElement = Document.prototype.createElement as Method;
+  const setAttribute = Element.prototype.setAttribute as Method;
+  const setInnerHTML = accessor(Element.prototype, 'innerHTML').set as Method;
+  const QUERY: Record<number, Method> = Object.assign(Object.create(null), {
+    [ELEMENT_NODE]: Element.prototype.querySelectorAll,
+    [DOCUMENT_NODE]: Document.prototype.querySelectorAll,
+    [DOCUMENT_FRAGMENT_NODE]: DocumentFragment.prototype.querySelectorAll,
   });
-  const inert = apply(DOMImplementation.prototype.createHTMLDocument, live.implementation, ['']);
-  const inertBody = apply(createElement, inert, ['body']);
-  const inertLink = apply(createElement, inert, ['link']);
+  const inert = call(
+    DOMImplementation.prototype.createHTMLDocument as Method,
+    live.implementation,
+    ['']
+  );
+  const inertBody = call(createElement, inert, ['body']);
+  const inertLink = call(createElement, inert, ['link']);
 
-  const isFrameTag = (name) => FRAME_TAG[apply(lower, name, [])] === true;
-  const localPart = (name) => apply(sliceText, name, [apply(lastIndexOf, name, [':']) + 1]);
-  const isLink = (node) =>
-    apply(nodeType, node, []) === 1 &&
-    apply(localName, node, []) === 'link' &&
-    apply(namespaceURI, node, []) === HTML_NAMESPACE;
-  const isHint = (rel) => {
-    apply(setAttribute, inertLink, ['rel', rel]);
-    return apply(matches, inertLink, [HINTS]);
+  const text = (method: Method, self: unknown, args: unknown[] = []): string =>
+    call(method, self, args) as string;
+  const typeOf = (node: unknown): number => call(nodeType, node, []) as number;
+  const nodeOrNull = (method: Method, self: unknown): unknown =>
+    call(method, self, []) ?? null;
+  const isFrameTag = (name: string): boolean =>
+    FRAME_TAG[text(lower, name)] === true;
+  const localPart = (name: string): string =>
+    text(sliceText, name, [(call(lastIndexOf, name, [':']) as number) + 1]);
+  const isLink = (node: unknown): boolean =>
+    typeOf(node) === ELEMENT_NODE &&
+    text(localName, node) === 'link' &&
+    call(namespaceURI, node, []) === htmlNamespace;
+  const isHint = (rel: string): boolean => {
+    call(setAttribute, inertLink, ['rel', rel]);
+    return call(matches, inertLink, [hintLinks]) === true;
   };
-  const refuseHint = (element, name, value) => {
-    if (isLink(element) && apply(lower, name, []) === 'rel' && isHint(value)) {
+  const refuseHint = (element: unknown, name: string, value: string): void => {
+    if (isLink(element) && text(lower, name) === 'rel' && isHint(value)) {
       refuse();
     }
   };
-  const refuseHintAttribute = (element, attribute, value) => {
+  const refuseHintAttribute = (
+    element: unknown,
+    attribute: unknown,
+    value: string
+  ): void => {
     if (element !== null && element !== undefined) {
-      refuseHint(element, apply(attributeName, attribute, []), value);
+      refuseHint(element, text(attributeName, attribute), value);
     }
   };
-  const isTemplate = (element) =>
-    apply(localName, element, []) === 'template' && apply(namespaceURI, element, []) === HTML_NAMESPACE;
-  const each = (list, visit) => {
-    for (let index = apply(listLength, list, []) - 1; index >= 0; index -= 1) {
-      visit(apply(listItem, list, [index]));
+  const isTemplate = (element: unknown): boolean =>
+    text(localName, element) === 'template' &&
+    call(namespaceURI, element, []) === htmlNamespace;
+  const each = (list: unknown, visit: (node: unknown) => void): void => {
+    for (
+      let index = (call(listLength, list, []) as number) - 1;
+      index >= 0;
+      index -= 1
+    ) {
+      visit(call(listItem, list, [index]));
     }
   };
-  const findIn = (node, selector, visit) => {
-    const root = apply(nodeType, node, []) === 1 && isTemplate(node) ? apply(templateContent, node, []) : node;
-    const select = QUERY[apply(nodeType, root, [])];
+  const findIn = (
+    node: unknown,
+    selector: string,
+    visit: (element: unknown) => void
+  ): void => {
+    const root =
+      typeOf(node) === ELEMENT_NODE && isTemplate(node)
+        ? call(templateContent, node, [])
+        : node;
+    const select = QUERY[typeOf(root)];
     if (select === undefined) {
       return;
     }
-    each(apply(select, root, [selector]), visit);
-    each(apply(select, root, ['template']), (template) => {
+    each(call(select, root, [selector]), visit);
+    each(call(select, root, ['template']), (template) => {
       if (isTemplate(template)) {
         findIn(template, selector, visit);
       }
     });
-    const intoShadow = (element) => {
-      const shadow = apply(weakGet, attachedRoots, [element]) ?? apply(openShadowRoot, element, []);
+    const intoShadow = (element: unknown): void => {
+      const shadow =
+        call(weakGet, attachedRoots, [element]) ??
+        call(openShadowRoot, element, []);
       if (shadow !== null && shadow !== undefined) {
         findIn(shadow, selector, visit);
       }
     };
-    if (apply(nodeType, root, []) === 1) {
+    if (typeOf(root) === ELEMENT_NODE) {
       intoShadow(root);
     }
-    each(apply(select, root, ['*']), intoShadow);
+    each(call(select, root, ['*']), intoShadow);
   };
-  const strip = (node) => findIn(node, STRIPPED, (element) => apply(removeElement, element, []));
-  const isHtml = (node) => {
-    const owner = apply(nodeType, node, []) === 9 ? node : apply(ownerDocument, node, []);
-    return apply(contentType, owner, []) === 'text/html';
+  const strip = (node: unknown): void =>
+    findIn(node, STRIPPED, (element) => call(removeElement, element, []));
+  const isHtml = (node: unknown): boolean => {
+    const owner =
+      typeOf(node) === DOCUMENT_NODE ? node : call(ownerDocument, node, []);
+    return text(contentType, owner) === 'text/html';
   };
-  const refuseBlockedIn = (context, html) => {
-    const probe = apply(importNode, inert, [context, false]);
-    apply(setInnerHTML, probe, [html]);
+  const refuseBlockedIn = (context: unknown, html: string): void => {
+    const probe = call(importNode, inert, [context, false]);
+    call(setInnerHTML, probe, [html]);
     findIn(probe, PROBED, refuse);
   };
-  const parsed = (target, context, html, parse) => {
+  const parsed = (
+    target: unknown,
+    context: unknown,
+    html: string,
+    parse: () => unknown
+  ): unknown => {
     if (isHtml(target)) {
       refuseBlockedIn(context, html);
       return parse();
     }
     const result = parse();
-    strip(apply(parentNode, target, []) ?? target);
+    strip(nodeOrNull(parentNode, target) ?? target);
     return result;
   };
-  const markup = (value) => (value === null ? '' : toText(value));
+  const markup = (value: unknown): string =>
+    value === null ? '' : toText(value);
   const observer = new MutationObserver((records) => {
     for (let index = 0; index < records.length; index += 1) {
-      each(apply(addedNodes, records[index], []), (node) => {
-        if (apply(nodeType, node, []) !== 1) {
+      each(call(addedNodes, records[index], []), (node) => {
+        if (typeOf(node) !== ELEMENT_NODE) {
           return;
         }
-        if (apply(matches, node, [STRIPPED])) {
-          apply(removeElement, node, []);
+        if (call(matches, node, [STRIPPED]) === true) {
+          call(removeElement, node, []);
         } else {
           strip(node);
         }
       });
     }
   });
-  const watch = (target) => apply(observe, observer, [target, { childList: true, subtree: true }]);
-  const owners = (object, name) => {
-    const found = [];
-    for (let proto = object; proto !== null; proto = prototypeOf(proto)) {
+  const watch = (target: unknown): void => {
+    call(observe, observer, [target, { childList: true, subtree: true }]);
+  };
+  const owners = (object: object, name: string): object[] => {
+    const found: object[] = [];
+    for (
+      let proto: object | null = object;
+      proto !== null;
+      proto = prototypeOf(proto)
+    ) {
       if (describe(proto, name) !== undefined) {
         found[found.length] = proto;
       }
     }
     return found;
   };
-  const wrap = (object, name, wrapper) => {
+  const wrap = (object: object, name: string, wrapper: Wrapper): void => {
     for (const proto of owners(object, name)) {
-      const original = describe(proto, name);
-      define(proto, name, { value: wrapper(original.value), enumerable: original.enumerable, writable: false, configurable: false });
+      const original = accessor(proto, name);
+      define(proto, name, {
+        value: wrapper(original.value),
+        enumerable: original.enumerable === true,
+        writable: false,
+        configurable: false,
+      });
     }
   };
-  const wrapAccessor = (proto, name, onGet, onSet) => {
-    const original = describe(proto, name);
-    define(proto, name, { get: onGet(original.get), set: onSet(original.set), enumerable: original.enumerable, configurable: false });
+  const wrapAccessor = (
+    proto: object,
+    name: string,
+    onGet: Wrapper,
+    onSet: Wrapper
+  ): void => {
+    const original = accessor(proto, name);
+    define(proto, name, {
+      get: onGet(original.get as Method),
+      set: onSet(original.set as Method),
+      enumerable: original.enumerable === true,
+      configurable: false,
+    });
   };
-  const wrapSetter = (proto, name, wrapper) => wrapAccessor(proto, name, (get) => get, wrapper);
-  const recordingGetter = (records) => (get) => function () {
-    const value = apply(get, this, []);
-    apply(weakSet, records, [value, this]);
-    return value;
-  };
-  const stripResult = (original) => function () {
-    const result = apply(original, this, arguments);
-    if (result !== null && result !== undefined) {
-      strip(result);
-    }
-    return result;
-  };
+  const same: Wrapper = (method) => method;
+  const wrapSetter = (proto: object, name: string, wrapper: Wrapper): void =>
+    wrapAccessor(proto, name, same, wrapper);
+  const recordingGetter =
+    (records: WeakMap<object, unknown>): Wrapper =>
+    (get) =>
+      function (this: unknown) {
+        const value = call(get, this, []);
+        call(weakSet, records, [value, this]);
+        return value;
+      };
+  const stripResult: Wrapper = (original) =>
+    function (this: unknown, ...args: unknown[]) {
+      const result = call(original, this, args);
+      if (result !== null && result !== undefined) {
+        strip(result);
+      }
+      return result;
+    };
 
   watch(live);
-  wrap(Element.prototype, 'attachShadow', (original) => function (init) {
-    const shadow = apply(original, this, [init]);
-    apply(weakSet, attachedRoots, [this, shadow]);
-    watch(shadow);
-    return shadow;
-  });
-  wrap(Document.prototype, 'createElement', (original) => function (name, options) {
-    const tag = toText(name);
-    if (isFrameTag(tag)) {
-      refuse();
-    }
-    return apply(original, this, arguments.length > 1 ? [tag, options] : [tag]);
-  });
-  wrap(Document.prototype, 'createElementNS', (original) => function (namespace, qualifiedName, options) {
-    const space = namespace === null || namespace === undefined ? null : toText(namespace);
-    const name = toText(qualifiedName);
-    if (space === HTML_NAMESPACE && FRAME_TAG[apply(sliceText, name, [apply(lastIndexOf, name, [':']) + 1])] === true) {
-      refuse();
-    }
-    return apply(original, this, arguments.length > 2 ? [space, name, options] : [space, name]);
-  });
-  wrap(CustomElementRegistry.prototype, 'define', (original) => function (name, constructor, options) {
-    const extended = options === null || options === undefined ? undefined : options.extends;
-    if (extended === undefined) {
-      return apply(original, this, [name, constructor]);
-    }
-    const tag = toText(extended);
-    if (isFrameTag(tag)) {
-      refuse();
-    }
-    return apply(original, this, [name, constructor, { extends: tag }]);
-  });
-  for (const [proto, contextOf] of [
+  wrap(
+    Element.prototype,
+    'attachShadow',
+    (original) =>
+      function (this: unknown, init: unknown) {
+        const shadow = call(original, this, [init]);
+        call(weakSet, attachedRoots, [this, shadow]);
+        watch(shadow);
+        return shadow;
+      }
+  );
+  wrap(
+    Document.prototype,
+    'createElement',
+    (original) =>
+      function (this: unknown, ...args: unknown[]) {
+        const tag = toText(args[0]);
+        if (isFrameTag(tag)) {
+          refuse();
+        }
+        return call(original, this, args.length > 1 ? [tag, args[1]] : [tag]);
+      }
+  );
+  wrap(
+    Document.prototype,
+    'createElementNS',
+    (original) =>
+      function (this: unknown, ...args: unknown[]) {
+        const space =
+          args[0] === null || args[0] === undefined ? null : toText(args[0]);
+        const name = toText(args[1]);
+        if (space === htmlNamespace && FRAME_TAG[localPart(name)] === true) {
+          refuse();
+        }
+        return call(
+          original,
+          this,
+          args.length > 2 ? [space, name, args[2]] : [space, name]
+        );
+      }
+  );
+  wrap(
+    CustomElementRegistry.prototype,
+    'define',
+    (original) =>
+      function (
+        this: unknown,
+        name: unknown,
+        constructor: unknown,
+        options: { extends?: unknown } | null | undefined
+      ) {
+        const extended =
+          options === null || options === undefined
+            ? undefined
+            : options.extends;
+        if (extended === undefined) {
+          return call(original, this, [name, constructor]);
+        }
+        const tag = toText(extended);
+        if (isFrameTag(tag)) {
+          refuse();
+        }
+        return call(original, this, [name, constructor, { extends: tag }]);
+      }
+  );
+  const markupTargets: [object, (target: unknown) => unknown][] = [
     [Element.prototype, (target) => target],
-    [ShadowRoot.prototype, (target) => apply(shadowHost, target, [])],
-  ]) {
-    wrapSetter(proto, 'innerHTML', (original) => function (value) {
-      const html = markup(value);
-      parsed(this, contextOf(this), html, () => apply(original, this, [html]));
-    });
+    [ShadowRoot.prototype, (target) => call(shadowHost, target, [])],
+  ];
+  for (const [proto, contextOf] of markupTargets) {
+    wrapSetter(
+      proto,
+      'innerHTML',
+      (original) =>
+        function (this: unknown, value: unknown) {
+          const html = markup(value);
+          parsed(this, contextOf(this), html, () =>
+            call(original, this, [html])
+          );
+        }
+    );
     for (const name of ['setHTMLUnsafe', 'setHTML']) {
       if (describe(proto, name) !== undefined) {
-        wrap(proto, name, (original) => function (value, options) {
-          const html = markup(value);
-          return parsed(this, contextOf(this), html, () => apply(original, this, [html, options]));
-        });
+        wrap(
+          proto,
+          name,
+          (original) =>
+            function (this: unknown, value: unknown, options: unknown) {
+              const html = markup(value);
+              return parsed(this, contextOf(this), html, () =>
+                call(original, this, [html, options])
+              );
+            }
+        );
       }
     }
   }
-  wrapSetter(Element.prototype, 'outerHTML', (original) => function (value) {
-    const html = markup(value);
-    parsed(this, apply(parentElement, this, []) ?? inertBody, html, () => apply(original, this, [html]));
-  });
-  wrap(Element.prototype, 'insertAdjacentHTML', (original) => function (position, value) {
-    const where = toText(position);
-    const html = toText(value);
-    const context = OUTSIDE[apply(lower, where, [])] === true ? (apply(parentElement, this, []) ?? inertBody) : this;
-    return parsed(this, context, html, () => apply(original, this, [where, html]));
-  });
-  wrap(live, 'execCommand', (original) => function (command, showUI, value) {
-    const name = toText(command);
-    const text = value === undefined ? '' : toText(value);
-    if (apply(lower, name, []) === 'inserthtml') {
-      refuseBlockedIn(inertBody, text);
-    }
-    return apply(original, this, [name, showUI, text]);
-  });
+  wrapSetter(
+    Element.prototype,
+    'outerHTML',
+    (original) =>
+      function (this: unknown, value: unknown) {
+        const html = markup(value);
+        parsed(this, nodeOrNull(parentElement, this) ?? inertBody, html, () =>
+          call(original, this, [html])
+        );
+      }
+  );
+  wrap(
+    Element.prototype,
+    'insertAdjacentHTML',
+    (original) =>
+      function (this: unknown, position: unknown, value: unknown) {
+        const where = toText(position);
+        const html = toText(value);
+        const context =
+          OUTSIDE[text(lower, where)] === true
+            ? (nodeOrNull(parentElement, this) ?? inertBody)
+            : this;
+        return parsed(this, context, html, () =>
+          call(original, this, [where, html])
+        );
+      }
+  );
+  wrap(
+    live,
+    'execCommand',
+    (original) =>
+      function (
+        this: unknown,
+        command: unknown,
+        showUI: unknown,
+        value: unknown
+      ) {
+        const name = toText(command);
+        const html = value === undefined ? '' : toText(value);
+        if (text(lower, name) === 'inserthtml') {
+          refuseBlockedIn(inertBody, html);
+        }
+        return call(original, this, [name, showUI, html]);
+      }
+  );
   wrap(live, 'write', () => refuse);
   wrap(live, 'writeln', () => refuse);
   wrap(DOMParser.prototype, 'parseFromString', stripResult);
@@ -302,101 +477,181 @@ export const CONTAINMENT_PRELUDE = `(() => {
   }
   for (const name of ['parseHTMLUnsafe', 'parseHTML']) {
     if (describe(Document, name) !== undefined) {
-      wrap(Document, name, (original) => function (value, options) {
-        const html = markup(value);
-        refuseBlockedIn(inertBody, html);
-        return apply(stripResult(original), this, [html, options]);
-      });
+      wrap(
+        Document,
+        name,
+        (original) =>
+          function (this: unknown, value: unknown, options: unknown) {
+            const html = markup(value);
+            refuseBlockedIn(inertBody, html);
+            return call(stripResult(original), this, [html, options]);
+          }
+      );
     }
   }
 
-  wrapSetter(HTMLLinkElement.prototype, 'rel', (original) => function (value) {
-    const rel = toText(value);
-    refuseHint(this, 'rel', rel);
-    apply(original, this, [rel]);
-  });
-  wrapAccessor(HTMLLinkElement.prototype, 'relList', recordingGetter(linkTokenLists), (original) => function (value) {
-    const rel = toText(value);
-    refuseHint(this, 'rel', rel);
-    apply(original, this, [rel]);
-  });
-  const refuseHintToken = (list, token) => {
-    if (apply(weakGet, linkTokenLists, [list]) !== undefined && isHint(token)) {
+  const relSetter: Wrapper = (original) =>
+    function (this: unknown, value: unknown) {
+      const rel = toText(value);
+      refuseHint(this, 'rel', rel);
+      call(original, this, [rel]);
+    };
+  wrapSetter(HTMLLinkElement.prototype, 'rel', relSetter);
+  wrapAccessor(
+    HTMLLinkElement.prototype,
+    'relList',
+    recordingGetter(linkTokenLists),
+    relSetter
+  );
+  const refuseHintToken = (list: unknown, token: string): void => {
+    if (call(weakGet, linkTokenLists, [list]) !== undefined && isHint(token)) {
       refuse();
     }
   };
-  wrap(DOMTokenList.prototype, 'add', (original) => function () {
-    const tokens = [];
-    for (let index = 0; index < arguments.length; index += 1) {
-      const token = toText(arguments[index]);
-      refuseHintToken(this, token);
-      tokens[index] = token;
-    }
-    return apply(original, this, tokens);
-  });
-  wrap(DOMTokenList.prototype, 'toggle', (original) => function (token, force) {
-    const text = toText(token);
-    refuseHintToken(this, text);
-    return apply(original, this, arguments.length > 1 ? [text, force] : [text]);
-  });
-  wrap(DOMTokenList.prototype, 'replace', (original) => function (token, replacement) {
-    const text = toText(token);
-    const next = toText(replacement);
-    refuseHintToken(this, next);
-    return apply(original, this, [text, next]);
-  });
-  wrapSetter(DOMTokenList.prototype, 'value', (original) => function (value) {
-    const text = toText(value);
-    refuseHintToken(this, text);
-    apply(original, this, [text]);
-  });
-  wrap(Element.prototype, 'setAttribute', (original) => function (name, value) {
-    if (arguments.length < 2) {
-      return apply(original, this, arguments);
-    }
-    const key = toText(name);
-    const text = toText(value);
-    refuseHint(this, key, text);
-    return apply(original, this, [key, text]);
-  });
-  wrap(Element.prototype, 'setAttributeNS', (original) => function (namespace, qualifiedName, value) {
-    if (arguments.length < 3) {
-      return apply(original, this, arguments);
-    }
-    const space = namespace === null || namespace === undefined ? null : toText(namespace);
-    const key = toText(qualifiedName);
-    const text = toText(value);
-    refuseHint(this, localPart(key), text);
-    return apply(original, this, [space, key, text]);
-  });
-  for (const name of ['setAttributeNode', 'setAttributeNodeNS']) {
-    wrap(Element.prototype, name, (original) => function (attribute) {
-      refuseHintAttribute(this, attribute, apply(attributeValue, attribute, []));
-      return apply(original, this, [attribute]);
-    });
-  }
-  wrapAccessor(Element.prototype, 'attributes', recordingGetter(attributeMaps), (set) => set);
-  for (const name of ['setNamedItem', 'setNamedItemNS']) {
-    wrap(NamedNodeMap.prototype, name, (original) => function (attribute) {
-      refuseHintAttribute(apply(weakGet, attributeMaps, [this]), attribute, apply(attributeValue, attribute, []));
-      return apply(original, this, [attribute]);
-    });
-  }
-  wrapSetter(Attr.prototype, 'value', (original) => function (value) {
-    const text = toText(value);
-    refuseHintAttribute(apply(attributeOwner, this, []), this, text);
-    apply(original, this, [text]);
-  });
-  for (const name of ['nodeValue', 'textContent']) {
-    wrapSetter(Node.prototype, name, (original) => function (value) {
-      if (apply(nodeType, this, []) !== 2) {
-        apply(original, this, [value]);
-        return;
+  wrap(
+    DOMTokenList.prototype,
+    'add',
+    (original) =>
+      function (this: unknown, ...args: unknown[]) {
+        const tokens: string[] = [];
+        for (let index = 0; index < args.length; index += 1) {
+          const token = toText(args[index]);
+          refuseHintToken(this, token);
+          tokens[index] = token;
+        }
+        return call(original, this, tokens);
       }
-      const text = markup(value);
-      refuseHintAttribute(apply(attributeOwner, this, []), this, text);
-      apply(original, this, [text]);
-    });
+  );
+  wrap(
+    DOMTokenList.prototype,
+    'toggle',
+    (original) =>
+      function (this: unknown, ...args: unknown[]) {
+        const value = toText(args[0]);
+        refuseHintToken(this, value);
+        return call(
+          original,
+          this,
+          args.length > 1 ? [value, args[1]] : [value]
+        );
+      }
+  );
+  wrap(
+    DOMTokenList.prototype,
+    'replace',
+    (original) =>
+      function (this: unknown, token: unknown, replacement: unknown) {
+        const value = toText(token);
+        const next = toText(replacement);
+        refuseHintToken(this, next);
+        return call(original, this, [value, next]);
+      }
+  );
+  wrapSetter(
+    DOMTokenList.prototype,
+    'value',
+    (original) =>
+      function (this: unknown, value: unknown) {
+        const tokens = toText(value);
+        refuseHintToken(this, tokens);
+        call(original, this, [tokens]);
+      }
+  );
+  wrap(
+    Element.prototype,
+    'setAttribute',
+    (original) =>
+      function (this: unknown, ...args: unknown[]) {
+        if (args.length < 2) {
+          return call(original, this, args);
+        }
+        const key = toText(args[0]);
+        const content = toText(args[1]);
+        refuseHint(this, key, content);
+        return call(original, this, [key, content]);
+      }
+  );
+  wrap(
+    Element.prototype,
+    'setAttributeNS',
+    (original) =>
+      function (this: unknown, ...args: unknown[]) {
+        if (args.length < SET_ATTRIBUTE_NS_ARITY) {
+          return call(original, this, args);
+        }
+        const space =
+          args[0] === null || args[0] === undefined ? null : toText(args[0]);
+        const key = toText(args[1]);
+        const content = toText(args[2]);
+        refuseHint(this, localPart(key), content);
+        return call(original, this, [space, key, content]);
+      }
+  );
+  for (const name of ['setAttributeNode', 'setAttributeNodeNS']) {
+    wrap(
+      Element.prototype,
+      name,
+      (original) =>
+        function (this: unknown, attribute: unknown) {
+          refuseHintAttribute(this, attribute, text(attributeValue, attribute));
+          return call(original, this, [attribute]);
+        }
+    );
   }
+  wrapAccessor(
+    Element.prototype,
+    'attributes',
+    recordingGetter(attributeMaps),
+    same
+  );
+  for (const name of ['setNamedItem', 'setNamedItemNS']) {
+    wrap(
+      NamedNodeMap.prototype,
+      name,
+      (original) =>
+        function (this: unknown, attribute: unknown) {
+          refuseHintAttribute(
+            call(weakGet, attributeMaps, [this]),
+            attribute,
+            text(attributeValue, attribute)
+          );
+          return call(original, this, [attribute]);
+        }
+    );
+  }
+  wrapSetter(
+    Attr.prototype,
+    'value',
+    (original) =>
+      function (this: unknown, value: unknown) {
+        const content = toText(value);
+        refuseHintAttribute(call(attributeOwner, this, []), this, content);
+        call(original, this, [content]);
+      }
+  );
+  for (const name of ['nodeValue', 'textContent']) {
+    wrapSetter(
+      Node.prototype,
+      name,
+      (original) =>
+        function (this: unknown, value: unknown) {
+          if (typeOf(this) !== ATTRIBUTE_NODE) {
+            call(original, this, [value]);
+            return;
+          }
+          const content = markup(value);
+          refuseHintAttribute(call(attributeOwner, this, []), this, content);
+          call(original, this, [content]);
+        }
+    );
+  }
+}
 
-})();`;
+/**
+ * The first script of every scripted render. It removes the WebRTC constructors, which
+ * `connect-src` does not govern, keeps the artifact from creating a frame whose fresh realm
+ * would still have them, and refuses resource hint links, which `connect-src` does not govern
+ * either. It is a best-effort blocklist of the APIs it knows. Scripts-off renders need none of
+ * it: no artifact script runs in them.
+ */
+export const CONTAINMENT_PRELUDE = `(${containmentPrelude.toString()})(${JSON.stringify(PRELUDE_CONSTANTS)});`;

@@ -1,18 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  CONTAINMENT_PRELUDE,
+  RESOURCE_HINT_RELS,
+  WEBRTC_GLOBALS,
+} from './containment-prelude';
 import { injectFrameRuntime } from './inject-csp';
 
 type ChildWindow = Window & typeof globalThis;
 
-const WEBRTC_GLOBALS = [
-  'RTCPeerConnection',
-  'webkitRTCPeerConnection',
-  'RTCDataChannel',
-  'RTCSessionDescription',
-  'RTCIceCandidate',
-  'RTCRtpSender',
-  'RTCRtpReceiver',
-];
 const FRAME_SELECTOR = 'iframe, frame, object, embed';
 const SECURITY_ERROR = 'SecurityError';
 const ALLOWED = 'allowed';
@@ -67,6 +63,23 @@ afterEach(() => {
   for (const frame of frames.splice(0)) {
     frame.remove();
   }
+});
+
+describe('serialized prelude', () => {
+  it('runs from its source alone in a fresh realm, so it needs nothing from this module', () => {
+    const frame = document.createElement('iframe');
+    document.body.append(frame);
+    frames.push(frame);
+    const child = frame.contentWindow as ChildWindow;
+    Reflect.set(child, 'RTCPeerConnection', function WebRtcStub() {});
+
+    new child.Function(CONTAINMENT_PRELUDE)();
+
+    expect(Reflect.get(child, 'RTCPeerConnection')).toBeUndefined();
+    expect(() => child.document.createElement('iframe')).toThrow(
+      expect.objectContaining({ name: SECURITY_ERROR })
+    );
+  });
 });
 
 describe('WebRTC', () => {
@@ -378,14 +391,6 @@ describe('frames', () => {
 });
 
 describe('resource hints', () => {
-  const HINT_RELS = [
-    'dns-prefetch',
-    'preconnect',
-    'prefetch',
-    'prerender',
-    'preload',
-    'modulepreload',
-  ];
   const HINT_HREF = 'https://hint.example/';
   const CONNECTED_STYLESHEET = `const link = document.createElement('link');
     link.rel = 'stylesheet';
@@ -398,7 +403,7 @@ describe('resource hints', () => {
         (link.getAttribute('rel') ?? '')
           .toLowerCase()
           .split(/[\t\n\f\r ]+/)
-          .some((token) => HINT_RELS.includes(token))
+          .some((token) => RESOURCE_HINT_RELS.includes(token))
       ),
       ...[...root.querySelectorAll('template')].flatMap((template) =>
         hintLinksIn(template.content)
@@ -421,7 +426,7 @@ describe('resource hints', () => {
       'a mixed-case rel among other tokens',
       `document.createElement('link').rel = 'icon\\tPreConnect'`,
     ],
-    ...HINT_RELS.map((rel): [string, string] => [
+    ...RESOURCE_HINT_RELS.map((rel): [string, string] => [
       `setAttribute with ${rel}`,
       `document.createElement('link').setAttribute('rel', '${rel}')`,
     ]),
