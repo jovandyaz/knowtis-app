@@ -400,7 +400,7 @@ function NoteEditor({
             onChange={handleTitleChange}
             readOnly={!canEdit}
             placeholder={t('editor.titlePlaceholder')}
-            className="border-0 bg-transparent px-0 text-2xl font-bold focus-visible:ring-0 focus-visible:ring-offset-0"
+            className="border-0 bg-transparent px-0 text-2xl md:text-2xl font-bold focus-visible:ring-0 focus-visible:ring-offset-0"
           />
         </div>
 

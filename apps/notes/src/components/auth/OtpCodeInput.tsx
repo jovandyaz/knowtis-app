@@ -49,7 +49,7 @@ export const OtpCodeInput = forwardRef<HTMLInputElement, OtpCodeInputProps>(
         onChange(toCode(event.clipboardData.getData('text')));
       }}
       className={cn(
-        'h-14 text-center font-mono text-3xl tracking-[0.5em] indent-[0.5em] sm:h-12 sm:text-2xl',
+        'h-14 text-center font-mono text-3xl tracking-[0.5em] indent-[0.5em] sm:h-12 sm:text-2xl md:text-2xl',
         className
       )}
     />
