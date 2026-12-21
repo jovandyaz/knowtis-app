@@ -12,7 +12,7 @@ import type * as Y from 'yjs';
 
 import {
   createTokenRefreshPolicy,
-  deriveWsBaseUrl,
+  resolveWsBaseUrl,
   type RefreshOutcome,
 } from '@knowtis/api-client';
 import type { CollaborativeUser } from '@knowtis/crdt';
@@ -450,23 +450,8 @@ export function useHocuspocusCollaboration({
 
 const COLLABORATION_PATH = '/collaboration';
 
-/** Resolves the WS URL from Vite env, falling back to localhost. */
 export function getCollaborationServerUrl(): string {
-  const env = import.meta.env;
-  const wsUrl = env['VITE_WS_URL'];
-  const apiUrl = env['VITE_API_URL'];
-
-  let base: string;
-  if (typeof wsUrl === 'string' && wsUrl.length > 0) {
-    base = wsUrl;
-  } else if (typeof apiUrl === 'string' && apiUrl.length > 0) {
-    base = deriveWsBaseUrl(apiUrl);
-  } else {
-    base = 'http://localhost:3333';
-  }
-
-  const wsBase = base.replace(/^http/, 'ws').replace(/\/+$/, '');
-  return `${wsBase}${COLLABORATION_PATH}`;
+  return `${resolveWsBaseUrl().replace(/^http/, 'ws')}${COLLABORATION_PATH}`;
 }
 
 /** Reads `VITE_COLLABORATION_MODE` — true for `websocket` or `hybrid`. */

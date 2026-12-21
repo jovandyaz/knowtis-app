@@ -9,7 +9,7 @@ import {
   type RefreshOutcome,
   type TokenRefreshPolicy,
 } from './token-refresh-policy';
-import { deriveWsBaseUrl } from './ws-url';
+import { resolveWsBaseUrl } from './ws-url';
 
 export interface AICompletePayload {
   action: CompletionAIAction;
@@ -209,17 +209,7 @@ export class AIClient {
   }
 
   private getWsUrl(): string {
-    if (this.wsUrl) {
-      return this.wsUrl;
-    }
-
-    const apiUrl = import.meta.env?.['VITE_API_URL'];
-    const baseUrl =
-      import.meta.env?.['VITE_WS_URL'] ||
-      (apiUrl && deriveWsBaseUrl(apiUrl)) ||
-      'http://localhost:3333';
-
-    return `${baseUrl}/ai`;
+    return this.wsUrl || `${resolveWsBaseUrl()}/ai`;
   }
 
   /** Reads the latest token via the auth function so reconnects pick up fresh credentials. */

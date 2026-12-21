@@ -50,7 +50,7 @@ export type {
   AgentTurnSettledPayload,
 } from './lib/agent.client';
 
-export { deriveWsBaseUrl } from './lib/ws-url';
+export { resolveWsBaseUrl } from './lib/ws-url';
 
 export {
   AUTH_REFRESH_LOCK,
