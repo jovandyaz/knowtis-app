@@ -270,19 +270,19 @@ function containmentPrelude({
       call(EMPTY[ELEMENT_NODE] as Method, node, []);
     }
   };
-  // Markup for a detached XML document cannot load anything yet; it is probed in an inert
-  // XML document all the same, then stripped where it landed, or emptied if that fails.
+  // Markup for a detached XML document cannot load anything yet; it is probed all the same
+  // with the parser the call uses, then stripped where it landed, or emptied if that fails.
   const parsed = (
     target: unknown,
     context: unknown,
     html: string,
-    parse: () => unknown
+    parse: () => unknown,
+    parser: unknown = isHtml(target) ? inert : inertXml
   ): unknown => {
+    refuseBlockedIn(context, html, parser);
     if (isHtml(target)) {
-      refuseBlockedIn(context, html);
       return parse();
     }
-    refuseBlockedIn(context, html, inertXml);
     const landing = nodeOrNull(parentNode, target) ?? target;
     const result = parse();
     try {
@@ -474,6 +474,7 @@ function containmentPrelude({
           );
         }
     );
+    // Both parse HTML even in an XML document, where an XML probe would read their markup otherwise.
     for (const name of ['setHTMLUnsafe', 'setHTML']) {
       if (describe(proto, name) !== undefined) {
         wrap(
@@ -482,8 +483,12 @@ function containmentPrelude({
           (original) =>
             function (this: unknown, value: unknown, options: unknown) {
               const html = markup(value);
-              return parsed(this, contextOf(this), html, () =>
-                call(original, this, [html, options])
+              return parsed(
+                this,
+                contextOf(this),
+                html,
+                () => call(original, this, [html, options]),
+                inert
               );
             }
         );

@@ -165,8 +165,8 @@
     target.innerHTML = xmlFrame('XML template next to a deep template tree');
     document.body.append(document.importNode(target.content, true));
   });
-  // setHTMLUnsafe parses as HTML even in an XML document, where the prelude's
-  // XML probe sees the CDATA section as text and only its strip removes the frame.
+  // setHTMLUnsafe parses as HTML even in an XML document, where an XML probe
+  // would see the CDATA section as text and miss the frame after it.
   record('XML setHTMLUnsafe', () => {
     const xml = new DOMParser().parseFromString('<root/>', 'application/xml');
     const target = xml.createElementNS(XHTML, 'div');

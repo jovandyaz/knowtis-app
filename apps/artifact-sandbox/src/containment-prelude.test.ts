@@ -278,42 +278,61 @@ describe('frames', () => {
     expect(framesIn(child.document)).toEqual([]);
   });
 
-  it('strips a frame that setHTMLUnsafe parses as HTML in an XML document, where the XML probe sees only text', () => {
-    const child = runArtifact(
-      `attempt('setHTMLUnsafe', () => {
-         const xml = new DOMParser().parseFromString('<root/>', 'application/xml');
-         const target = xml.createElementNS('${XHTML}', 'div');
-         xml.documentElement.append(target);
-         target.setHTMLUnsafe('<![CDATA[><iframe></iframe>]]>');
-         window.landed = target.innerHTML;
-       });`,
-      (window) => {
-        const setInnerHTML = Object.getOwnPropertyDescriptor(
-          window.Element.prototype,
-          'innerHTML'
-        )?.set;
-        const createElement = window.Document.prototype.createElement;
-        const htmlDocument = window.document;
-        Object.defineProperty(window.Element.prototype, 'setHTMLUnsafe', {
-          value(this: Element, html: string) {
-            const template = createElement.call(htmlDocument, 'template');
-            if (!(template instanceof window.HTMLTemplateElement)) {
-              throw new Error('createElement made no template');
-            }
-            setInnerHTML?.call(template, html);
-            this.replaceChildren(
-              this.ownerDocument.importNode(template.content, true)
-            );
-          },
-          configurable: true,
-          writable: true,
-        });
-      }
-    );
+  function htmlParsingSetHTMLUnsafe(window: ChildWindow): void {
+    const setInnerHTML = Object.getOwnPropertyDescriptor(
+      window.Element.prototype,
+      'innerHTML'
+    )?.set;
+    const createElement = window.Document.prototype.createElement;
+    const htmlDocument = window.document;
+    Object.defineProperty(window.Element.prototype, 'setHTMLUnsafe', {
+      value(this: Element, html: string) {
+        const template = createElement.call(htmlDocument, 'template');
+        if (!(template instanceof window.HTMLTemplateElement)) {
+          throw new Error('createElement made no template');
+        }
+        setInnerHTML?.call(template, html);
+        this.replaceChildren(
+          this.ownerDocument.importNode(template.content, true)
+        );
+      },
+      configurable: true,
+      writable: true,
+    });
+  }
 
-    expect(outcomes(child)).toEqual({ setHTMLUnsafe: ALLOWED });
-    expect(Reflect.get(child, 'landed')).not.toMatch(/<iframe/i);
-  });
+  it.each([
+    [
+      'refuses a frame that an XML probe would see as the text of a CDATA section',
+      '<![CDATA[><iframe></iframe>]]>',
+      SECURITY_ERROR,
+      /^$/,
+    ],
+    [
+      'lets through HTML that is not well-formed XML',
+      '<p>one<br>two</p>',
+      ALLOWED,
+      /^<p[^>]*>one<br[^>]*>two<\/p>$/,
+    ],
+  ])(
+    'probes setHTMLUnsafe in an XML document as the HTML it parses: %s',
+    (_case, html, outcome, landed) => {
+      const child = runArtifact(
+        `attempt('setHTMLUnsafe', () => {
+           const xml = new DOMParser().parseFromString('<root/>', 'application/xml');
+           const target = xml.createElementNS('${XHTML}', 'div');
+           xml.documentElement.append(target);
+           window.target = target;
+           target.setHTMLUnsafe(${JSON.stringify(html)});
+         });
+         window.landed = window.target.innerHTML;`,
+        htmlParsingSetHTMLUnsafe
+      );
+
+      expect(outcomes(child)).toEqual({ setHTMLUnsafe: outcome });
+      expect(Reflect.get(child, 'landed')).toMatch(landed);
+    }
+  );
 
   it('refuses document.write and writeln altogether, since markup split across calls and the rest of the page defeats any check of one call', () => {
     const child = runArtifact(`

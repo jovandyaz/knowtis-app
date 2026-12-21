@@ -57,7 +57,7 @@ const WEBRTC_PROBES: Record<string, string | null> = {
   'createDocument after a deep template tree': REFUSED,
   'XML outerHTML': REFUSED,
   'XML template next to a deep template tree': REFUSED,
-  'XML setHTMLUnsafe': null,
+  'XML setHTMLUnsafe': REFUSED,
   'static about:blank': null,
   'static srcdoc': null,
   'static javascript:': null,
