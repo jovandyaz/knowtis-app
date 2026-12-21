@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 
-import { authStore, tokenStorage } from '@/auth';
+import { authStore, tokenStorage } from '@/auth/setup';
 import { queryClient } from '@/lib/query-client';
 import { needsRefreshOnResume, onAppResume } from '@/native/use-app-resume';
 import { keepsDraftAcrossSwitch, useAgentStore } from '@/stores/agent.store';

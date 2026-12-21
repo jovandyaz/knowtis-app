@@ -1,4 +1,4 @@
-import { authStore } from '@/auth';
+import { authStore } from '@/auth/setup';
 import type * as AppResume from '@/native/use-app-resume';
 import type * as AgentStore from '@/stores/agent.store';
 import { act, render } from '@testing-library/react';
@@ -17,7 +17,7 @@ const { newConversation, cancelQueries, clear, session, resumeListeners } =
     resumeListeners: new Set<() => void>(),
   }));
 
-vi.mock('@/auth', async () => {
+vi.mock('@/auth/setup', async () => {
   const { createStore } = await import('zustand/vanilla');
   return {
     authStore: createStore(() => ({
