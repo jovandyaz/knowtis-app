@@ -22,9 +22,10 @@ export const CHILD_PAGE_PATHS = {
 } as const;
 const CHILD_SANDBOX = 'allow-scripts';
 const ANY_ORIGIN = '*';
-// The page's own load, then the one its document.close() fires in engines that follow the
-// spec; the loader confirms only after both, so a load beyond them must be a navigation.
-const MAX_LOADS_BEFORE_WRITTEN = 2;
+// The page's own load, then the one its document.close() fires. Chromium, Firefox and WebKit
+// fire both, but Chromium can deliver the second after the loader's confirmation when the child
+// runs in a process of its own, so only a load beyond both can be a navigation.
+const EXPECTED_LOADS = 2;
 const UNSUPPORTED_MESSAGE_ERROR = 'The sandbox does not support this message.';
 
 export interface ShimOptions {
@@ -109,10 +110,7 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
       if (rendered.loads === 1) {
         // The child's origin is opaque, so no target origin can name it.
         frame.contentWindow?.postMessage(artifact, ANY_ORIGIN, [channel.port2]);
-      } else if (
-        rendered.written ||
-        rendered.loads > MAX_LOADS_BEFORE_WRITTEN
-      ) {
+      } else if (rendered.loads > EXPECTED_LOADS) {
         removeChild();
         post({ type: 'navigated-away', sequence });
       }
