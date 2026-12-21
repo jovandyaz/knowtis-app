@@ -22,8 +22,9 @@ export const CHILD_PAGE_PATHS = {
 } as const;
 const CHILD_SANDBOX = 'allow-scripts';
 const ANY_ORIGIN = '*';
-// The page's own load, then the one its document.close() fires in engines that follow the
-// spec; the loader confirms only after both, so a load beyond them must be a navigation.
+// The page's own load, then the one its document.close() fires in engines that follow the spec.
+// Chromium can deliver that second load after the confirmation, which the guard then takes for a
+// navigation; whether to tolerate it is open in ADR 0004, decision 5.
 const MAX_LOADS_BEFORE_WRITTEN = 2;
 const UNSUPPORTED_MESSAGE_ERROR = 'The sandbox does not support this message.';
 
