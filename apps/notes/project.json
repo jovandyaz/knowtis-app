@@ -38,10 +38,6 @@
         },
         "production": {
           "mode": "production"
-        },
-        "mobile": {
-          "mode": "mobile",
-          "outputPath": "dist/apps/notes-mobile"
         }
       }
     },

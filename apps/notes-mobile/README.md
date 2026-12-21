@@ -9,19 +9,19 @@ A Capacitor 9 shell around a `mobile` build of [`apps/notes`](../notes). The web
 
 ## Commands
 
-| Command                             | What it does                                                                                                                    |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm nx run notes-mobile:sync:ios` | Builds `notes` with its `mobile` configuration (Vite mode `mobile`, output `dist/apps/notes-mobile`), then runs `cap sync ios`. |
-| `pnpm nx run notes-mobile:run:ios`  | Syncs, then installs and launches the app. Add `-- --list` to list simulators and devices, and `-- --target <id>` to pick one.  |
-| `pnpm nx run notes-mobile:open:ios` | Syncs, then opens `ios/App/App.xcodeproj` in Xcode.                                                                             |
+| Command                             | What it does                                                                                                                   |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `pnpm nx run notes-mobile:sync:ios` | Runs `bundle` (the `apps/notes` Vite config in mode `mobile`, output `dist/apps/notes-mobile`), then `cap sync ios`.           |
+| `pnpm nx run notes-mobile:run:ios`  | Syncs, then installs and launches the app. Add `-- --list` to list simulators and devices, and `-- --target <id>` to pick one. |
+| `pnpm nx run notes-mobile:open:ios` | Syncs, then opens `ios/App/App.xcodeproj` in Xcode.                                                                            |
 
-`sync:ios` always rebuilds the web bundle. Nx does not hash git-ignored env files, so a cached bundle could carry the API URL of an earlier build. The target is not called `build` so that `nx affected -t build` in CI leaves it alone.
+`bundle` is never cached, so `sync:ios` always rebuilds the web bundle: Nx does not hash git-ignored env files, so a cached bundle could carry the API URL of an earlier build. It depends only on `design-system:build`, whose generated tokens the styles import; the workspace packages resolve from source, so it never runs the web build. No target here is called `build`, so `nx affected -t build` in CI leaves them alone.
 
 ## Configuration
 
-The mobile bundle reads `apps/notes/.env.mobile`, which sets every public `VITE_*` key of `apps/notes/.env.example` to its production value, so nothing comes from your own `.env`. `VITE_PUBLIC_POSTHOG_KEY` is empty on purpose: analytics stay off in the app until the public key is added. A test keeps the two files in step.
+The bundle's env lives in this project. `.env.mobile` sets every public `VITE_*` key of `apps/notes/.env.example` to its production value, and `NODE_ENV=production`. Nx loads it into the `bundle` task, and Vite reads env files only from this directory (`envDir`), so your `apps/notes/.env` never reaches the app; variables exported in your shell still win. `VITE_PUBLIC_POSTHOG_KEY` is empty on purpose: analytics stay off in the app until the public key is added. `notes-mobile:test` keeps the two files in step. The file cannot live in `apps/notes`: the sharing E2E refuses any dotenv file there.
 
-`apps/notes/.env.mobile.local` (git-ignored) is only for a simulator build against a local API, for example `VITE_API_URL=http://localhost:3333/api/v1` and `VITE_WS_URL=http://localhost:3333`. A phone cannot reach your Mac's `localhost`: delete the file before building for the phone.
+`apps/notes-mobile/.env.mobile.local` (git-ignored) is only for a simulator build against a local API, for example `VITE_API_URL=http://localhost:3333/api/v1` and `VITE_WS_URL=http://localhost:3333`. A phone cannot reach your Mac's `localhost`: delete the file before building for the phone.
 
 The app keeps Capacitor's default iOS origin, `capacitor://localhost`, and the browser's `fetch`. The API recognises the iOS app by that exact `Origin` together with `Knowtis-Client: ios`, so do not set `server.url`, `server.hostname`, `server.iosScheme` or `CapacitorHttp` here.
 

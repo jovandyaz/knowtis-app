@@ -5,14 +5,34 @@
   "tags": ["type:app", "scope:notes"],
   "implicitDependencies": ["notes"],
   "targets": {
+    "bundle": {
+      "executor": "@nx/vite:build",
+      "cache": false,
+      "dependsOn": [
+        {
+          "projects": ["design-system"],
+          "target": "build"
+        }
+      ],
+      "outputs": ["{options.outputPath}"],
+      "defaultConfiguration": "mobile",
+      "options": {
+        "configFile": "apps/notes/vite.config.ts",
+        "tsConfig": "apps/notes/tsconfig.app.json",
+        "outputPath": "dist/apps/notes-mobile",
+        "envDir": "../notes-mobile"
+      },
+      "configurations": {
+        "mobile": {
+          "mode": "mobile"
+        }
+      }
+    },
     "sync:ios": {
       "executor": "nx:run-commands",
+      "dependsOn": ["bundle"],
       "options": {
-        "commands": [
-          "nx run notes:build:mobile --skip-nx-cache",
-          "cap sync ios"
-        ],
-        "parallel": false,
+        "command": "cap sync ios",
         "cwd": "apps/notes-mobile"
       }
     },
@@ -30,6 +50,21 @@
       "options": {
         "command": "cap run ios --no-sync",
         "cwd": "apps/notes-mobile"
+      }
+    },
+    "test": {
+      "executor": "@nx/vitest:test",
+      "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
+      "options": {
+        "reportsDirectory": "../../coverage/apps/notes-mobile",
+        "passWithNoTests": false,
+        "configFile": "apps/notes-mobile/vitest.config.ts"
+      }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tools/typecheck-project.sh {projectRoot}"
       }
     }
   }
