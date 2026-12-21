@@ -105,6 +105,29 @@ const FRAMED_MARKUP: [string, string][] = [
     '<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;/mglyph&gt;&lt;embed&#9;src=data:,framed&gt;">',
   ],
 ];
+const REFRESH_SELECTOR = 'meta[http-equiv="refresh" i]';
+const REFRESH_MARKUP: [string, string][] = [
+  [
+    'a meta refresh to a sandbox path',
+    '<meta http-equiv="refresh" content="0;url=/v1/child.html">',
+  ],
+  [
+    'an uppercase META REFRESH',
+    '<META HTTP-EQUIV="REFRESH" CONTENT="0;URL=/v1/scriptless.html">',
+  ],
+  [
+    'a meta refresh that breaks out of svg',
+    '<svg><meta http-equiv="Refresh" content="0;url=/v1/child.html"></svg>',
+  ],
+  [
+    'a meta refresh inside a template',
+    '<template><meta http-equiv="refresh" content="0"></template>',
+  ],
+  [
+    'a meta refresh that only appears once the markup is serialized and parsed again',
+    '<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;/mglyph&gt;&lt;meta&#9;http-equiv=refresh&#9;content=0&gt;">',
+  ],
+];
 const ARTIFACT =
   '<!doctype html><html><head><title>Artifact</title></head><body><p>Artifact</p><script>window.artifactRan = true;</script></body></html>';
 const SUPPRESSING_ARTIFACT = `<p>Artifact</p><script>
@@ -211,6 +234,15 @@ function frames(root: Document | DocumentFragment): Element[] {
     ...root.querySelectorAll(FRAME_SELECTOR),
     ...[...root.querySelectorAll('template')].flatMap((template) =>
       frames(template.content)
+    ),
+  ];
+}
+
+function refreshes(root: Document | DocumentFragment): Element[] {
+  return [
+    ...root.querySelectorAll(REFRESH_SELECTOR),
+    ...[...root.querySelectorAll('template')].flatMap((template) =>
+      refreshes(template.content)
     ),
   ];
 }
@@ -382,6 +414,13 @@ describe.each(PAGES)('$name loader', ({ html }) => {
     expectHintedArtifactShown();
     expect(frames(childDocument())).toEqual([]);
     expect(Reflect.get(childWindow(), 'framed')).toBeUndefined();
+  });
+
+  it.each(REFRESH_MARKUP)('writes the artifact without %s', (_case, markup) => {
+    deliver(documentMessage(hintedArtifact(markup)));
+
+    expectHintedArtifactShown();
+    expect(refreshes(childDocument())).toEqual([]);
   });
 
   it.each([

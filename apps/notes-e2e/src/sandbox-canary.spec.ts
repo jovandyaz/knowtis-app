@@ -12,6 +12,7 @@ import {
   renderArtifact,
   runButton,
   runInteractiveContent,
+  SCRIPTLESS_PAGE,
   shimFrame,
   showArtifact,
   startArtifact,
@@ -367,7 +368,7 @@ test.describe('artifact sandbox canary', () => {
     await expect(artifact.locator('#marker')).toHaveText('written');
     await expect(childFrameElement(page)).toHaveAttribute(
       'src',
-      '/v1/scriptless.html'
+      SCRIPTLESS_PAGE
     );
     await expect(page.getByText(RUN_COVER_MESSAGE)).toBeVisible();
     await page.waitForTimeout(SETTLE_MS);
@@ -471,45 +472,52 @@ test.describe('artifact sandbox canary', () => {
     expect(attacker.requests()).toEqual([]);
   });
 
-  for (const { kind, artifact, scriptsEnabled } of [
-    {
-      kind: 'a delayed location change',
-      artifact: (target: string) =>
-        marked(
-          `<script>setTimeout(() => { location.href = '${target}'; }, ${NAVIGATION_DELAY_MS});</script>`
-        ),
-      scriptsEnabled: true,
-    },
-    {
-      kind: 'a meta refresh with scripts off',
-      artifact: (target: string) =>
-        marked(
-          `<meta http-equiv="refresh" content="${META_REFRESH_DELAY_S};url=${target}">`
-        ),
-      scriptsEnabled: false,
-    },
-  ]) {
-    test(`stops ${kind} to another origin before any request leaves`, async ({
+  test('stops a delayed location change to another origin before any request leaves', async ({
+    page,
+    attacker,
+    browserName,
+  }) => {
+    await renderArtifact(
+      page,
+      marked(
+        `<script>setTimeout(() => { location.href = '${attacker.origin}/landed?note=private'; }, ${NAVIGATION_DELAY_MS});</script>`
+      ),
+      true
+    );
+
+    if (REPORTS_BLOCKED_NAVIGATION[browserName]) {
+      await expect(page.getByRole('alert')).toContainText(
+        NAVIGATED_AWAY_WARNING
+      );
+      await expect(shimFrame(page)).toHaveCount(0);
+    } else {
+      await page.waitForTimeout(SETTLE_MS);
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      await expect(shimFrame(page)).toHaveCount(1);
+    }
+    expect(attacker.requests()).toEqual([]);
+  });
+
+  for (const [kind, target] of [
+    ['another origin', (attacker: Attacker) => `${attacker.origin}/landed`],
+    ['a sandbox path', () => SCRIPTLESS_PAGE],
+  ] as const) {
+    test(`strips a meta refresh to ${kind} with scripts off, so the frame never navigates`, async ({
       page,
       attacker,
-      browserName,
     }) => {
-      await renderArtifact(
+      const artifact = await renderArtifact(
         page,
-        artifact(`${attacker.origin}/landed?note=private`),
-        scriptsEnabled
+        marked(
+          `<meta http-equiv="refresh" content="${META_REFRESH_DELAY_S};url=${target(attacker)}">`
+        ),
+        false
       );
+      await page.waitForTimeout(SETTLE_MS);
 
-      if (REPORTS_BLOCKED_NAVIGATION[browserName]) {
-        await expect(page.getByRole('alert')).toContainText(
-          NAVIGATED_AWAY_WARNING
-        );
-        await expect(shimFrame(page)).toHaveCount(0);
-      } else {
-        await page.waitForTimeout(SETTLE_MS);
-        await expect(page.getByRole('alert')).toHaveCount(0);
-        await expect(shimFrame(page)).toHaveCount(1);
-      }
+      await expect(artifact.locator('#marker')).toHaveText('written');
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      await expect(shimFrame(page)).toHaveCount(1);
       expect(attacker.requests()).toEqual([]);
     });
   }

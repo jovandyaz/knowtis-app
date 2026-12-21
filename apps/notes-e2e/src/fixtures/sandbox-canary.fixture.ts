@@ -31,6 +31,8 @@ const SANDBOX_HOSTNAME = new URL(E2E.sandbox).hostname;
 const SHIM_FRAME = 'iframe[src$="/v1/frame.html"]';
 const ARTIFACT_FRAME = 'iframe';
 const SCRIPTED_PAGE = '/v1/child.html';
+/** The path of the child page that a scripts-off render, and every render before its click, loads. */
+export const SCRIPTLESS_PAGE = '/v1/scriptless.html';
 const RUN_BUTTON_NAME = 'Run interactive content';
 const MARKER = '#marker';
 const NET_LOG_RESOLVE_EVENT = 'HOST_RESOLVER_MANAGER_REQUEST';
