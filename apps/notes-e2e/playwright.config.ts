@@ -37,7 +37,7 @@ export default defineConfig({
       name: 'chromium',
       use: {
         ...devices['Desktop Chrome'],
-        channel: process.env['SHARING_E2E_BROWSER_CHANNEL'],
+        channel: process.env['SHARING_E2E_BROWSER_CHANNEL'] ?? 'chromium',
       },
     },
     {
