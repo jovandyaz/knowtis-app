@@ -1,10 +1,9 @@
-export type NativePlatform = 'ios' | 'android';
+export type NativePlatform = 'ios';
 
 export const NATIVE_CLIENT_HEADER = 'x-knowtis-client';
 
 export const NATIVE_ORIGINS: Readonly<Record<NativePlatform, string>> = {
   ios: 'capacitor://localhost',
-  android: 'https://localhost',
 };
 
 function isNativePlatform(value: string): value is NativePlatform {

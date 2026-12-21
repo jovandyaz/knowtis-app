@@ -21,6 +21,10 @@ describe('resolveNativePlatform', () => {
     expect(resolveNativePlatform(IOS_ORIGIN, 'android')).toBeNull();
   });
 
+  it('does not accept the Android app yet', () => {
+    expect(resolveNativePlatform('https://localhost', 'android')).toBeNull();
+  });
+
   it('compares the header exactly, without trimming or case folding', () => {
     expect(resolveNativePlatform(IOS_ORIGIN, 'IOS ')).toBeNull();
   });

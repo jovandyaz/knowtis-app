@@ -137,7 +137,7 @@ Passing `anonymousToken` in the body reuses the same identity instead of minting
 
 ### Native clients
 
-The Capacitor apps carry the refresh token themselves instead of in the `rid` cookie. `resolveNativePlatform` (`utils/native-client.ts`) treats a request as native only when **both** hold: `X-Knowtis-Client` names a platform (`ios` or `android`, compared exactly, with no trimming or case folding) **and** `Origin` is exactly that platform's WebView origin in `NATIVE_ORIGINS` (`capacitor://localhost` for iOS, `https://localhost` for Android). Any page can send the header, but the browser sets `Origin` itself, so a web origin sending it (even a script injected into the web app) still gets the web flow: refresh cookie, no refresh token in the body, `SESSION_EXPIRY_MS` lifetime. Nothing in the request body takes part in the decision.
+The Capacitor iOS app carries the refresh token itself instead of in the `rid` cookie. `resolveNativePlatform` (`utils/native-client.ts`) treats a request as native only when **both** hold: `X-Knowtis-Client` is exactly `ios` (no trimming or case folding) **and** `Origin` is exactly the iOS WebView origin, `NATIVE_ORIGINS.ios` (`capacitor://localhost`). Android is not accepted yet: `X-Knowtis-Client: android` from `https://localhost` gets the web flow like any other caller. Any page can send the header, but the browser sets `Origin` itself, so a web origin sending it (even a script injected into the web app) still gets the web flow: refresh cookie, no refresh token in the body, `SESSION_EXPIRY_MS` lifetime. Nothing in the request body takes part in the decision.
 
 A native request skips every cookie helper, so no native response carries `Set-Cookie`:
 
@@ -150,7 +150,7 @@ A native request skips every cookie helper, so no native response carries `Set-C
 
 Native `refresh` and `logout` read only `refreshToken` from the JSON body and ignore any `rid` or `rid_bo` cookie; a native `refresh` without it is a `400`, a native `logout` without it is a no-op `204`. Login, register and anonymous open the session with `SessionContext.client: 'native'`, which gives it the [native lifetime](#token-refresh). A refresh keeps whatever lifetime the token's signed claims name, so the transport a refresh arrives on never changes it.
 
-`buildAllowedOrigins` adds `NATIVE_ORIGINS.ios` to the CORS allowlist in every environment, which the Socket.IO adapter shares; the Android origin is not in it. `buildCorsOptions` sets no `allowedHeaders`, so a preflight reflects the requested headers and `X-Knowtis-Client` passes without its own entry.
+`buildAllowedOrigins` adds `NATIVE_ORIGINS.ios` to the CORS allowlist in every environment, which the Socket.IO adapter shares. `buildCorsOptions` sets no `allowedHeaders`, so a preflight reflects the requested headers and `X-Knowtis-Client` passes without its own entry.
 
 ---
 

@@ -54,6 +54,10 @@ const WEB_CALLERS = [
     caller: 'the iOS origin without the header',
     headers: { origin: IOS_ORIGIN },
   },
+  {
+    caller: 'the Android WebView origin with the android header',
+    headers: { origin: 'https://localhost', [CLIENT_HEADER]: 'android' },
+  },
 ];
 
 const CONFIG: Readonly<Record<string, string>> = {
