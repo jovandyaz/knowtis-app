@@ -182,7 +182,7 @@ function InternalEditor({
         role: 'textbox',
         'aria-label': t('editor.contentLabel'),
         class: cn(
-          'prose prose-sm sm:prose-base max-w-none',
+          'prose prose-base max-w-none',
           `${EDITOR_MIN_HEIGHT} ${EDITOR_PADDING}`,
           'focus:outline-none',
           'prose-headings:text-foreground prose-headings:font-bold',
