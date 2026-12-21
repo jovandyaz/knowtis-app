@@ -128,7 +128,7 @@ The admin backoffice deploys the same way through the `deploy-backoffice` job, g
 
 1. Set `VITE_ARTIFACT_PARENT_ORIGINS=https://knowtis.app` for production on `knowtis-usercontent`, with the Root Directory at the repository root.
 2. Deploy with `vercel pull`, `vercel build --prod` and `vercel deploy --prebuilt --prod`, each with `--local-config=apps/artifact-sandbox/vercel.json`.
-3. Confirm the production URL and that the shim was built with `VITE_ARTIFACT_PARENT_ORIGINS` (an unset variable still builds, for `localhost` only; the README gives the check). Then check with `curl -sI` that `v1/frame.html`, `v1/child.html` and `v1/scriptless.html` each answer `200` with exactly one `Content-Security-Policy` and `Cache-Control: no-store`, and the child pages `X-DNS-Prefetch-Control: off`.
+3. Confirm the production URL and that the shim was built with the right `VITE_ARTIFACT_PARENT_ORIGINS` (`vercel build` fails when it is unset; the README gives the check of its value). Then check with `curl -sI` that `v1/frame.html`, `v1/child.html` and `v1/scriptless.html` each answer `200` with exactly one `Content-Security-Policy` and `Cache-Control: no-store`, and the child pages `X-DNS-Prefetch-Control: off`.
 4. Before a screen renders artifacts, set `VITE_ARTIFACT_SANDBOX_ORIGIN` on the notes project to that URL: `SandboxedHtmlFrame` reads it and throws without it. The root `vercel.json` report-only `frame-src` already names `https://knowtis-usercontent.vercel.app`; if the confirmed URL differs, change it there and in `apps/notes/src/security-headers.test.ts`.
 
 ---

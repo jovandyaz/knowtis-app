@@ -58,7 +58,7 @@ How the shim renders:
 
 ## Configuration
 
-`VITE_ARTIFACT_PARENT_ORIGINS` (build time, comma-separated) lists the exact app origins allowed to connect, for example `https://knowtis.app`. Unset means `http://localhost:4200`, the notes dev server. Anything that is not an exact `http(s)` origin fails the build (`src/parent-origins.ts`). It names the app, never the sandbox origin itself: the pages reach their own origin only through relative paths and `'self'`.
+`VITE_ARTIFACT_PARENT_ORIGINS` (build time, comma-separated) lists the exact app origins allowed to connect, for example `https://knowtis.app`. Unset means `http://localhost:4200`, the notes dev server, except in a Vercel build (`VERCEL=1`, which `vercel build` and Vercel's own builds set), where an unset variable fails the build. Anything that is not an exact `http(s)` origin fails it everywhere (`src/parent-origins.ts`). It names the app, never the sandbox origin itself: the pages reach their own origin only through relative paths and `'self'`.
 
 The sandbox origin is configuration on the app side: `VITE_ARTIFACT_SANDBOX_ORIGIN` in `apps/notes`, which `SandboxedHtmlFrame` (`apps/notes/src/components/artifacts/html/`) reads and refuses unless it is an exact `http(s)` origin. In production it is `https://knowtis-usercontent.vercel.app`, the Vercel project `knowtis-usercontent` (team `startrupers`). `vercel.app` is on the [Public Suffix List](https://publicsuffix.org/list/), so that host is a site of its own, apart from `knowtis.app` and from every other `*.vercel.app` project. Moving to an own domain later changes that variable and the app's `frame-src`, nothing here.
 
@@ -84,11 +84,13 @@ CI builds and tests this app but never deploys it, and agents neither link nor d
    ```
 
 3. Confirm the production URL the deploy reports; it is expected to be `https://knowtis-usercontent.vercel.app`. It must answer without Vercel's Deployment Protection, or no browser can load the frame.
-4. Confirm the production build has `VITE_ARTIFACT_PARENT_ORIGINS`. An unset variable still builds, with the local default `http://localhost:4200`, and that shim would refuse the app. The shim's script passes the configured list as a quoted literal, which a build without the variable does not contain:
+4. Confirm the production build has the right `VITE_ARTIFACT_PARENT_ORIGINS`. `vercel build` fails without it, but a wrong origin still builds, and that shim would refuse the app. The shim's scripts carry the configured list as a quoted literal; this fetches every script `frame.html` loads, whatever the bundle is named:
 
    ```bash
    SANDBOX=https://knowtis-usercontent.vercel.app
-   curl -s "$SANDBOX$(curl -s "$SANDBOX/v1/frame.html" | grep -o '/assets/frame-[^"]*\.js')" | grep -c '"https://knowtis.app"'
+   for src in $(curl -s "$SANDBOX/v1/frame.html" | grep -o '<script[^>]* src="[^"]*"' | sed 's/.* src="//; s/"$//'); do
+     curl -s "$SANDBOX$src"
+   done | grep -c '"https://knowtis.app"'
    ```
 
    It must print at least `1`. Once the notes app embeds the sandbox, also check that an artifact renders on `https://knowtis.app`: the shim answers `ready` only to a listed origin.
