@@ -67,6 +67,18 @@ function openRuntimeChild(): RuntimeChild {
   return { frame, child, port, observers };
 }
 
+function scriptsBlockedPolicy(document: Document): Element | null {
+  return document.head.querySelector(
+    `meta[http-equiv="Content-Security-Policy"][content="${SCRIPTS_BLOCKED_CSP}"]`
+  );
+}
+
+function uncaughtErrors(child: Window): string[] {
+  const errors: string[] = [];
+  child.addEventListener('error', (event) => errors.push(event.message));
+  return errors;
+}
+
 function parse(html: string): Document {
   return new DOMParser().parseFromString(html, 'text/html');
 }
@@ -219,11 +231,25 @@ describe('injectFrameRuntime', () => {
       })
     );
     expect(Reflect.get(child, 'portSeen')).toBe(false);
+    expect(scriptsBlockedPolicy(child.document)).not.toBeNull();
+    frame.remove();
+  });
+
+  it('blocks the artifact scripts and stops, with nothing thrown, when the loader left it no port', () => {
+    const { frame, child } = openRuntimeChild();
+    Reflect.deleteProperty(child, RUNTIME_PORT_PROPERTY);
+
+    child.document.open();
+    const errors = uncaughtErrors(child);
+    child.document.write(injectFrameRuntime('<p>x</p>'));
+    child.document.close();
+
+    expect(errors).toEqual([]);
+    expect(scriptsBlockedPolicy(child.document)).not.toBeNull();
     expect(
-      child.document.head.querySelector(
-        `meta[http-equiv="Content-Security-Policy"][content="${SCRIPTS_BLOCKED_CSP}"]`
-      )
-    ).not.toBeNull();
+      Object.getOwnPropertyDescriptor(child.Document.prototype, 'createElement')
+        ?.configurable
+    ).toBe(true);
     frame.remove();
   });
 });

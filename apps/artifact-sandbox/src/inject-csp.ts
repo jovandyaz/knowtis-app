@@ -29,13 +29,27 @@ const PRELUDE_FAILED_MESSAGE =
 
 // The runtime is the written document's first script, so it takes the port and
 // deletes the property before the prelude or any artifact script can fail or read it.
-// A prelude that fails leaves the artifact uncontained, so a stricter policy stops its scripts.
+// Without a port, or with a prelude that fails, the artifact would run uncontained,
+// so a stricter policy stops its scripts.
 // The shim relays nothing before the loader's confirmation, which the loader's
 // load listener queues first, so the runtime holds its reports until a task after load.
 const FRAME_RUNTIME_SCRIPT = `<script>(() => {
-  const port = window[${JSON.stringify(RUNTIME_PORT_PROPERTY)}];
-  delete window[${JSON.stringify(RUNTIME_PORT_PROPERTY)}];
-  const send = port.postMessage;
+  const blockScripts = () => {
+    const policy = document.createElement('meta');
+    policy.httpEquiv = 'Content-Security-Policy';
+    policy.content = ${JSON.stringify(SCRIPTS_BLOCKED_CSP)};
+    document.head.append(policy);
+  };
+  let port;
+  let send;
+  try {
+    port = window[${JSON.stringify(RUNTIME_PORT_PROPERTY)}];
+    delete window[${JSON.stringify(RUNTIME_PORT_PROPERTY)}];
+    send = port.postMessage;
+  } catch {
+    blockScripts();
+    return;
+  }
   const apply = Reflect.apply;
   const root = document.documentElement;
   const later = window.setTimeout.bind(window);
@@ -52,10 +66,7 @@ const FRAME_RUNTIME_SCRIPT = `<script>(() => {
   try {
     ${CONTAINMENT_PRELUDE}
   } catch (error) {
-    const policy = document.createElement('meta');
-    policy.httpEquiv = 'Content-Security-Policy';
-    policy.content = ${JSON.stringify(SCRIPTS_BLOCKED_CSP)};
-    document.head.append(policy);
+    blockScripts();
     report({ type: ${JSON.stringify(ERROR_TYPE)}, message: ${JSON.stringify(PRELUDE_FAILED_MESSAGE)} + ' ' + String(error) });
   }
   addEventListener('error', (event) => {
