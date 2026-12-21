@@ -46,11 +46,11 @@ const PRELUDE_CONSTANTS: PreludeConstants = {
 };
 
 // Serialized into the render, so it may use only its parameters and the realm's globals.
-// A frame's realm and a hint's connection both exist on insertion, before any
-// MutationObserver runs, so creation and markup paths must refuse them up front.
-// The artifact then owns every prototype and iterator here, so code that runs after setup never
-// assigns to an array or object (assignment runs setters up the prototype chain) and never
-// iterates, spreads or destructures; it hands array literals to the built-ins it captured.
+// A frame's realm and a hint's connection both exist on insertion, before any MutationObserver
+// runs, so creation and markup paths refuse them up front. After setup the artifact owns every
+// prototype and iterator, so this code never assigns into arrays or objects (inherited setters
+// would run) nor iterates, spreads or destructures; built-ins get array literals and
+// null-prototype dictionaries, since WebIDL reads a dictionary's missing members via [[Get]].
 function containmentPrelude({
   webrtcGlobals,
   frameTags,
@@ -68,6 +68,10 @@ function containmentPrelude({
   const define = Object.defineProperty;
   const prototypeOf = Object.getPrototypeOf;
   const toText = String;
+  const create = Object.create;
+  const assign = Object.assign;
+  const dictionary = <T extends object>(members: T): T =>
+    assign(create(null), members);
   const SecurityError = DOMException;
   const ELEMENT_NODE = Node.ELEMENT_NODE;
   const ATTRIBUTE_NODE = Node.ATTRIBUTE_NODE;
@@ -316,8 +320,9 @@ function containmentPrelude({
       each(call(addedNodes, records[index], []), contain);
     }
   });
+  const SUBTREE_CHILD_LIST = dictionary({ childList: true, subtree: true });
   const watch = (target: unknown): void => {
-    call(observe, observer, [target, { childList: true, subtree: true }]);
+    call(observe, observer, [target, SUBTREE_CHILD_LIST]);
   };
   const wrap = (object: object, name: string, wrapper: Wrapper): void => {
     for (
@@ -451,7 +456,11 @@ function containmentPrelude({
         if (isFrameTag(tag)) {
           refuse();
         }
-        return call(original, this, [name, constructor, { extends: tag }]);
+        return call(original, this, [
+          name,
+          constructor,
+          dictionary({ extends: tag }),
+        ]);
       }
   );
   const markupTargets: [object, (target: unknown) => unknown][] = [

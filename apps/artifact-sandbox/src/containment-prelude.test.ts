@@ -443,6 +443,29 @@ describe('frames', () => {
     }
   );
 
+  it.each(['open', 'closed'])(
+    'still watches a %s shadow root when the artifact plants MutationObserverInit members on Object.prototype',
+    async (mode) => {
+      const child = runArtifact(`
+        Object.prototype.attributes = false;
+        Object.prototype.attributeOldValue = true;
+        const host = document.createElement('div');
+        document.body.append(host);
+        attempt('attachShadow', () => {
+          window.shadow = host.attachShadow({ mode: '${mode}' });
+        });
+      `);
+      expect(outcomes(child)).toEqual({ attachShadow: ALLOWED });
+      const shadow = Reflect.get(child, 'shadow') as ShadowRoot;
+      const foreign = document.createElement('iframe');
+
+      shadow.append(foreign);
+      expect(foreign.parentNode).toBe(shadow);
+
+      await vi.waitFor(() => expect(foreign.parentNode).toBeNull());
+    }
+  );
+
   it.each([
     ['itself', false],
     ['inside another element', true],
