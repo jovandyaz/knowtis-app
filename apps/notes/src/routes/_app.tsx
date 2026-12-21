@@ -151,7 +151,7 @@ function AppLayout() {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-(--background)">
+    <div className="flex h-[calc(100vh-var(--app-keyboard-inset,0px))] overflow-hidden bg-(--background) pt-[env(safe-area-inset-top)]">
       <Sidebar />
       {!isAnonymous && <SettingsModal />}
       <VerifyEmailDialog />

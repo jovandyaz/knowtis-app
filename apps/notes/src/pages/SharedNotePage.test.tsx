@@ -219,6 +219,19 @@ describe('SharedNotePage loading state', () => {
   });
 });
 
+describe('SharedNotePage layout', () => {
+  it('ends the page where an on-screen keyboard begins, below the status bar', () => {
+    renderPage();
+
+    const page = screen.getByRole('main').parentElement?.parentElement;
+    expect(page).toHaveClass(
+      'h-[calc(100vh-var(--app-keyboard-inset,0px))]',
+      'pt-[env(safe-area-inset-top)]'
+    );
+    expect(page).not.toHaveClass('h-screen');
+  });
+});
+
 describe('SharedNotePage sign-in call to action', () => {
   it('offers sign-in to an anonymous visitor', () => {
     authUser.mockReturnValue({ isAnonymous: true });
