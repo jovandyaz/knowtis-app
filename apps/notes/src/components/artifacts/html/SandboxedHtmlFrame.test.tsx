@@ -32,6 +32,37 @@ interface Shim {
   port: MessagePort;
   received: unknown[];
   send: (message: unknown) => void;
+  /** Sends `message` about the last render the shim received, as the shim does. */
+  report: (message: object) => void;
+}
+
+interface ExpectedRender {
+  type: 'render';
+  sequence: unknown;
+  html: string;
+  scriptsEnabled: boolean;
+}
+
+function renderOf(html: string, scriptsEnabled: boolean): ExpectedRender {
+  return {
+    type: 'render',
+    sequence: expect.any(Number),
+    html,
+    scriptsEnabled,
+  };
+}
+
+function lastSequence(received: unknown[]): number {
+  const last: unknown = received.at(-1);
+  if (
+    typeof last !== 'object' ||
+    last === null ||
+    !('sequence' in last) ||
+    typeof last.sequence !== 'number'
+  ) {
+    throw new Error('the shim has received no render');
+  }
+  return last.sequence;
 }
 
 const openPorts: MessagePort[] = [];
@@ -67,7 +98,13 @@ function connectShim(element: HTMLIFrameElement = frame()): Shim {
   openPorts.push(port);
   const received: unknown[] = [];
   port.onmessage = (event: MessageEvent) => received.push(event.data);
-  return { port, received, send: (data) => port.postMessage(data) };
+  return {
+    port,
+    received,
+    send: (data) => port.postMessage(data),
+    report: (data) =>
+      port.postMessage({ ...data, sequence: lastSequence(received) }),
+  };
 }
 
 function settle(): Promise<void> {
@@ -77,11 +114,7 @@ function settle(): Promise<void> {
 async function readyShim(html = HTML): Promise<Shim> {
   const shim = connectShim();
   shim.send({ type: 'ready' });
-  await waitFor(() =>
-    expect(shim.received).toEqual([
-      { type: 'render', html, scriptsEnabled: false },
-    ])
-  );
+  await waitFor(() => expect(shim.received).toEqual([renderOf(html, false)]));
   return shim;
 }
 
@@ -92,11 +125,7 @@ function runButton(): HTMLElement {
 async function runScripts(shim: Shim, html = HTML): Promise<void> {
   fireEvent.click(runButton());
   await waitFor(() =>
-    expect(shim.received.at(-1)).toEqual({
-      type: 'render',
-      html,
-      scriptsEnabled: true,
-    })
+    expect(shim.received.at(-1)).toEqual(renderOf(html, true))
   );
 }
 
@@ -168,9 +197,7 @@ describe('SandboxedHtmlFrame', () => {
 
     shim.send({ type: 'ready' });
     await waitFor(() =>
-      expect(shim.received).toEqual([
-        { type: 'render', html: NEXT_HTML, scriptsEnabled: false },
-      ])
+      expect(shim.received).toEqual([renderOf(NEXT_HTML, false)])
     );
   });
 
@@ -190,8 +217,8 @@ describe('SandboxedHtmlFrame', () => {
 
     await waitFor(() =>
       expect(shim.received).toEqual([
-        { type: 'render', html: HTML, scriptsEnabled: false },
-        { type: 'render', html: NEXT_HTML, scriptsEnabled: false },
+        renderOf(HTML, false),
+        renderOf(NEXT_HTML, false),
       ])
     );
   });
@@ -204,9 +231,7 @@ describe('SandboxedHtmlFrame', () => {
       expect(runButton()).toBeVisible();
       expect(screen.getByText(RUN_COVER_MESSAGE)).toBeVisible();
       await settle();
-      expect(shim.received).toEqual([
-        { type: 'render', html: HTML, scriptsEnabled: false },
-      ]);
+      expect(shim.received).toEqual([renderOf(HTML, false)]);
     });
 
     it('posts a scripts-on render once the user clicks the run button, and lifts the cover', async () => {
@@ -230,9 +255,7 @@ describe('SandboxedHtmlFrame', () => {
       shim.send({ type: 'ready' });
 
       await waitFor(() =>
-        expect(shim.received).toEqual([
-          { type: 'render', html: HTML, scriptsEnabled: true },
-        ])
+        expect(shim.received).toEqual([renderOf(HTML, true)])
       );
     });
 
@@ -248,11 +271,7 @@ describe('SandboxedHtmlFrame', () => {
       );
 
       await waitFor(() =>
-        expect(shim.received.at(-1)).toEqual({
-          type: 'render',
-          html: NEXT_HTML,
-          scriptsEnabled: false,
-        })
+        expect(shim.received.at(-1)).toEqual(renderOf(NEXT_HTML, false))
       );
       expect(runButton()).toBeVisible();
       await runScripts(shim, NEXT_HTML);
@@ -318,10 +337,10 @@ describe('SandboxedHtmlFrame', () => {
     const shim = await readyShim();
     await runScripts(shim);
 
-    shim.send({ type: 'resize', height: 321 });
+    shim.report({ type: 'resize', height: 321 });
     await waitFor(() => expect(frame().style.height).toBe('321px'));
 
-    shim.send({ type: 'resize', height: SANDBOX_MAX_HEIGHT_PX * 10 });
+    shim.report({ type: 'resize', height: SANDBOX_MAX_HEIGHT_PX * 10 });
     await waitFor(() =>
       expect(frame().style.height).toBe(`${SANDBOX_MAX_HEIGHT_PX}px`)
     );
@@ -333,7 +352,7 @@ describe('SandboxedHtmlFrame', () => {
     );
     const shim = await readyShim();
     await runScripts(shim);
-    shim.send({ type: 'resize', height: 321 });
+    shim.report({ type: 'resize', height: 321 });
     await waitFor(() => expect(frame().style.height).toBe('321px'));
 
     rerender(
@@ -349,6 +368,18 @@ describe('SandboxedHtmlFrame', () => {
     ['an unknown type', { type: 'navigate', url: 'https://evil.example' }],
     ['a resize without a numeric height', { type: 'resize', height: '9px' }],
     ['an error without a string message', { type: 'error', message: 7 }],
+    [
+      'a resize without the sequence of a render',
+      { type: 'resize', height: 9 },
+    ],
+    [
+      'a navigated-away without the sequence of a render',
+      { type: 'navigated-away' },
+    ],
+    [
+      'a navigated-away with a sequence that is not a number',
+      { type: 'navigated-away', sequence: '1' },
+    ],
     ['a non-object', 'ready'],
   ])('ignores %s from the shim', async (_case, message) => {
     const onError = vi.fn();
@@ -361,6 +392,7 @@ describe('SandboxedHtmlFrame', () => {
       />
     );
     const shim = await readyShim();
+    await runScripts(shim);
     const heightBefore = frame().style.height;
 
     shim.send(message);
@@ -369,7 +401,7 @@ describe('SandboxedHtmlFrame', () => {
     expect(frame().style.height).toBe(heightBefore);
     expect(onError).not.toHaveBeenCalled();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(shim.received).toHaveLength(1);
+    expect(shim.received).toHaveLength(2);
   });
 
   it('reports the errors the shim forwards', async () => {
@@ -384,7 +416,7 @@ describe('SandboxedHtmlFrame', () => {
     );
     const shim = await readyShim();
 
-    shim.send({
+    shim.report({
       type: 'error',
       message: 'ReferenceError: chart is not defined',
     });
@@ -402,7 +434,7 @@ describe('SandboxedHtmlFrame', () => {
     );
     const shim = await readyShim();
 
-    shim.send({ type: 'navigated-away' });
+    shim.report({ type: 'navigated-away' });
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
       NAVIGATED_AWAY_TITLE
@@ -416,12 +448,76 @@ describe('SandboxedHtmlFrame', () => {
     expect(shim.received).toHaveLength(1);
   });
 
+  it('keeps rendering, with no warning, when the navigated-away is about a render it has since replaced', async () => {
+    const { rerender } = render(
+      <SandboxedHtmlFrame html={HTML} scriptsEnabled={false} title={TITLE} />
+    );
+    const shim = await readyShim();
+    const replaced = lastSequence(shim.received);
+    rerender(
+      <SandboxedHtmlFrame
+        html={NEXT_HTML}
+        scriptsEnabled={false}
+        title={TITLE}
+      />
+    );
+    await waitFor(() =>
+      expect(shim.received.at(-1)).toEqual(renderOf(NEXT_HTML, false))
+    );
+
+    shim.send({ type: 'navigated-away', sequence: replaced });
+    await settle();
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(frame()).toBeInTheDocument();
+    shim.report({ type: 'navigated-away' });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      NAVIGATED_AWAY_TITLE
+    );
+  });
+
+  it('ignores the heights and errors the shim reports about a render it has since replaced', async () => {
+    const onError = vi.fn();
+    const { rerender } = render(
+      <SandboxedHtmlFrame
+        html={HTML}
+        scriptsEnabled
+        title={TITLE}
+        onError={onError}
+      />
+    );
+    const shim = await readyShim();
+    await runScripts(shim);
+    const replaced = lastSequence(shim.received);
+    rerender(
+      <SandboxedHtmlFrame
+        html={NEXT_HTML}
+        scriptsEnabled
+        title={TITLE}
+        onError={onError}
+      />
+    );
+    await waitFor(() =>
+      expect(shim.received.at(-1)).toEqual(renderOf(NEXT_HTML, false))
+    );
+    await runScripts(shim, NEXT_HTML);
+
+    shim.send({ type: 'resize', height: 321, sequence: replaced });
+    shim.send({ type: 'error', message: 'stale', sequence: replaced });
+    await settle();
+
+    expect(frame().style.height).toBe(`${DEFAULT_FRAME_HEIGHT_PX}px`);
+    expect(onError).not.toHaveBeenCalled();
+    shim.report({ type: 'resize', height: 322 });
+    await waitFor(() => expect(frame().style.height).toBe('322px'));
+  });
+
   it('renders a new artifact in a fresh shim after the previous one tried to leave', async () => {
     const { rerender } = render(
       <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
     );
     const first = await readyShim();
-    first.send({ type: 'navigated-away' });
+    first.report({ type: 'navigated-away' });
     await screen.findByRole('alert');
 
     rerender(
@@ -432,9 +528,7 @@ describe('SandboxedHtmlFrame', () => {
     const second = connectShim();
     second.send({ type: 'ready' });
     await waitFor(() =>
-      expect(second.received).toEqual([
-        { type: 'render', html: NEXT_HTML, scriptsEnabled: false },
-      ])
+      expect(second.received).toEqual([renderOf(NEXT_HTML, false)])
     );
     expect(first.received).toHaveLength(1);
   });
@@ -453,7 +547,7 @@ describe('SandboxedHtmlFrame', () => {
     vi.restoreAllMocks();
 
     const second = connectShim();
-    first.send({ type: 'error', message: 'from the old shim document' });
+    first.report({ type: 'error', message: 'from the old shim document' });
     first.send({ type: 'ready' });
     await settle();
 
@@ -461,9 +555,7 @@ describe('SandboxedHtmlFrame', () => {
     expect(second.received).toEqual([]);
     second.send({ type: 'ready' });
     await waitFor(() =>
-      expect(second.received).toEqual([
-        { type: 'render', html: HTML, scriptsEnabled: false },
-      ])
+      expect(second.received).toEqual([renderOf(HTML, false)])
     );
   });
 });

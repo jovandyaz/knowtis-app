@@ -28,6 +28,7 @@ const PAGE_KINDS: [string, string, boolean, (html: string) => string][] = [
 
 let shim: Shim | undefined;
 let clock = 0;
+let lastSequence = 0;
 const openPorts: NodeMessagePort[] = [];
 const childChannels: SyncChannel[] = [];
 
@@ -118,13 +119,19 @@ function send(port: NodeMessagePort, message: SandboxHostMessage): void {
   port.postMessage(message);
 }
 
+function nextSequence(): number {
+  lastSequence += 1;
+  return lastSequence;
+}
+
 async function render(
   port: NodeMessagePort,
   html = HTML,
-  scriptsEnabled = true
+  scriptsEnabled = true,
+  sequence = nextSequence()
 ): Promise<HTMLIFrameElement> {
   const previous = childFrame();
-  send(port, { type: 'render', html, scriptsEnabled });
+  send(port, { type: 'render', sequence, html, scriptsEnabled });
   return vi.waitFor(() => {
     const frame = childFrame();
     if (frame === null || frame === previous) {
@@ -150,19 +157,21 @@ interface PostedRender {
   frame: HTMLIFrameElement;
   /** The child's end of the render's channel, as the loader receives it. */
   port: SyncPort;
+  sequence: number;
 }
 
 async function renderAndPost(
   port: NodeMessagePort,
   scriptsEnabled: boolean
 ): Promise<PostedRender> {
-  const frame = await render(port, HTML, scriptsEnabled);
+  const sequence = nextSequence();
+  const frame = await render(port, HTML, scriptsEnabled, sequence);
   const postToChild = vi.spyOn(childWindow(frame), 'postMessage');
   load(frame);
   const [[, , [transferred]]] = postToChild.mock.calls as unknown as [
     [unknown, string, [SyncPort]],
   ];
-  return { frame, port: transferred };
+  return { frame, port: transferred, sequence };
 }
 
 function toWindow(
@@ -190,6 +199,7 @@ async function confirmedRender(
 beforeEach(() => {
   vi.stubGlobal('MessageChannel', SyncChannel);
   clock = 0;
+  lastSequence = 0;
   shim = startShim({
     window,
     parentOrigins: [PARENT_ORIGIN],
@@ -333,33 +343,39 @@ describe('messages from the child', () => {
     stale.port.postMessage({ type: 'resize', height: 40 });
     current.port.postMessage({ type: 'resize', height: 50 });
 
-    expect(received(port)).toEqual([{ type: 'resize', height: 50 }]);
+    expect(received(port)).toEqual([
+      { type: 'resize', height: 50, sequence: current.sequence },
+    ]);
   });
 
   it('clamps resize to 4000 px and applies it to the child frame', async () => {
     const port = connected();
-    const { frame, port: child } = await confirmedRender(port);
+    const { frame, port: child, sequence } = await confirmedRender(port);
 
     child.postMessage({ type: 'resize', height: 5000 });
 
-    expect(received(port)).toEqual([{ type: 'resize', height: 4000 }]);
+    expect(received(port)).toEqual([
+      { type: 'resize', height: 4000, sequence },
+    ]);
     expect(frame.style.height).toBe('4000px');
   });
 
   it("forwards the child's errors but not its ready, which the app already had on connect", async () => {
     const port = connected();
-    const { port: child } = await confirmedRender(port);
+    const { port: child, sequence } = await confirmedRender(port);
 
     child.postMessage({ type: 'ready' });
     child.postMessage({ type: 'error', message: 'boom' });
     child.postMessage({ type: 'navigated-away' });
 
-    expect(received(port)).toEqual([{ type: 'error', message: 'boom' }]);
+    expect(received(port)).toEqual([
+      { type: 'error', message: 'boom', sequence },
+    ]);
   });
 
   it('drops child messages beyond 20 in a rolling second', async () => {
     const port = connected();
-    const { port: child } = await confirmedRender(port);
+    const { port: child, sequence } = await confirmedRender(port);
 
     for (let height = 1; height <= 25; height += 1) {
       child.postMessage({ type: 'resize', height });
@@ -369,8 +385,12 @@ describe('messages from the child', () => {
     child.postMessage({ type: 'resize', height: 26 });
 
     expect(firstSecond).toHaveLength(20);
-    expect(firstSecond.at(-1)).toEqual({ type: 'resize', height: 20 });
-    expect(received(port)).toEqual([{ type: 'resize', height: 26 }]);
+    expect(firstSecond.at(-1)).toEqual({
+      type: 'resize',
+      height: 20,
+      sequence,
+    });
+    expect(received(port)).toEqual([{ type: 'resize', height: 26, sequence }]);
   });
 
   describe.each(PAGE_KINDS)('%s', (_kind, _path, scriptsEnabled) => {
@@ -391,7 +411,9 @@ describe('messages from the child', () => {
 
       confirm(posted);
       posted.port.postMessage({ type: 'resize', height: 20 });
-      expect(received(port)).toEqual([{ type: 'resize', height: 20 }]);
+      expect(received(port)).toEqual([
+        { type: 'resize', height: 20, sequence: posted.sequence },
+      ]);
     });
 
     it('relays nothing more from a frame once a load after its confirmation removed it', async () => {
@@ -402,7 +424,9 @@ describe('messages from the child', () => {
       posted.port.postMessage({ type: 'resize', height: 10 });
       toWindow({ type: 'error', message: 'after' }, childWindow(posted.frame));
 
-      expect(received(port)).toEqual([{ type: 'navigated-away' }]);
+      expect(received(port)).toEqual([
+        { type: 'navigated-away', sequence: posted.sequence },
+      ]);
     });
   });
 });
@@ -415,10 +439,10 @@ describe('navigation guard', () => {
 
   function expectNavigatedAway(
     port: NodeMessagePort,
-    frame: HTMLIFrameElement
+    { frame, sequence }: PostedRender
   ): void {
     expect(frame.isConnected).toBe(false);
-    expect(received(port)).toEqual([{ type: 'navigated-away' }]);
+    expect(received(port)).toEqual([{ type: 'navigated-away', sequence }]);
   }
 
   describe.each(PAGE_KINDS)('%s', (_kind, _path, scriptsEnabled) => {
@@ -432,7 +456,7 @@ describe('navigation guard', () => {
       expectKept(port, frame);
 
       load(frame);
-      expectNavigatedAway(port, frame);
+      expectNavigatedAway(port, posted);
     });
 
     it('in an engine whose write fires no load, removes the child on the first load after the confirmation', async () => {
@@ -444,18 +468,19 @@ describe('navigation guard', () => {
       expectKept(port, frame);
 
       load(frame);
-      expectNavigatedAway(port, frame);
+      expectNavigatedAway(port, posted);
     });
 
     it('removes the child on a second load after the post that comes before any confirmation', async () => {
       const port = connected();
-      const { frame } = await renderAndPost(port, scriptsEnabled);
+      const posted = await renderAndPost(port, scriptsEnabled);
+      const { frame } = posted;
 
       load(frame);
       expectKept(port, frame);
 
       load(frame);
-      expectNavigatedAway(port, frame);
+      expectNavigatedAway(port, posted);
     });
 
     it.each<[string, (posted: PostedRender) => void]>([
@@ -483,7 +508,7 @@ describe('navigation guard', () => {
         expectKept(port, frame);
 
         load(frame);
-        expectNavigatedAway(port, frame);
+        expectNavigatedAway(port, posted);
       }
     );
 

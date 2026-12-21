@@ -20,6 +20,8 @@ export interface SandboxConnectMessage {
 
 export interface SandboxRenderMessage {
   type: 'render';
+  /** Numbers the app's renders; what the shim reports about this one carries it back. */
+  sequence: number;
   html: string;
   scriptsEnabled: boolean;
 }
@@ -45,16 +47,23 @@ export interface SandboxErrorMessage {
   message: string;
 }
 
-export interface SandboxNavigatedAwayMessage {
+/** The render a shim report is about, by the `sequence` of its `render` message. */
+export interface SandboxRenderReport {
+  sequence: number;
+}
+
+export interface SandboxNavigatedAwayMessage extends SandboxRenderReport {
   type: 'navigated-away';
 }
 
 /**
  * Shim to app, over the port. `ready` arrives once per connection, after which the app may send
- * `render`; `navigated-away` means the artifact tried to leave its frame and was removed.
+ * `render`; `navigated-away` means the artifact tried to leave its frame and was removed. What the
+ * shim relays from an artifact carries the `sequence` of its render; an `error` without one is the
+ * shim's own, about a message it could not read.
  */
 export type SandboxFrameMessage =
   | SandboxReadyMessage
-  | SandboxResizeMessage
   | SandboxErrorMessage
+  | ((SandboxResizeMessage | SandboxErrorMessage) & SandboxRenderReport)
   | SandboxNavigatedAwayMessage;

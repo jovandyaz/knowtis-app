@@ -59,28 +59,45 @@ function isRecord(data: unknown): data is Record<string, unknown> {
   return typeof data === 'object' && data !== null;
 }
 
+function isSequence(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value);
+}
+
 function parseFrameMessage(data: unknown): SandboxFrameMessage | null {
   if (!isRecord(data)) {
     return null;
   }
-  const { type, height, message } = data;
-  if (type === 'ready' || type === 'navigated-away') {
+  const { type, height, message, sequence } = data;
+  if (type === 'ready') {
     return { type };
+  }
+  if (type === 'navigated-away') {
+    return isSequence(sequence) ? { type, sequence } : null;
   }
   if (
     type === 'resize' &&
     typeof height === 'number' &&
-    Number.isFinite(height)
+    Number.isFinite(height) &&
+    isSequence(sequence)
   ) {
     return {
       type,
+      sequence,
       height: Math.min(Math.max(Math.ceil(height), 0), SANDBOX_MAX_HEIGHT_PX),
     };
   }
   if (type === 'error' && typeof message === 'string') {
-    return { type, message };
+    return isSequence(sequence)
+      ? { type, message, sequence }
+      : { type, message };
   }
   return null;
+}
+
+interface RenderState {
+  sequence: number;
+  html: string;
+  scriptsEnabled: boolean;
 }
 
 /**
@@ -95,14 +112,21 @@ function useSandboxBridge({
   scriptsEnabled,
   onError,
 }: SandboxBridgeOptions): SandboxBridge {
+  const [current, setCurrent] = useState<RenderState>({
+    sequence: 0,
+    html,
+    scriptsEnabled,
+  });
+  if (current.html !== html || current.scriptsEnabled !== scriptsEnabled) {
+    setCurrent({ sequence: current.sequence + 1, html, scriptsEnabled });
+  }
   const [reportedHeight, setReportedHeight] = useState<number | null>(null);
   const [leftHtml, setLeftHtml] = useState<string | null>(null);
   const port = useRef<MessagePort | null>(null);
   const ready = useRef(false);
   const latestRender = useRef<SandboxRenderMessage>({
     type: 'render',
-    html,
-    scriptsEnabled,
+    ...current,
   });
   const latestOnError = useRef(onError);
 
@@ -111,11 +135,11 @@ function useSandboxBridge({
   }, [onError]);
 
   useEffect(() => {
-    latestRender.current = { type: 'render', html, scriptsEnabled };
+    latestRender.current = { type: 'render', ...current };
     if (ready.current) {
       port.current?.postMessage(latestRender.current);
     }
-  }, [html, scriptsEnabled]);
+  }, [current]);
 
   const disconnect = useCallback(() => {
     port.current?.close();
@@ -132,7 +156,12 @@ function useSandboxBridge({
       port.current = channel.port1;
       channel.port1.onmessage = ({ data }: MessageEvent) => {
         const message = parseFrameMessage(data);
-        if (message === null) {
+        // A report about a render the app has since replaced belongs to an artifact it no longer shows.
+        if (
+          message === null ||
+          ('sequence' in message &&
+            message.sequence !== latestRender.current.sequence)
+        ) {
           return;
         }
         switch (message.type) {

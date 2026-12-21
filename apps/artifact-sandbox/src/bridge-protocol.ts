@@ -70,13 +70,15 @@ export function parseHostMessage(data: unknown): SandboxHostMessage | null {
   if (!isRecord(data)) {
     return null;
   }
-  const { type, html, scriptsEnabled } = data;
+  const { type, sequence, html, scriptsEnabled } = data;
   if (
     type === 'render' &&
+    typeof sequence === 'number' &&
+    Number.isSafeInteger(sequence) &&
     typeof html === 'string' &&
     typeof scriptsEnabled === 'boolean'
   ) {
-    return { type, html, scriptsEnabled };
+    return { type, sequence, html, scriptsEnabled };
   }
   return type === 'stop' ? { type } : null;
 }

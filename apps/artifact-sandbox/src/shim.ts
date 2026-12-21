@@ -39,6 +39,8 @@ export interface Shim {
 
 interface Child {
   frame: HTMLIFrameElement;
+  /** The `sequence` of the render that made this child, echoed on all the shim says about it. */
+  sequence: number;
   /** The shim's end of this render's channel, the only way the child's messages arrive. */
   port: MessagePort;
   loads: number;
@@ -65,7 +67,11 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
     child = null;
   }
 
-  function render({ html, scriptsEnabled }: SandboxRenderMessage): void {
+  function render({
+    sequence,
+    html,
+    scriptsEnabled,
+  }: SandboxRenderMessage): void {
     removeChild();
     const frame = document.createElement('iframe');
     // A port belongs to the document it was transferred to, so a document that replaces the
@@ -73,6 +79,7 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
     const channel = new MessageChannel();
     const rendered: Child = {
       frame,
+      sequence,
       port: channel.port1,
       loads: 0,
       written: false,
@@ -102,7 +109,7 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
         rendered.loads > MAX_LOADS_BEFORE_WRITTEN
       ) {
         removeChild();
-        post({ type: 'navigated-away' });
+        post({ type: 'navigated-away', sequence });
       }
     });
     child = rendered;
@@ -135,7 +142,7 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
     if (message.type === 'resize') {
       current.frame.style.height = `${message.height}px`;
     }
-    post(message);
+    post({ ...message, sequence: current.sequence });
   }
 
   function isConnect(event: MessageEvent): boolean {

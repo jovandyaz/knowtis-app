@@ -33,11 +33,17 @@ describe('parseHostMessage', () => {
       expect(
         parseHostMessage({
           type: 'render',
+          sequence: 7,
           html: '<p>x</p>',
           scriptsEnabled,
           extra: 'dropped',
         })
-      ).toEqual({ type: 'render', html: '<p>x</p>', scriptsEnabled });
+      ).toEqual({
+        type: 'render',
+        sequence: 7,
+        html: '<p>x</p>',
+        scriptsEnabled,
+      });
     }
   );
 
@@ -47,9 +53,18 @@ describe('parseHostMessage', () => {
 
   it.each([
     undefined,
-    { type: 'render', html: 1, scriptsEnabled: true },
-    { type: 'render', html: '<p>x</p>' },
-    { type: 'render', html: '<p>x</p>', scriptsEnabled: 'yes' },
+    { type: 'render', sequence: 1, html: 1, scriptsEnabled: true },
+    { type: 'render', sequence: 1, html: '<p>x</p>' },
+    { type: 'render', sequence: 1, html: '<p>x</p>', scriptsEnabled: 'yes' },
+    { type: 'render', html: '<p>x</p>', scriptsEnabled: true },
+    { type: 'render', sequence: '1', html: '<p>x</p>', scriptsEnabled: true },
+    { type: 'render', sequence: 1.5, html: '<p>x</p>', scriptsEnabled: true },
+    {
+      type: 'render',
+      sequence: Number.NaN,
+      html: '<p>x</p>',
+      scriptsEnabled: true,
+    },
     { type: 'ready' },
   ])('refuses %j', (data) => {
     expect(parseHostMessage(data)).toBeNull();
