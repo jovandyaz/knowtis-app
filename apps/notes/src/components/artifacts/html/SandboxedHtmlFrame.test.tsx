@@ -164,6 +164,7 @@ describe('SandboxedHtmlFrame', () => {
     ['a bare host', 'sandbox.example'],
     ['a URL with a path', `${SANDBOX_ORIGIN}/v1`],
     ['a non-web scheme', 'ftp://sandbox.example'],
+    ["the app's own origin", window.location.origin],
   ])('refuses to render when the sandbox origin is %s', (_case, origin) => {
     vi.stubEnv('VITE_ARTIFACT_SANDBOX_ORIGIN', origin);
     vi.spyOn(console, 'error').mockImplementation(() => {});

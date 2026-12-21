@@ -223,6 +223,11 @@ function sandboxOrigin(): string {
       `VITE_ARTIFACT_SANDBOX_ORIGIN must be the exact http(s) origin of the artifact sandbox; got "${configured ?? ''}"`
     );
   }
+  if (url.origin === window.location.origin) {
+    throw new Error(
+      `VITE_ARTIFACT_SANDBOX_ORIGIN must not be the app's own origin, or artifacts would run with the app's access; got "${configured}"`
+    );
+  }
   return url.origin;
 }
 
