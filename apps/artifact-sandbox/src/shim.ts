@@ -15,8 +15,11 @@ import {
 import { injectFrameRuntime, injectScriptlessCsp } from './inject-csp';
 
 const CHILD_FRAME_TITLE = 'Generated artifact';
-const SCRIPTED_PAGE_PATH = '/v1/child.html';
-const SCRIPTLESS_PAGE_PATH = '/v1/scriptless.html';
+/** The child pages a render loads from the sandbox origin, by whether its scripts may run. */
+export const CHILD_PAGE_PATHS = {
+  scripted: '/v1/child.html',
+  scriptless: '/v1/scriptless.html',
+} as const;
 const CHILD_SANDBOX = 'allow-scripts';
 const ANY_ORIGIN = '*';
 // The page's own load, then the one its document.close() fires in engines that follow the
@@ -95,7 +98,9 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
     };
     frame.title = CHILD_FRAME_TITLE;
     frame.setAttribute('sandbox', CHILD_SANDBOX);
-    frame.src = scriptsEnabled ? SCRIPTED_PAGE_PATH : SCRIPTLESS_PAGE_PATH;
+    frame.src = scriptsEnabled
+      ? CHILD_PAGE_PATHS.scripted
+      : CHILD_PAGE_PATHS.scriptless;
     frame.addEventListener('load', () => {
       rendered.loads += 1;
       if (child !== rendered) {

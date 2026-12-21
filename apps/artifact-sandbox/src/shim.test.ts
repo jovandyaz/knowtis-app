@@ -13,7 +13,7 @@ import type {
 
 import { childDocumentMessage, writtenMessage } from './bridge-protocol';
 import { injectFrameRuntime, injectScriptlessCsp } from './inject-csp';
-import { startShim, type Shim } from './shim';
+import { CHILD_PAGE_PATHS, startShim, type Shim } from './shim';
 
 const PARENT_ORIGIN = 'https://app.example';
 const CONNECT: SandboxConnectMessage = {
@@ -22,8 +22,8 @@ const CONNECT: SandboxConnectMessage = {
 };
 const HTML = '<p>Artifact</p>';
 const PAGE_KINDS: [string, string, boolean, (html: string) => string][] = [
-  ['scripts on', '/v1/child.html', true, injectFrameRuntime],
-  ['scripts off', '/v1/scriptless.html', false, injectScriptlessCsp],
+  ['scripts on', CHILD_PAGE_PATHS.scripted, true, injectFrameRuntime],
+  ['scripts off', CHILD_PAGE_PATHS.scriptless, false, injectScriptlessCsp],
 ];
 
 let shim: Shim | undefined;
