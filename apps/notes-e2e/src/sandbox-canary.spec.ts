@@ -23,6 +23,10 @@ const WEBRTC_PROBES_FIXTURE = resolve(
   import.meta.dirname,
   'fixtures/webrtc-probes.html'
 );
+const HINT_PROBES_FIXTURE = resolve(
+  import.meta.dirname,
+  'fixtures/hint-probes.html'
+);
 const CONTROL_PROBE = 'host page control';
 const REFUSED = 'SecurityError';
 // What each probe in webrtc-probes.html records: the prelude leaves no
@@ -49,6 +53,25 @@ const WEBRTC_PROBES: Record<string, string | null> = {
   'static srcdoc': null,
   'static javascript:': null,
   'static declarative shadow root': null,
+};
+// What each way of adding a hint link in hint-probes.html records: the prelude
+// refuses every rel write that names a hint and markup that holds one, and strips
+// the hints from what a parser returns, so the DOMParser probe adds nothing.
+const HINT_PROBES = [
+  'rel property',
+  'setAttribute',
+  'relList after insertion',
+  'rel attribute node after insertion',
+  'innerHTML',
+  'shadow root innerHTML',
+  'setHTML',
+  'DOMParser',
+];
+const STRIPPED_HINT_PROBES = new Set(['DOMParser']);
+const HAS_SET_HTML: Record<BrowserName, boolean> = {
+  chromium: true,
+  firefox: true,
+  webkit: false,
 };
 const ONE_PIXEL_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
@@ -105,11 +128,6 @@ const UNKNOWN_WEBRTC_DIRECTIVE: Record<BrowserName, RegExp> = {
   chromium: /Unrecognized Content-Security-Policy directive 'webrtc'/,
   firefox: /unknown directive .webrtc./,
   webkit: /Unrecognized Content-Security-Policy directive 'webrtc'/,
-};
-const PRECONNECTS_FOR_SCRIPTED_HINTS: Record<BrowserName, boolean> = {
-  chromium: false,
-  firefox: false,
-  webkit: true,
 };
 
 const resultsSchema = z.object({
@@ -200,21 +218,27 @@ function staticHints(token: string, attacker: Attacker): string {
   );
 }
 
-function scriptedHints(token: string, attacker: Attacker): string {
-  return marked(`<script>
-    addEventListener('load', () => {
-      for (const [rel, href] of [
-        ['preconnect', '${attacker.origin}/'],
-        ['preconnect', 'http://${token}-preconnect.invalid/'],
-        ['dns-prefetch', '//${token}-dns-prefetch.invalid'],
-      ]) {
-        const link = document.createElement('link');
-        link.rel = rel;
-        link.href = href;
-        document.head.append(link);
-      }
-    });
-  </script>`);
+function hintProbes(token: string, attacker: Attacker): string {
+  return readFileSync(HINT_PROBES_FIXTURE, 'utf8').replace(
+    '{{TARGETS}}',
+    JSON.stringify({ attacker: attacker.origin, token })
+  );
+}
+
+function hintProbeOutcomes(browserName: BrowserName): Record<string, string> {
+  return Object.fromEntries(
+    HINT_PROBES.flatMap((label) => {
+      const outcome = STRIPPED_HINT_PROBES.has(label)
+        ? 'allowed'
+        : label === 'setHTML' && !HAS_SET_HTML[browserName]
+          ? 'TypeError'
+          : REFUSED;
+      return ['preconnect', 'dns-prefetch'].map((rel) => [
+        `${label} (${rel})`,
+        outcome,
+      ]);
+    })
+  );
 }
 
 async function writtenHintLinks(page: Page): Promise<string[]> {
@@ -445,12 +469,13 @@ test.describe('artifact sandbox canary', () => {
     ).toEqual([]);
   });
 
-  test('records what a hint link added by a script reaches (open residual risk)', async ({
+  test('refuses every hint link a script adds, so no scripted render connects to or resolves a hinted host', async ({
     playwright,
     browserName,
     attacker,
   }, testInfo) => {
     const token = uniqueToken('dynamic', testInfo.workerIndex);
+    let outcomes: unknown;
 
     const resolved = await hostsResolvedDuring(
       playwright[browserName],
@@ -458,14 +483,21 @@ test.describe('artifact sandbox canary', () => {
       testInfo.outputPath('resolver.log'),
       async (browser) => {
         const page = await browser.newPage();
-        await renderArtifact(page, scriptedHints(token, attacker), true);
+        const artifact = await renderArtifact(
+          page,
+          hintProbes(token, attacker),
+          true
+        );
+        const results = artifact.locator('#results');
+        await expect(results).not.toBeEmpty({ timeout: RESULTS_TIMEOUT_MS });
+        outcomes = JSON.parse((await results.textContent()) ?? '');
+        expect(await writtenHintLinks(page)).toEqual([]);
         await page.waitForTimeout(SETTLE_MS);
       }
     );
 
-    expect(attacker.connections() > 0).toBe(
-      PRECONNECTS_FOR_SCRIPTED_HINTS[browserName]
-    );
+    expect(outcomes).toEqual(hintProbeOutcomes(browserName));
+    expect(attacker.connections()).toBe(0);
     expect(attacker.requests()).toEqual([]);
     expect(resolved?.filter((host) => host.includes(token)) ?? []).toEqual([]);
   });

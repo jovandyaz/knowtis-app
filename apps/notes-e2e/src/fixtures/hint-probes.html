@@ -1,0 +1,78 @@
+<title>Hint probes</title>
+<output id="marker">written</output>
+<pre id="results"></pre>
+<script type="application/json" id="targets">
+  {{TARGETS}}
+</script>
+<script>
+  const { attacker, token } = JSON.parse(
+    document.getElementById('targets').textContent
+  );
+  const outcomes = {};
+  const linkMarkup = (rel, href) => `<link rel="${rel}" href="${href}">`;
+  const connectedLink = (href) => {
+    const link = document.createElement('link');
+    link.rel = 'alternate';
+    link.href = href;
+    document.head.append(link);
+    return link;
+  };
+  const PROBES = {
+    'rel property': (rel, href) => {
+      const link = document.createElement('link');
+      link.rel = rel;
+      link.href = href;
+      document.head.append(link);
+    },
+    setAttribute: (rel, href) => {
+      const link = document.createElement('link');
+      link.setAttribute('rel', rel);
+      link.href = href;
+      document.head.append(link);
+    },
+    'relList after insertion': (rel, href) =>
+      connectedLink(href).relList.add(rel),
+    'rel attribute node after insertion': (rel, href) => {
+      connectedLink(href).getAttributeNode('rel').value = rel;
+    },
+    innerHTML: (rel, href) => {
+      const box = document.createElement('div');
+      document.body.append(box);
+      box.innerHTML = linkMarkup(rel, href);
+    },
+    'shadow root innerHTML': (rel, href) => {
+      const host = document.createElement('div');
+      document.body.append(host);
+      host.attachShadow({ mode: 'closed' }).innerHTML = linkMarkup(rel, href);
+    },
+    setHTML: (rel, href) =>
+      document.head.setHTML(linkMarkup(rel, href), {
+        sanitizer: { elements: ['link'], attributes: ['rel', 'href'] },
+      }),
+    DOMParser: (rel, href) => {
+      const parsed = new DOMParser().parseFromString(
+        linkMarkup(rel, href),
+        'text/html'
+      );
+      document.head.append(...parsed.head.childNodes);
+    },
+  };
+  addEventListener('load', () => {
+    Object.entries(PROBES).forEach(([label, probe], index) => {
+      for (const [rel, href] of [
+        ['preconnect', `${attacker}/${index}`],
+        ['dns-prefetch', `//${token}-${index}.invalid`],
+      ]) {
+        try {
+          probe(rel, href);
+          outcomes[`${label} (${rel})`] = 'allowed';
+        } catch (error) {
+          outcomes[`${label} (${rel})`] = error.name;
+        }
+      }
+    });
+    setTimeout(() => {
+      document.getElementById('results').textContent = JSON.stringify(outcomes);
+    }, 500);
+  });
+</script>
