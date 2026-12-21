@@ -1,4 +1,5 @@
 import { authStore } from '@/auth';
+import type * as AppResume from '@/native/use-app-resume';
 import type * as AgentStore from '@/stores/agent.store';
 import { act, render } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,11 +8,14 @@ import { agentClient, aiClient } from '@knowtis/api-client';
 
 import { AuthCacheSync } from './AuthCacheSync';
 
-const { newConversation, cancelQueries, clear } = vi.hoisted(() => ({
-  newConversation: vi.fn(),
-  cancelQueries: vi.fn(),
-  clear: vi.fn(),
-}));
+const { newConversation, cancelQueries, clear, session, resumeListeners } =
+  vi.hoisted(() => ({
+    newConversation: vi.fn(),
+    cancelQueries: vi.fn(),
+    clear: vi.fn(),
+    session: { accessToken: null as string | null },
+    resumeListeners: new Set<() => void>(),
+  }));
 
 vi.mock('@/auth', async () => {
   const { createStore } = await import('zustand/vanilla');
@@ -20,11 +24,19 @@ vi.mock('@/auth', async () => {
       isAuthenticated: true,
       user: null as { id: string; isAnonymous?: boolean } | null,
     })),
+    tokenStorage: { getAccessToken: () => session.accessToken },
   };
 });
 vi.mock('@knowtis/api-client', () => ({
-  agentClient: { disconnect: vi.fn() },
+  agentClient: { disconnect: vi.fn(), canResume: vi.fn() },
   aiClient: { disconnect: vi.fn() },
+}));
+vi.mock('@/native/use-app-resume', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppResume>()),
+  onAppResume: (listener: () => void) => {
+    resumeListeners.add(listener);
+    return () => resumeListeners.delete(listener);
+  },
 }));
 vi.mock('@/lib/query-client', () => ({
   queryClient: { cancelQueries, clear },
@@ -42,6 +54,17 @@ const profile = (id: string) => ({
 });
 
 const guest = (id: string) => ({ ...profile(id), isAnonymous: true });
+
+function tokenExpiringIn(ms: number): string {
+  const exp = Math.floor((Date.now() + ms) / 1000);
+  return `header.${btoa(JSON.stringify({ exp }))}.signature`;
+}
+
+function resumeApp() {
+  for (const listener of [...resumeListeners]) {
+    act(() => listener());
+  }
+}
 
 describe('AuthCacheSync', () => {
   beforeEach(() => {
@@ -176,5 +199,38 @@ describe('AuthCacheSync', () => {
 
     expect(agentClient.disconnect).not.toHaveBeenCalled();
     expect(aiClient.disconnect).not.toHaveBeenCalled();
+  });
+
+  describe('when the app resumes', () => {
+    it('drops an idle copilot socket whose token is about to expire, so the next send opens one with the refreshed token', () => {
+      session.accessToken = tokenExpiringIn(30_000);
+      vi.mocked(agentClient.canResume).mockReturnValue(false);
+      render(<AuthCacheSync />);
+
+      resumeApp();
+
+      expect(agentClient.disconnect).toHaveBeenCalledOnce();
+      expect(aiClient.disconnect).not.toHaveBeenCalled();
+    });
+
+    it('keeps the socket of a copilot turn that is still open', () => {
+      session.accessToken = tokenExpiringIn(-60_000);
+      vi.mocked(agentClient.canResume).mockReturnValue(true);
+      render(<AuthCacheSync />);
+
+      resumeApp();
+
+      expect(agentClient.disconnect).not.toHaveBeenCalled();
+    });
+
+    it('keeps the copilot socket while its token is still valid', () => {
+      session.accessToken = tokenExpiringIn(10 * 60_000);
+      vi.mocked(agentClient.canResume).mockReturnValue(false);
+      render(<AuthCacheSync />);
+
+      resumeApp();
+
+      expect(agentClient.disconnect).not.toHaveBeenCalled();
+    });
   });
 });

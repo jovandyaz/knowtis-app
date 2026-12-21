@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
 
-import { authStore } from '@/auth';
+import { authStore, tokenStorage } from '@/auth';
 import { queryClient } from '@/lib/query-client';
+import { needsRefreshOnResume, onAppResume } from '@/native/use-app-resume';
 import { keepsDraftAcrossSwitch, useAgentStore } from '@/stores/agent.store';
 
 import { agentClient, aiClient } from '@knowtis/api-client';
@@ -31,5 +32,19 @@ export function AuthCacheSync() {
       }
     });
   }, []);
+
+  useEffect(
+    () =>
+      onAppResume(() => {
+        if (
+          needsRefreshOnResume(tokenStorage.getAccessToken()) &&
+          !agentClient.canResume()
+        ) {
+          agentClient.disconnect();
+        }
+      }),
+    []
+  );
+
   return null;
 }

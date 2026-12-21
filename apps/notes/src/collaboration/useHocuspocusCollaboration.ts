@@ -22,6 +22,7 @@ import {
 } from '@knowtis/shared-types';
 import { logger } from '@knowtis/shared-util';
 
+import { needsRefreshOnResume, onAppResume } from '../native/use-app-resume';
 import { getCollaborationToken } from './token-provider';
 
 export type CollaborationStatus =
@@ -164,6 +165,8 @@ export function useHocuspocusCollaboration({
     let pendingRecovery = false;
     let recoveryAttempts = 0;
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+    let credentialRefresh: Promise<RefreshOutcome> | null = null;
+    let recoveryHeld = false;
     const authPolicy = createTokenRefreshPolicy();
 
     const pauseEditing = () => {
@@ -191,6 +194,11 @@ export function useHocuspocusCollaboration({
         if (disposed || halted) {
           return;
         }
+        if (credentialRefresh) {
+          recoveryHeld = true;
+          return;
+        }
+        recoveryHeld = false;
         pendingRecovery = true;
         recoveryAttempts++;
         setStatus('connecting');
@@ -209,29 +217,70 @@ export function useHocuspocusCollaboration({
         });
       }, delayMs);
     };
+    const refreshCredential = (): Promise<RefreshOutcome> => {
+      credentialRefresh ??= Promise.resolve()
+        .then(() => onAuthRefreshRef.current?.() ?? 'rejected')
+        .finally(() => {
+          credentialRefresh = null;
+        });
+      return credentialRefresh;
+    };
+    const warnRefreshUnavailable = (error: unknown) =>
+      logger.warn('Collaboration credential refresh unavailable', {
+        error,
+        context: 'useHocuspocusCollaboration',
+      });
+    const endSession = () => {
+      if (disposed || halted) {
+        return;
+      }
+      halted = true;
+      clearRecovery();
+      pauseEditing();
+      setStatus('disconnected');
+      setAwareness(null);
+      closeConnection();
+      onSessionExpiredRef.current?.();
+    };
     const recoverCredentials = () => {
       void authPolicy.recover({
-        refresh: () =>
-          onAuthRefreshRef.current?.() ?? Promise.resolve('rejected'),
+        refresh: refreshCredential,
         onRefreshed: () => scheduleRecovery(),
         onUnavailable: () => scheduleRecovery(1000),
-        onExhausted: () => {
-          if (disposed || halted) {
-            return;
-          }
-          halted = true;
-          clearRecovery();
-          pauseEditing();
-          setStatus('disconnected');
-          setAwareness(null);
-          closeConnection();
-          onSessionExpiredRef.current?.();
-        },
-        onError: () =>
-          logger.warn('Collaboration credential refresh unavailable', {
-            context: 'useHocuspocusCollaboration',
-          }),
+        onExhausted: endSession,
+        onError: warnRefreshUnavailable,
       });
+    };
+    const refreshBeforeReconnecting = async () => {
+      let outcome: RefreshOutcome;
+      try {
+        outcome = await refreshCredential();
+      } catch (error) {
+        warnRefreshUnavailable(error);
+        outcome = 'unavailable';
+      }
+      if (disposed || halted) {
+        return;
+      }
+      if (outcome === 'rejected') {
+        endSession();
+        return;
+      }
+      const held = recoveryHeld;
+      recoveryHeld = false;
+      if (held || transport.status !== WebSocketStatus.Connected) {
+        scheduleRecovery(outcome === 'refreshed' ? 0 : 1000);
+      }
+    };
+    const resumeConnection = () => {
+      if (disposed || halted) {
+        return;
+      }
+      if (needsRefreshOnResume(getCollaborationToken())) {
+        void refreshBeforeReconnecting();
+      } else if (transport.status !== WebSocketStatus.Connected) {
+        scheduleRecovery();
+      }
     };
 
     // One retry owner: stop raw-socket reconnects before Hocuspocus schedules
@@ -353,9 +402,11 @@ export function useHocuspocusCollaboration({
     provider.attach();
     setAwareness(connectionAwareness);
     void transport.connect().catch(() => scheduleRecovery(500));
+    const stopResumeListener = onAppResume(resumeConnection);
 
     return () => {
       disposed = true;
+      stopResumeListener();
       clearRecovery();
       closeConnection();
       setStatus('connecting');
