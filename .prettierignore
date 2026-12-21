@@ -19,6 +19,7 @@ package-lock.json
 **/routeTree.gen.ts
 *.gen.ts
 .agents/skills
+apps/notes-mobile/ios
 
 # Design system build
 libs/design-system/build

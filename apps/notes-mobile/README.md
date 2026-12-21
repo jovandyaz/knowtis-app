@@ -1,0 +1,50 @@
+# Knowtis for iOS
+
+A Capacitor 9 shell around a `mobile` build of [`apps/notes`](../notes). The web bundle ships inside the app and talks to the production API as a native client: the refresh token travels in the response body and lives in the Keychain, never in a cookie ([docs/AUTH.md](../../docs/AUTH.md)).
+
+## Requirements
+
+- macOS with Xcode 27 or newer and an iOS 16+ simulator runtime or iPhone.
+- Node 24 and `pnpm install` at the repository root. Swift Package Manager builds Capacitor and its plugins from `node_modules`, so install before opening Xcode.
+
+## Commands
+
+| Command                             | What it does                                                                                                                    |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm nx run notes-mobile:build`    | Builds `notes` with its `mobile` configuration (Vite mode `mobile`, output `dist/apps/notes-mobile`), then runs `cap sync ios`. |
+| `pnpm nx run notes-mobile:run:ios`  | Builds, then installs and launches the app. Add `-- --list` to list simulators and devices, and `-- --target <id>` to pick one. |
+| `pnpm nx run notes-mobile:open:ios` | Opens `ios/App/App.xcodeproj` in Xcode. Run `build` first.                                                                      |
+
+`build` always rebuilds the web bundle. Nx does not hash git-ignored env files, so a cached bundle could carry the API URL of an earlier build.
+
+## Configuration
+
+The mobile bundle reads `apps/notes/.env.mobile`, which holds only public production values. Vite also loads, from highest priority:
+
+1. `apps/notes/.env.mobile.local` (git-ignored), for pointing a simulator build at a local API, for example `VITE_API_URL=http://localhost:3333/api/v1` and `VITE_WS_URL=http://localhost:3333`. A phone cannot reach your Mac's `localhost`: delete the file before building for the phone.
+2. `apps/notes/.env.mobile`.
+3. `apps/notes/.env` and `apps/notes/.env.local`, which fill any key `.env.mobile` leaves out.
+
+The app keeps Capacitor's default iOS origin, `capacitor://localhost`, and the browser's `fetch`. The API recognises the iOS app by that exact `Origin` together with `X-Knowtis-Client: ios`, so do not set `server.url`, `server.hostname`, `server.iosScheme` or `CapacitorHttp` here.
+
+Keychain items outlive an uninstall, so the app clears its refresh token on the first launch after an install (`apps/notes/src/native/first-launch-vault.ts`).
+
+## Install on your iPhone (free Personal Team)
+
+No paid Apple Developer Program is needed. A free Apple Account signs the app for your own devices only.
+
+1. In Xcode, open **Settings > Accounts** and add your Apple Account. Xcode creates a "Personal Team" for it.
+2. Run `pnpm nx run notes-mobile:build`, then `pnpm nx run notes-mobile:open:ios`.
+3. Select the **App** target, open **Signing & Capabilities**, keep **Automatically manage signing** on and pick your Personal Team. If Xcode reports that `app.knowtis.notes` is not available, change the bundle identifier locally to something unique.
+4. Signing writes your team ID (and any bundle identifier change) into `ios/App/App.xcodeproj/project.pbxproj`. Do not commit those lines.
+5. Connect the iPhone by cable and trust the Mac. On the iPhone, turn on **Settings > Privacy & Security > Developer Mode** and restart when asked.
+6. Pick the iPhone as the run destination and press **Run**.
+7. The first launch is blocked until you trust the developer: **Settings > General > VPN & Device Management**, select your Apple Account and trust it.
+
+A free provisioning profile expires after about 7 days and the app stops opening. Reinstall it from Xcode (steps 2 and 6) at least once a week; reinstalling over the existing app keeps your session. A free account also allows at most 3 sideloaded apps on a device at once.
+
+## iPhone friends
+
+There is no free official way to install the app on someone else's iPhone: TestFlight needs the paid program. Friends with an iPhone use the web app installed from Safari (**Share > Add to Home Screen** on `https://knowtis.app`).
+
+[SideStore](https://sidestore.io) and [AltStore](https://altstore.io) let a friend sign an `.ipa` with their own Apple Account, under the same free-account limits (3 apps, re-signed every 7 days). They work, but they are not a supported way to get Knowtis.

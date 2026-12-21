@@ -1,0 +1,37 @@
+{
+  "name": "notes-mobile",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": ["type:app", "scope:notes"],
+  "implicitDependencies": ["notes"],
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": [],
+      "options": {
+        "commands": [
+          "nx run notes:build:mobile --skip-nx-cache",
+          "cap sync ios"
+        ],
+        "parallel": false,
+        "cwd": "apps/notes-mobile"
+      }
+    },
+    "open:ios": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cap open ios",
+        "cwd": "apps/notes-mobile"
+      }
+    },
+    "run:ios": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["build"],
+      "options": {
+        "command": "cap run ios --no-sync",
+        "cwd": "apps/notes-mobile"
+      }
+    }
+  }
+}

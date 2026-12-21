@@ -40,6 +40,7 @@ export default defineConfig([
     'tmp',
     '.nx',
     'node_modules',
+    'apps/notes-mobile/ios',
   ]),
   // Nx module boundaries - enforces dependency constraints
   {
