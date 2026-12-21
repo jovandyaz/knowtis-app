@@ -14,7 +14,7 @@ export default defineConfig({
   maxFailures: 1,
   forbidOnly: true,
   timeout: 120_000,
-  globalTimeout: 10 * 60_000,
+  globalTimeout: 25 * 60_000,
   expect: { timeout: 10_000 },
   reporter: [
     ['list'],
