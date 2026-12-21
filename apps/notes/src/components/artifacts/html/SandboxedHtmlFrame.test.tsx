@@ -47,8 +47,8 @@ const RUN_COVER_MESSAGE = 'ai.artifacts.html.runCover.message';
 const PORT_DELIVERY_WAIT_MS = 20;
 const NOT_AN_ORIGIN =
   /^VITE_ARTIFACT_SANDBOX_ORIGIN must be the exact http\(s\) origin of the artifact sandbox/;
-const THE_APP_ORIGIN =
-  /^VITE_ARTIFACT_SANDBOX_ORIGIN must not be the app's own origin, or artifacts would run with the app's access/;
+const THE_APP_SITE =
+  /^VITE_ARTIFACT_SANDBOX_ORIGIN must be on another site than the app's, not on its host or a subdomain of it, or artifacts would run on the app's site/;
 
 interface Shim {
   port: MessagePort;
@@ -230,7 +230,22 @@ describe('SandboxedHtmlFrame', () => {
     ['a bare host', 'sandbox.example', NOT_AN_ORIGIN],
     ['a URL with a path', `${SANDBOX_ORIGIN}/v1`, NOT_AN_ORIGIN],
     ['a non-web scheme', 'ftp://sandbox.example', NOT_AN_ORIGIN],
-    ["the app's own origin", window.location.origin, THE_APP_ORIGIN],
+    ["the app's own origin", window.location.origin, THE_APP_SITE],
+    [
+      "the app's host on another port",
+      `${window.location.protocol}//${window.location.hostname}:4500`,
+      THE_APP_SITE,
+    ],
+    [
+      "the app's host over another scheme",
+      `https://${window.location.host}`,
+      THE_APP_SITE,
+    ],
+    [
+      "a subdomain of the app's host",
+      `${window.location.protocol}//sandbox.${window.location.host}`,
+      THE_APP_SITE,
+    ],
   ])(
     'refuses to render when the sandbox origin is %s',
     (_case, origin, reason) => {
@@ -242,6 +257,15 @@ describe('SandboxedHtmlFrame', () => {
       ).toThrow(reason);
     }
   );
+
+  it("embeds the shim from a host whose name only ends with the app's host name", () => {
+    const origin = `${window.location.protocol}//sandbox${window.location.host}`;
+    vi.stubEnv('VITE_ARTIFACT_SANDBOX_ORIGIN', origin);
+
+    render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />);
+
+    expect(frame()).toHaveAttribute('src', `${origin}/v1/frame.html`);
+  });
 
   it('connects once the shim has loaded, by transferring a port to the exact sandbox origin, and sends nothing before the shim is ready', async () => {
     render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />);
