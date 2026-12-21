@@ -29,6 +29,10 @@ interface PreludeConstants {
 
 type Method = (...args: never[]) => unknown;
 type Wrapper = (original: Method) => Method;
+interface Scope {
+  node: unknown;
+  next: Scope | null;
+}
 
 const PRELUDE_CONSTANTS: PreludeConstants = {
   webrtcGlobals: WEBRTC_GLOBALS,
@@ -138,10 +142,20 @@ function containmentPrelude({
     [DOCUMENT_NODE]: Document.prototype.querySelectorAll,
     [DOCUMENT_FRAGMENT_NODE]: DocumentFragment.prototype.querySelectorAll,
   });
+  const EMPTY: Record<number, Method> = Object.assign(Object.create(null), {
+    [ELEMENT_NODE]: Element.prototype.replaceChildren,
+    [DOCUMENT_NODE]: Document.prototype.replaceChildren,
+    [DOCUMENT_FRAGMENT_NODE]: DocumentFragment.prototype.replaceChildren,
+  });
   const inert = call(
     DOMImplementation.prototype.createHTMLDocument as Method,
     live.implementation,
     ['']
+  );
+  const inertXml = call(
+    DOMImplementation.prototype.createDocument as Method,
+    live.implementation,
+    [null, null, null]
   );
   const inertBody = call(createElement, inert, ['body']);
   const inertLink = call(createElement, inert, ['link']);
@@ -189,37 +203,46 @@ function containmentPrelude({
       visit(call(listItem, list, [index]));
     }
   };
+  const contentOf = (node: unknown): unknown =>
+    typeOf(node) === ELEMENT_NODE && isTemplate(node)
+      ? call(templateContent, node, [])
+      : node;
+  // An explicit stack, since an artifact can nest templates deeper than the call stack.
   const findIn = (
     node: unknown,
     selector: string,
     visit: (element: unknown) => void
   ): void => {
-    const root =
-      typeOf(node) === ELEMENT_NODE && isTemplate(node)
-        ? call(templateContent, node, [])
-        : node;
-    const select = QUERY[typeOf(root)];
-    if (select === undefined) {
-      return;
-    }
-    each(call(select, root, [selector]), visit);
-    each(call(select, root, ['template']), (template) => {
-      if (isTemplate(template)) {
-        findIn(template, selector, visit);
-      }
-    });
+    let pending: Scope | null = { node, next: null };
+    const enter = (scope: unknown): void => {
+      pending = { node: scope, next: pending };
+    };
     const intoShadow = (element: unknown): void => {
       const shadow =
         call(weakGet, attachedRoots, [element]) ??
         call(openShadowRoot, element, []);
       if (shadow !== null && shadow !== undefined) {
-        findIn(shadow, selector, visit);
+        enter(shadow);
       }
     };
-    if (typeOf(root) === ELEMENT_NODE) {
-      intoShadow(root);
+    while (pending !== null) {
+      const root = contentOf(pending.node);
+      pending = pending.next;
+      const select = QUERY[typeOf(root)];
+      if (select === undefined) {
+        continue;
+      }
+      each(call(select, root, [selector]), visit);
+      each(call(select, root, ['template']), (template) => {
+        if (isTemplate(template)) {
+          enter(template);
+        }
+      });
+      if (typeOf(root) === ELEMENT_NODE) {
+        intoShadow(root);
+      }
+      each(call(select, root, ['*']), intoShadow);
     }
-    each(call(select, root, ['*']), intoShadow);
   };
   const strip = (node: unknown): void =>
     findIn(node, STRIPPED, (element) => call(removeElement, element, []));
@@ -228,11 +251,27 @@ function containmentPrelude({
       typeOf(node) === DOCUMENT_NODE ? node : call(ownerDocument, node, []);
     return text(contentType, owner) === 'text/html';
   };
-  const refuseBlockedIn = (context: unknown, html: string): void => {
-    const probe = call(importNode, inert, [context, false]);
+  const refuseBlockedIn = (
+    context: unknown,
+    html: string,
+    owner: unknown = inert
+  ): void => {
+    const probe = call(importNode, owner, [context, false]);
     call(setInnerHTML, probe, [html]);
     findIn(probe, PROBED, refuse);
   };
+  const empty = (node: unknown): void => {
+    const root = contentOf(node);
+    const clear = EMPTY[typeOf(root)];
+    if (clear !== undefined) {
+      call(clear, root, []);
+    }
+    if (root !== node) {
+      call(EMPTY[ELEMENT_NODE] as Method, node, []);
+    }
+  };
+  // Markup for a detached XML document cannot load anything yet; it is probed in an inert
+  // XML document all the same, then stripped where it landed, or emptied if that fails.
   const parsed = (
     target: unknown,
     context: unknown,
@@ -243,24 +282,35 @@ function containmentPrelude({
       refuseBlockedIn(context, html);
       return parse();
     }
+    refuseBlockedIn(context, html, inertXml);
+    const landing = nodeOrNull(parentNode, target) ?? target;
     const result = parse();
-    strip(nodeOrNull(parentNode, target) ?? target);
+    try {
+      strip(landing);
+    } catch {
+      empty(landing);
+    }
     return result;
   };
   const markup = (value: unknown): string =>
     value === null ? '' : toText(value);
+  const contain = (node: unknown): void => {
+    if (typeOf(node) !== ELEMENT_NODE) {
+      return;
+    }
+    try {
+      if (call(matches, node, [STRIPPED]) === true) {
+        call(removeElement, node, []);
+      } else {
+        strip(node);
+      }
+    } catch {
+      call(removeElement, node, []);
+    }
+  };
   const observer = new MutationObserver((records) => {
     for (let index = 0; index < records.length; index += 1) {
-      each(call(addedNodes, records[index], []), (node) => {
-        if (typeOf(node) !== ELEMENT_NODE) {
-          return;
-        }
-        if (call(matches, node, [STRIPPED]) === true) {
-          call(removeElement, node, []);
-        } else {
-          strip(node);
-        }
-      });
+      each(call(addedNodes, records[index], []), contain);
     }
   });
   const watch = (target: unknown): void => {
@@ -356,6 +406,24 @@ function containmentPrelude({
         const space =
           args[0] === null || args[0] === undefined ? null : toText(args[0]);
         const name = toText(args[1]);
+        if (space === htmlNamespace && FRAME_TAG[localPart(name)] === true) {
+          refuse();
+        }
+        return call(
+          original,
+          this,
+          args.length > 2 ? [space, name, args[2]] : [space, name]
+        );
+      }
+  );
+  wrap(
+    DOMImplementation.prototype,
+    'createDocument',
+    (original) =>
+      function (this: unknown, ...args: unknown[]) {
+        const space =
+          args[0] === null || args[0] === undefined ? null : toText(args[0]);
+        const name = args[1] === null ? '' : toText(args[1]);
         if (space === htmlNamespace && FRAME_TAG[localPart(name)] === true) {
           refuse();
         }

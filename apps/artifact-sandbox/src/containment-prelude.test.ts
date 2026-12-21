@@ -11,6 +11,19 @@ type ChildWindow = Window & typeof globalThis;
 
 const FRAME_SELECTOR = 'iframe, frame, object, embed';
 const SECURITY_ERROR = 'SecurityError';
+const XHTML = 'http://www.w3.org/1999/xhtml';
+const DEEP_TEMPLATE_DEPTH = 20_000;
+const XML_DEEP_TEMPLATES = `
+  const xml = new DOMParser().parseFromString('<root/>', 'application/xml');
+  let deep = xml.createElementNS('${XHTML}', 'template');
+  for (let level = 0; level < ${DEEP_TEMPLATE_DEPTH}; level += 1) {
+    const outer = xml.createElementNS('${XHTML}', 'template');
+    outer.content.append(deep);
+    deep = outer;
+  }
+  xml.documentElement.append(deep);
+  const target = xml.createElementNS('${XHTML}', 'template');
+  xml.documentElement.append(target);`;
 const ALLOWED = 'allowed';
 
 const frames: HTMLIFrameElement[] = [];
@@ -217,6 +230,34 @@ describe('frames', () => {
       'a customized built-in iframe',
       `customElements.define('x-frame', class extends HTMLIFrameElement {}, { extends: 'iframe' })`,
     ],
+    [
+      'createDocument with a frame as its root',
+      `document.implementation.createDocument('${XHTML}', 'iframe', null)`,
+    ],
+    [
+      'createDocument with a prefixed frame as its root',
+      `document.implementation.createDocument('${XHTML}', 'x:embed', null)`,
+    ],
+    [
+      'an XHTML document innerHTML',
+      `const xhtml = document.implementation.createDocument('${XHTML}', 'html');
+       xhtml.documentElement.innerHTML = '<x:iframe xmlns:x="${XHTML}"/>'`,
+    ],
+    [
+      'an XML document outerHTML',
+      `const xml = new DOMParser().parseFromString('<root><a/></root>', 'application/xml');
+       xml.documentElement.firstChild.outerHTML = '<iframe xmlns="${XHTML}"/>'`,
+    ],
+    [
+      'an XML document insertAdjacentHTML',
+      `const xml = new DOMParser().parseFromString('<root><a/></root>', 'application/xml');
+       xml.documentElement.firstChild.insertAdjacentHTML('afterend', '<object xmlns="${XHTML}"/>')`,
+    ],
+    [
+      'an XML template innerHTML next to a deep template tree',
+      `${XML_DEEP_TEMPLATES}
+       target.innerHTML = '<iframe xmlns="${XHTML}"/>'`,
+    ],
   ];
 
   it.each(CREATIONS)('refuses a frame from %s', (_case, create) => {
@@ -256,12 +297,6 @@ describe('frames', () => {
       `const range = document.createRange();
        range.selectNodeContents(document.body);
        return range.createContextualFragment('<iframe></iframe>')`,
-    ],
-    [
-      'an XHTML document innerHTML',
-      `const xhtml = document.implementation.createDocument('http://www.w3.org/1999/xhtml', 'html');
-       xhtml.documentElement.innerHTML = '<x:iframe xmlns:x="http://www.w3.org/1999/xhtml"/>';
-       return xhtml`,
     ],
   ];
 
@@ -361,6 +396,30 @@ describe('frames', () => {
       await vi.waitFor(() => expect(foreign.parentNode).toBeNull());
     }
   );
+
+  it('removes a frame that reaches the document in the same batch as a deep template tree', async () => {
+    const child = runArtifact(`
+      window.plant = (foreign) => {
+        let deep = document.createElement('template');
+        for (let level = 0; level < ${DEEP_TEMPLATE_DEPTH}; level += 1) {
+          const outer = document.createElement('template');
+          outer.content.append(deep);
+          deep = outer;
+        }
+        document.body.append(deep);
+        document.body.append(foreign);
+      };
+    `);
+    await new Promise((settled) => setTimeout(settled, 0));
+    const foreign = document.createElement('iframe');
+
+    Reflect.apply(Reflect.get(child, 'plant') as (node: Node) => void, child, [
+      foreign,
+    ]);
+    expect(foreign.parentNode).toBe(child.document.body);
+
+    await vi.waitFor(() => expect(foreign.parentNode).toBeNull());
+  });
 
   it('removes a frame that reaches the document some other way before the next task', async () => {
     const child = runArtifact('');
@@ -523,6 +582,23 @@ describe('resource hints', () => {
     [
       'template innerHTML',
       `document.createElement('template').innerHTML = '<link rel="preload" as="image" href="${HINT_HREF}">'`,
+    ],
+    [
+      'an XML template innerHTML',
+      `const xml = new DOMParser().parseFromString('<root/>', 'application/xml');
+       const target = xml.createElementNS('${XHTML}', 'template');
+       xml.documentElement.append(target);
+       target.innerHTML = '<link xmlns="${XHTML}" rel="preconnect" href="${HINT_HREF}"/>'`,
+    ],
+    [
+      'an XML template innerHTML next to a deep template tree',
+      `${XML_DEEP_TEMPLATES}
+       target.innerHTML = '<link xmlns="${XHTML}" rel="preconnect" href="${HINT_HREF}"/>'`,
+    ],
+    [
+      'an XML document outerHTML',
+      `const xml = new DOMParser().parseFromString('<root><a/></root>', 'application/xml');
+       xml.documentElement.firstChild.outerHTML = '<link xmlns="${XHTML}" rel="dns-prefetch" href="${HINT_HREF}"/>'`,
     ],
   ];
 
