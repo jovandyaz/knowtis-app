@@ -19,7 +19,7 @@
       ]
     },
     {
-      "source": "/((?!v1/(?:child|scriptless)\\.html).*)",
+      "source": "/((?!v1/(?:child|scriptless)\\.html$).*)",
       "headers": [
         {
           "key": "Content-Security-Policy",
