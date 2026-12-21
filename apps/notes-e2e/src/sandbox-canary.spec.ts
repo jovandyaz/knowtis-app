@@ -6,10 +6,14 @@ import { z } from 'zod';
 
 import {
   artifactFrame,
+  childFrameElement,
   hostsResolvedDuring,
   relayedErrors,
   renderArtifact,
+  runButton,
+  runInteractiveContent,
   shimFrame,
+  showArtifact,
   startArtifact,
   test,
   type Attacker,
@@ -94,6 +98,7 @@ const REPORTED_HEIGHT_PX = 321;
 const STYLED_COLOR = 'rgb(1, 2, 3)';
 const SCRIPTS_OFF_TITLE = 'Scripts off';
 const NAVIGATED_AWAY_WARNING = /This artifact tried to leave the page/;
+const RUN_COVER_MESSAGE = 'Interactive content may connect to the internet.';
 const NAVIGATION_DELAY_MS = 300;
 const META_REFRESH_DELAY_S = 1;
 const SETTLE_MS = 2_000;
@@ -349,6 +354,31 @@ function uniqueToken(label: string, workerIndex: number): string {
 }
 
 test.describe('artifact sandbox canary', () => {
+  test('renders a scripted artifact through the scripts-off page under the run cover, and runs it only after the click', async ({
+    page,
+  }) => {
+    await showArtifact(
+      page,
+      `${MARKER_HTML}<script>document.getElementById('marker').textContent = 'ran';</script>`,
+      true
+    );
+    const artifact = artifactFrame(page);
+
+    await expect(artifact.locator('#marker')).toHaveText('written');
+    await expect(childFrameElement(page)).toHaveAttribute(
+      'src',
+      '/v1/scriptless.html'
+    );
+    await expect(page.getByText(RUN_COVER_MESSAGE)).toBeVisible();
+    await page.waitForTimeout(SETTLE_MS);
+    await expect(artifact.locator('#marker')).toHaveText('written');
+
+    await runInteractiveContent(page);
+
+    await expect(artifact.locator('#marker')).toHaveText('ran');
+    await expect(runButton(page)).toHaveCount(0);
+  });
+
   test('loads both child pages with an opaque origin: ready, then resize, for a scripted render; markup and data images with scripts off', async ({
     page,
   }) => {

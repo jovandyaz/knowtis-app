@@ -30,6 +30,8 @@ const HOST_PAGE = `${E2E.frontend}${SANDBOX_CANARY_HOST_PATH}index.html`;
 const SANDBOX_HOSTNAME = new URL(E2E.sandbox).hostname;
 const SHIM_FRAME = 'iframe[src$="/v1/frame.html"]';
 const ARTIFACT_FRAME = 'iframe';
+const SCRIPTED_PAGE = '/v1/child.html';
+const RUN_BUTTON_NAME = 'Run interactive content';
 const MARKER = '#marker';
 const NET_LOG_RESOLVE_EVENT = 'HOST_RESOLVER_MANAGER_REQUEST';
 const MOZ_LOG_RESOLVE = /Resolving host \[([^\]]+)\]/g;
@@ -106,7 +108,7 @@ export const test = base.extend<{ attacker: Attacker; stun: StunListeners }>({
 });
 
 /** Opens the canary host on the app origin and hands `html` to the real frame component. */
-export async function startArtifact(
+export async function showArtifact(
   page: Page,
   html: string,
   scriptsEnabled: boolean
@@ -119,6 +121,24 @@ export async function startArtifact(
     ([markup, scripts]) => window.renderSandboxCanary?.(markup, scripts),
     [html, scriptsEnabled] as const
   );
+}
+
+/** Clicks the run cover, then waits for the shim to replace the scripts-off child with a scripted one. */
+export async function runInteractiveContent(page: Page): Promise<void> {
+  await runButton(page).click();
+  await expect(childFrameElement(page)).toHaveAttribute('src', SCRIPTED_PAGE);
+}
+
+/** `showArtifact`, and for a scripted render the click that lets its scripts run. */
+export async function startArtifact(
+  page: Page,
+  html: string,
+  scriptsEnabled: boolean
+): Promise<void> {
+  await showArtifact(page, html, scriptsEnabled);
+  if (scriptsEnabled) {
+    await runInteractiveContent(page);
+  }
 }
 
 /** `startArtifact`, then waits for the artifact's `#marker`, which only the written document has. */
@@ -140,6 +160,15 @@ export function relayedErrors(page: Page): Promise<string[]> {
 
 export function shimFrame(page: Page) {
   return page.locator(SHIM_FRAME);
+}
+
+export function runButton(page: Page) {
+  return page.getByRole('button', { name: RUN_BUTTON_NAME });
+}
+
+/** The child `<iframe>` element inside the shim, whose `src` names the page it loaded. */
+export function childFrameElement(page: Page) {
+  return page.frameLocator(SHIM_FRAME).locator(ARTIFACT_FRAME);
 }
 
 export function artifactFrame(page: Page): FrameLocator {
