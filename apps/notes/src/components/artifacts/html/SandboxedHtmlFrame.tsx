@@ -282,12 +282,16 @@ function sandboxOrigin(): string {
       `VITE_ARTIFACT_SANDBOX_ORIGIN must be the exact http(s) origin of the artifact sandbox; got "${configured ?? ''}"`
     );
   }
-  if (url.origin === window.location.origin) {
+  if (isOnHostOrSubdomain(url.hostname, window.location.hostname)) {
     throw new Error(
-      `VITE_ARTIFACT_SANDBOX_ORIGIN must not be the app's own origin, or artifacts would run with the app's access; got "${configured}"`
+      `VITE_ARTIFACT_SANDBOX_ORIGIN must be on another site than the app's, not on its host or a subdomain of it, or artifacts would run on the app's site; got "${configured}"`
     );
   }
   return url.origin;
+}
+
+function isOnHostOrSubdomain(hostname: string, host: string): boolean {
+  return hostname === host || hostname.endsWith(`.${host}`);
 }
 
 /**

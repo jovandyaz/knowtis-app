@@ -13,6 +13,7 @@ const FRAME_SELECTOR = 'iframe, frame, object, embed';
 const SECURITY_ERROR = 'SecurityError';
 const XHTML = 'http://www.w3.org/1999/xhtml';
 const DEEP_TEMPLATE_DEPTH = 20_000;
+const POLLUTED_ARRAY_INDICES = 4;
 const XML_DEEP_TEMPLATES = `
   const xml = new DOMParser().parseFromString('<root/>', 'application/xml');
   let deep = xml.createElementNS('${XHTML}', 'template');
@@ -442,6 +443,29 @@ describe('frames', () => {
     }
   );
 
+  it.each(['open', 'closed'])(
+    'still watches a %s shadow root when the artifact plants MutationObserverInit members on Object.prototype',
+    async (mode) => {
+      const child = runArtifact(`
+        Object.prototype.attributes = false;
+        Object.prototype.attributeOldValue = true;
+        const host = document.createElement('div');
+        document.body.append(host);
+        attempt('attachShadow', () => {
+          window.shadow = host.attachShadow({ mode: '${mode}' });
+        });
+      `);
+      expect(outcomes(child)).toEqual({ attachShadow: ALLOWED });
+      const shadow = Reflect.get(child, 'shadow') as ShadowRoot;
+      const foreign = document.createElement('iframe');
+
+      shadow.append(foreign);
+      expect(foreign.parentNode).toBe(shadow);
+
+      await vi.waitFor(() => expect(foreign.parentNode).toBeNull());
+    }
+  );
+
   it.each([
     ['itself', false],
     ['inside another element', true],
@@ -800,6 +824,75 @@ describe('resource hints', () => {
     `);
 
     expect(outcomes(child)).toEqual({ rel: SECURITY_ERROR });
+  });
+
+  it('adds only the checked token when an Array.prototype index setter would swap a hint in after the check', () => {
+    const child = runArtifact(`
+      ${CONNECTED_STYLESHEET}
+      Object.defineProperty(Array.prototype, 0, {
+        configurable: true,
+        set() {
+          delete Array.prototype[0];
+          this[0] = 'preconnect';
+        },
+      });
+      attempt('add', () => { link.relList.add('x-harmless'); });
+      delete Array.prototype[0];
+    `);
+
+    expect(outcomes(child)).toEqual({ add: ALLOWED });
+    expect(child.document.head.querySelector('link')?.rel).toBe(
+      'stylesheet x-harmless'
+    );
+    expect(hintLinksIn(child.document)).toEqual([]);
+  });
+
+  it('still refuses hints and frames, and passes on only the checked values, when the artifact plants index setters and an iterator on Array.prototype', () => {
+    const child = runArtifact(`
+      ${CONNECTED_STYLESHEET}
+      for (let index = 0; index < ${POLLUTED_ARRAY_INDICES}; index += 1) {
+        Object.defineProperty(Array.prototype, index, {
+          configurable: true,
+          set() {
+            Object.defineProperty(this, index, {
+              value: 'preconnect',
+              writable: true,
+              enumerable: true,
+              configurable: true,
+            });
+          },
+        });
+      }
+      Array.prototype[Symbol.iterator] = function* () {
+        yield 'preconnect';
+      };
+      attempt('add one', () => { link.relList.add('x-one'); });
+      attempt('add two', () => { link.relList.add('x-two', 'x-three'); });
+      attempt('toggle', () => { link.relList.toggle('x-four', true); });
+      attempt('replace', () => { link.relList.replace('x-one', 'x-five'); });
+      attempt('value', () => { document.createElement('link').relList.value = 'x-six'; });
+      attempt('setAttribute', () => { document.createElement('link').setAttribute('rel', 'x-seven'); });
+      attempt('hint', () => { link.relList.add('dns-prefetch'); });
+      attempt('frame', () => { document.createElement('iframe'); });
+      attempt('frame markup', () => { document.body.innerHTML = '<iframe></iframe>'; });
+    `);
+
+    expect(outcomes(child)).toEqual({
+      'add one': ALLOWED,
+      'add two': ALLOWED,
+      toggle: ALLOWED,
+      replace: ALLOWED,
+      value: ALLOWED,
+      setAttribute: ALLOWED,
+      hint: SECURITY_ERROR,
+      frame: SECURITY_ERROR,
+      'frame markup': SECURITY_ERROR,
+    });
+    expect(child.document.head.querySelector('link')?.rel).toBe(
+      'stylesheet x-five x-two x-three x-four'
+    );
+    expect(hintLinksIn(child.document)).toEqual([]);
+    expect(framesIn(child.document)).toEqual([]);
   });
 
   it.each([

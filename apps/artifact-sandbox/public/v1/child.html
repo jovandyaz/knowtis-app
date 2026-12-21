@@ -36,6 +36,11 @@
           ...FRAMES,
         ].join(', ');
         const MAX_PASSES = 4;
+        const HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+        const NEWLINE_DROPPING = 'pre, textarea, listing';
+        const UNSETTLED_DOCUMENT = '<!doctype html>';
+        const UNSETTLED_ERROR =
+          'The sandbox could not prepare this artifact: its markup kept changing when parsed again.';
         const shouldRemove = (element) =>
           element.localName === 'noscript' ||
           FRAMES.includes(element.localName) ||
@@ -60,6 +65,25 @@
           }
           return removed;
         };
+        // The parser drops a newline right after these start tags and serializing does not put
+        // it back, so every pass would lose one and a long run would never settle.
+        const keepLeadingNewlines = (root) => {
+          for (const element of root.querySelectorAll(NEWLINE_DROPPING)) {
+            const text = element.firstChild;
+            if (
+              element.namespaceURI === HTML_NAMESPACE &&
+              text?.nodeType === Node.TEXT_NODE &&
+              text.data.startsWith('\n')
+            ) {
+              text.data = `\n${text.data}`;
+            }
+          }
+          for (const template of root.querySelectorAll('template')) {
+            if (template.content) {
+              keepLeadingNewlines(template.content);
+            }
+          }
+        };
         // Serializing and parsing again can turn markup into new elements, so passes repeat
         // until one removes nothing and reproduces its input. noscript goes too: this parser
         // runs with scripting off and the written document with it on, so they disagree there.
@@ -68,13 +92,14 @@
           for (let pass = 0; pass < MAX_PASSES; pass += 1) {
             const parsed = parser.parseFromString(current, 'text/html');
             const removed = removeBlocked(parsed);
+            keepLeadingNewlines(parsed);
             const serialized = `<!doctype html>${parsed.documentElement.outerHTML}`;
             if (!removed && serialized === current) {
               return current;
             }
             current = serialized;
           }
-          return '';
+          return null;
         };
         const isDocumentMessage = (data) =>
           typeof data === 'object' &&
@@ -97,9 +122,13 @@
           unlisten('message', accept);
           const port = ports[0];
           const send = port.postMessage;
-          const confirmWritten = () =>
-            apply(send, port, [{ type: 'knowtis-sandbox:written' }]);
           const artifact = withoutBlocked(data.html);
+          const confirmWritten = () => {
+            apply(send, port, [{ type: 'knowtis-sandbox:written' }]);
+            if (artifact === null) {
+              apply(send, port, [{ type: 'error', message: UNSETTLED_ERROR }]);
+            }
+          };
           defineProperty(window, PORT_PROPERTY, {
             value: port,
             configurable: true,
@@ -109,7 +138,7 @@
             capture: true,
             once: true,
           });
-          writeDocument(artifact);
+          writeDocument(artifact ?? UNSETTLED_DOCUMENT);
           closeDocument();
           deleteProperty(window, PORT_PROPERTY);
         };

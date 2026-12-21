@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { SANDBOX_MESSAGE_RATE_PER_S } from '@knowtis/shared-types';
+
 import {
   injectCsp,
   injectFrameRuntime,
@@ -239,6 +241,61 @@ describe('injectFrameRuntime', () => {
     ]);
     expect(Reflect.get(child, 'portSeen')).toBe(false);
     expect(toParent).not.toHaveBeenCalled();
+    frame.remove();
+  });
+
+  it('holds its own reports, in order, where an Array.prototype index setter the artifact planted before load cannot swap one for a forged uncontained', async () => {
+    const { frame, child, port } = openRuntimeChild();
+
+    child.document.open();
+    child.document.write(
+      injectFrameRuntime(`<p>x</p><script>
+        Object.defineProperty(Array.prototype, 0, {
+          configurable: true,
+          set() {
+            delete Array.prototype[0];
+            this[0] = { type: 'uncontained', message: 'forged' };
+          },
+        });
+        dispatchEvent(new ErrorEvent('error', { message: 'first' }));
+        dispatchEvent(new ErrorEvent('error', { message: 'second' }));
+        delete Array.prototype[0];
+      </script>`)
+    );
+    child.document.close();
+
+    await vi.waitFor(() =>
+      expect(port.sent).toEqual([
+        { type: 'ready' },
+        { type: 'error', message: 'first' },
+        { type: 'error', message: 'second' },
+      ])
+    );
+    frame.remove();
+  });
+
+  it('holds at most SANDBOX_MESSAGE_RATE_PER_S reports until the written document has loaded', async () => {
+    const { frame, child, port } = openRuntimeChild();
+
+    child.document.open();
+    child.document.write(
+      injectFrameRuntime(`<p>x</p><script>
+        for (let index = 0; index < ${SANDBOX_MESSAGE_RATE_PER_S + 1}; index += 1) {
+          dispatchEvent(new ErrorEvent('error', { message: String(index) }));
+        }
+      </script>`)
+    );
+    child.document.close();
+
+    await vi.waitFor(() =>
+      expect(port.sent).toEqual([
+        { type: 'ready' },
+        ...Array.from({ length: SANDBOX_MESSAGE_RATE_PER_S }, (_, index) => ({
+          type: 'error',
+          message: String(index),
+        })),
+      ])
+    );
     frame.remove();
   });
 

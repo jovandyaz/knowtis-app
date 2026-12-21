@@ -29,7 +29,7 @@ const SCRIPTLESS_HTML_PATH = resolve(
 );
 
 const ALL_ROUTES_SOURCE = '/(.*)';
-const ALL_BUT_CHILD_PAGES_SOURCE = '/((?!v1/(?:child|scriptless)\\.html).*)';
+const ALL_BUT_CHILD_PAGES_SOURCE = '/((?!v1/(?:child|scriptless)\\.html$).*)';
 const FRAME_PATH = '/v1/frame.html';
 const CSP_HEADER = 'Content-Security-Policy';
 const APP_ORIGINS = ['https://knowtis.app', 'capacitor://localhost'];
@@ -147,15 +147,19 @@ describe('artifact sandbox security headers (apps/artifact-sandbox/vercel.json)'
     ]);
   });
 
-  it.each([FRAME_PATH, '/assets/frame-1a2b3c.js', '/missing'])(
-    'gives %s exactly one CSP, the shim policy',
-    (path) => {
-      const csps = headersFor(path, CSP_HEADER);
+  it.each([
+    FRAME_PATH,
+    '/assets/frame-1a2b3c.js',
+    '/missing',
+    `${CHILD_PAGE_PATHS.scripted}x`,
+    `${CHILD_PAGE_PATHS.scripted}/x`,
+    `${CHILD_PAGE_PATHS.scriptless}.map`,
+  ])('gives %s exactly one CSP, the shim policy', (path) => {
+    const csps = headersFor(path, CSP_HEADER);
 
-      expect(csps).toHaveLength(1);
-      expect(parseCsp(csps[0])).toEqual(SHIM_CSP_DIRECTIVES);
-    }
-  );
+    expect(csps).toHaveLength(1);
+    expect(parseCsp(csps[0])).toEqual(SHIM_CSP_DIRECTIVES);
+  });
 
   it('gives child.html exactly one CSP, the child policy', () => {
     const csps = headersFor(CHILD_PAGE_PATHS.scripted, CSP_HEADER);

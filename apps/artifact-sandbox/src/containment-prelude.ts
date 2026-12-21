@@ -46,8 +46,11 @@ const PRELUDE_CONSTANTS: PreludeConstants = {
 };
 
 // Serialized into the render, so it may use only its parameters and the realm's globals.
-// A frame's realm and a hint's connection both exist on insertion, before any
-// MutationObserver runs, so creation and markup paths must refuse them up front.
+// A frame's realm and a hint's connection both exist on insertion, before any MutationObserver
+// runs, so creation and markup paths refuse them up front. After setup the artifact owns every
+// prototype and iterator, so this code never assigns into arrays or objects (inherited setters
+// would run) nor iterates, spreads or destructures; built-ins get array literals and
+// null-prototype dictionaries, since WebIDL reads a dictionary's missing members via [[Get]].
 function containmentPrelude({
   webrtcGlobals,
   frameTags,
@@ -65,6 +68,10 @@ function containmentPrelude({
   const define = Object.defineProperty;
   const prototypeOf = Object.getPrototypeOf;
   const toText = String;
+  const create = Object.create;
+  const assign = Object.assign;
+  const dictionary = <T extends object>(members: T): T =>
+    assign(create(null), members);
   const SecurityError = DOMException;
   const ELEMENT_NODE = Node.ELEMENT_NODE;
   const ATTRIBUTE_NODE = Node.ATTRIBUTE_NODE;
@@ -313,31 +320,25 @@ function containmentPrelude({
       each(call(addedNodes, records[index], []), contain);
     }
   });
+  const SUBTREE_CHILD_LIST = dictionary({ childList: true, subtree: true });
   const watch = (target: unknown): void => {
-    call(observe, observer, [target, { childList: true, subtree: true }]);
+    call(observe, observer, [target, SUBTREE_CHILD_LIST]);
   };
-  const owners = (object: object, name: string): object[] => {
-    const found: object[] = [];
+  const wrap = (object: object, name: string, wrapper: Wrapper): void => {
     for (
       let proto: object | null = object;
       proto !== null;
       proto = prototypeOf(proto)
     ) {
-      if (describe(proto, name) !== undefined) {
-        found[found.length] = proto;
+      const original = describe(proto, name);
+      if (original !== undefined) {
+        define(proto, name, {
+          value: wrapper(original.value),
+          enumerable: original.enumerable === true,
+          writable: false,
+          configurable: false,
+        });
       }
-    }
-    return found;
-  };
-  const wrap = (object: object, name: string, wrapper: Wrapper): void => {
-    for (const proto of owners(object, name)) {
-      const original = accessor(proto, name);
-      define(proto, name, {
-        value: wrapper(original.value),
-        enumerable: original.enumerable === true,
-        writable: false,
-        configurable: false,
-      });
     }
   };
   const wrapAccessor = (
@@ -455,7 +456,11 @@ function containmentPrelude({
         if (isFrameTag(tag)) {
           refuse();
         }
-        return call(original, this, [name, constructor, { extends: tag }]);
+        return call(original, this, [
+          name,
+          constructor,
+          dictionary({ extends: tag }),
+        ]);
       }
   );
   const markupTargets: [object, (target: unknown) => unknown][] = [
@@ -586,13 +591,11 @@ function containmentPrelude({
     'add',
     (original) =>
       function (this: unknown, ...args: unknown[]) {
-        const tokens: string[] = [];
         for (let index = 0; index < args.length; index += 1) {
           const token = toText(args[index]);
           refuseHintToken(this, token);
-          tokens[index] = token;
+          call(original, this, [token]);
         }
-        return call(original, this, tokens);
       }
   );
   wrap(

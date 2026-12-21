@@ -128,6 +128,34 @@ const REFRESH_MARKUP: [string, string][] = [
     '<math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;/mglyph&gt;&lt;meta&#9;http-equiv=refresh&#9;content=0&gt;">',
   ],
 ];
+const LEADING_NEWLINES: [string, string, string][] = [
+  [
+    'a pre that starts with five newlines',
+    '<pre id="kept">\n\n\n\n\nhello</pre>',
+    '\n\n\n\nhello',
+  ],
+  [
+    'a pre that starts with a blank line',
+    '<pre id="kept">\n\nhello</pre>',
+    '\nhello',
+  ],
+  [
+    'a textarea that starts with a blank line',
+    '<textarea id="kept">\n\nhello</textarea>',
+    '\nhello',
+  ],
+  [
+    'a listing that starts with a blank line',
+    '<listing id="kept">\n\nhello</listing>',
+    '\nhello',
+  ],
+  [
+    'an svg textarea that starts with a newline',
+    '<svg><textarea id="kept">\nhello</textarea></svg>',
+    '\nhello',
+  ],
+];
+const UNSETTLED_ERROR = /markup kept changing/;
 const ARTIFACT =
   '<!doctype html><html><head><title>Artifact</title></head><body><p>Artifact</p><script>window.artifactRan = true;</script></body></html>';
 const SUPPRESSING_ARTIFACT = `<p>Artifact</p><script>
@@ -345,16 +373,47 @@ describe.each(PAGES)('$name loader', ({ html }) => {
     }
   );
 
-  it('writes an empty document when the markup still changes after the last pass, and still confirms', async () => {
+  it('writes a minimal document when the markup still changes after the last pass, then confirms and reports an error', async () => {
     frame.remove();
     openLoader(html, neverSettlingParser);
 
     deliver(documentMessage(ARTIFACT));
 
+    expect(childDocument().compatMode).toBe('CSS1Compat');
     expect(childDocument().querySelectorAll('head *, body *')).toHaveLength(0);
     expect(childDocument().documentElement?.textContent ?? '').toBe('');
     expect(Reflect.get(childWindow(), 'artifactRan')).toBeUndefined();
-    await vi.waitFor(() => expect(onPort()).toEqual([writtenMessage()]));
+    await vi.waitFor(() =>
+      expect(onPort()).toEqual([
+        writtenMessage(),
+        { type: 'error', message: expect.stringMatching(UNSETTLED_ERROR) },
+      ])
+    );
+  });
+
+  it.each(LEADING_NEWLINES)(
+    'writes %s with the text a browser shows for it',
+    (_case, markup, text) => {
+      deliver(documentMessage(hintedArtifact(markup)));
+
+      expectHintedArtifactShown();
+      expect(childDocument().getElementById('kept')?.textContent).toBe(text);
+    }
+  );
+
+  it('keeps the leading blank line of a pre inside a template', () => {
+    deliver(
+      documentMessage(
+        hintedArtifact('<template id="kept"><pre>\n\nhello</pre></template>')
+      )
+    );
+
+    expectHintedArtifactShown();
+    expect(
+      childDocument()
+        .querySelector<HTMLTemplateElement>('template#kept')
+        ?.content.querySelector('pre')?.textContent
+    ).toBe('\nhello');
   });
 
   it('writes only the first document message', () => {
