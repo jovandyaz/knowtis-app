@@ -12,6 +12,61 @@ const FRAME_CSP =
 const SCRIPTLESS_FRAME_CSP =
   "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'";
 
+const SCRIPTS_BLOCKED_CSP = "script-src 'none'";
+const PORT_PROBE = `window.portSeen = ${JSON.stringify(RUNTIME_PORT_PROPERTY)} in window;`;
+
+class FakeResizeObserver {
+  readonly observe = vi.fn();
+  readonly unobserve = vi.fn();
+  readonly disconnect = vi.fn();
+  readonly callback: ResizeObserverCallback;
+  constructor(callback: ResizeObserverCallback) {
+    this.callback = callback;
+  }
+}
+
+class FakePort {
+  readonly sent: unknown[] = [];
+  postMessage(message: unknown): void {
+    this.sent.push(message);
+  }
+}
+
+interface RuntimeChild {
+  frame: HTMLIFrameElement;
+  child: Window & typeof globalThis;
+  port: FakePort;
+  observers: FakeResizeObserver[];
+}
+
+function openRuntimeChild(): RuntimeChild {
+  const frame = document.createElement('iframe');
+  document.body.append(frame);
+  if (frame.contentWindow === null) {
+    throw new Error('the child frame has no window');
+  }
+  const child = frame.contentWindow as Window & typeof globalThis;
+  const observers: FakeResizeObserver[] = [];
+  Reflect.set(
+    child,
+    'ResizeObserver',
+    class extends FakeResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        super(callback);
+        observers.push(this);
+      }
+    }
+  );
+  const ChildPort = class extends FakePort {};
+  Reflect.set(child, 'MessagePort', ChildPort);
+  const port = new ChildPort();
+  Object.defineProperty(child, RUNTIME_PORT_PROPERTY, {
+    value: port,
+    configurable: true,
+  });
+  return { frame, child, port, observers };
+}
+
 function parse(html: string): Document {
   return new DOMParser().parseFromString(html, 'text/html');
 }
@@ -103,47 +158,18 @@ describe('injectFrameRuntime', () => {
   );
 
   it('posts nothing until the written document has loaded, then ready, the errors it held, and the document height on every resize, all on the port the loader left it', async () => {
-    const frame = document.createElement('iframe');
-    document.body.append(frame);
-    if (frame.contentWindow === null) {
-      throw new Error('the child frame has no window');
-    }
-    const child = frame.contentWindow as Window & typeof globalThis;
-    const observers: FakeResizeObserver[] = [];
-    class FakeResizeObserver {
-      readonly observe = vi.fn();
-      readonly unobserve = vi.fn();
-      readonly disconnect = vi.fn();
-      readonly callback: ResizeObserverCallback;
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
-        observers.push(this);
-      }
-    }
-    class FakePort {
-      readonly sent: unknown[] = [];
-      postMessage(message: unknown): void {
-        this.sent.push(message);
-      }
-    }
-    Reflect.set(child, 'ResizeObserver', FakeResizeObserver);
-    Reflect.set(child, 'MessagePort', FakePort);
+    const { frame, child, port, observers } = openRuntimeChild();
     vi.spyOn(
       child.HTMLElement.prototype,
       'getBoundingClientRect'
     ).mockReturnValue(DOMRect.fromRect({ height: 321.4 }));
     const toParent = vi.spyOn(child.parent, 'postMessage').mockReturnValue();
-    const port = new FakePort();
-    Object.defineProperty(child, RUNTIME_PORT_PROPERTY, {
-      value: port,
-      configurable: true,
-    });
 
     child.document.open();
     child.document.write(
       injectFrameRuntime(
         `<p>x</p><script>
-          window.portSeen = ${JSON.stringify(RUNTIME_PORT_PROPERTY)} in window;
+          ${PORT_PROBE}
           MessagePort.prototype.postMessage = () => undefined;
           Reflect.apply = () => undefined;
         </script>`
@@ -173,6 +199,31 @@ describe('injectFrameRuntime', () => {
     ]);
     expect(Reflect.get(child, 'portSeen')).toBe(false);
     expect(toParent).not.toHaveBeenCalled();
+    frame.remove();
+  });
+
+  it('takes the port before the containment prelude runs, and when the prelude fails, reports it on the port and blocks the artifact scripts', async () => {
+    const { frame, child, port } = openRuntimeChild();
+    Reflect.deleteProperty(child.ShadowRoot.prototype, 'host');
+
+    child.document.open();
+    child.document.write(
+      injectFrameRuntime(`<p>x</p><script>${PORT_PROBE}</script>`)
+    );
+    child.document.close();
+
+    await vi.waitFor(() =>
+      expect(port.sent).toContainEqual({
+        type: 'error',
+        message: expect.stringContaining('host is missing'),
+      })
+    );
+    expect(Reflect.get(child, 'portSeen')).toBe(false);
+    expect(
+      child.document.head.querySelector(
+        `meta[http-equiv="Content-Security-Policy"][content="${SCRIPTS_BLOCKED_CSP}"]`
+      )
+    ).not.toBeNull();
     frame.remove();
   });
 });

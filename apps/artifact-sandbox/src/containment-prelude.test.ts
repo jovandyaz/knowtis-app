@@ -5,7 +5,7 @@ import {
   RESOURCE_HINT_RELS,
   WEBRTC_GLOBALS,
 } from './containment-prelude';
-import { injectFrameRuntime } from './inject-csp';
+import { injectFrameRuntime, RUNTIME_PORT_PROPERTY } from './inject-csp';
 
 type ChildWindow = Window & typeof globalThis;
 
@@ -48,6 +48,17 @@ function runArtifact(
     throw new Error('the child frame has no window');
   }
   const child = frame.contentWindow as ChildWindow;
+  Object.defineProperty(child, RUNTIME_PORT_PROPERTY, {
+    value: { postMessage: () => undefined },
+    configurable: true,
+  });
+  Reflect.set(
+    child,
+    'ResizeObserver',
+    class {
+      observe(): void {}
+    }
+  );
   setup(child);
   child.document.open();
   child.document.write(

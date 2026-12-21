@@ -23,12 +23,16 @@ const ERROR_TYPE: SandboxErrorMessage['type'] = 'error';
 /** The window property through which the loader hands the render's port to the frame runtime. */
 export const RUNTIME_PORT_PROPERTY = 'knowtisSandboxPort';
 
+const SCRIPTS_BLOCKED_CSP = "script-src 'none'";
+const PRELUDE_FAILED_MESSAGE =
+  'The sandbox could not contain this artifact, so its scripts are blocked:';
+
 // The runtime is the written document's first script, so it takes the port and
-// deletes the property before any artifact script can read it.
+// deletes the property before the prelude or any artifact script can fail or read it.
+// A prelude that fails leaves the artifact uncontained, so a stricter policy stops its scripts.
 // The shim relays nothing before the loader's confirmation, which the loader's
 // load listener queues first, so the runtime holds its reports until a task after load.
-const FRAME_RUNTIME_SCRIPT = `<script>${CONTAINMENT_PRELUDE}
-(() => {
+const FRAME_RUNTIME_SCRIPT = `<script>(() => {
   const port = window[${JSON.stringify(RUNTIME_PORT_PROPERTY)}];
   delete window[${JSON.stringify(RUNTIME_PORT_PROPERTY)}];
   const send = port.postMessage;
@@ -45,6 +49,15 @@ const FRAME_RUNTIME_SCRIPT = `<script>${CONTAINMENT_PRELUDE}
       held[held.length] = message;
     }
   };
+  try {
+    ${CONTAINMENT_PRELUDE}
+  } catch (error) {
+    const policy = document.createElement('meta');
+    policy.httpEquiv = 'Content-Security-Policy';
+    policy.content = ${JSON.stringify(SCRIPTS_BLOCKED_CSP)};
+    document.head.append(policy);
+    report({ type: ${JSON.stringify(ERROR_TYPE)}, message: ${JSON.stringify(PRELUDE_FAILED_MESSAGE)} + ' ' + String(error) });
+  }
   addEventListener('error', (event) => {
     report({ type: ${JSON.stringify(ERROR_TYPE)}, message: String(event.message) });
   });
