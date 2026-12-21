@@ -721,6 +721,36 @@ describe('SandboxedHtmlFrame', () => {
     expect(first.received).toHaveLength(1);
   });
 
+  it('renders HTML that tried to leave once more when it comes back after other HTML, as a new display', async () => {
+    const { rerender } = render(
+      <SandboxedHtmlFrame html={HTML} scriptsEnabled={false} title={TITLE} />
+    );
+    const first = await readyShim();
+    first.report({ type: 'navigated-away' });
+    await screen.findByRole('alert');
+    rerender(
+      <SandboxedHtmlFrame
+        html={NEXT_HTML}
+        scriptsEnabled={false}
+        title={TITLE}
+      />
+    );
+    const second = connectShim();
+    second.send({ type: 'ready' });
+    await waitFor(() =>
+      expect(second.received).toEqual([renderOf(NEXT_HTML, false)])
+    );
+
+    rerender(
+      <SandboxedHtmlFrame html={HTML} scriptsEnabled={false} title={TITLE} />
+    );
+
+    await waitFor(() =>
+      expect(second.received.at(-1)).toEqual(renderOf(HTML, false))
+    );
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   describe('when the shim does not answer', () => {
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -769,6 +799,33 @@ describe('SandboxedHtmlFrame', () => {
 
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(onError).not.toHaveBeenCalled();
+    });
+
+    it('renders HTML it could not show once more when it comes back after other HTML, as a new display', async () => {
+      const { rerender } = render(
+        <SandboxedHtmlFrame html={HTML} scriptsEnabled={false} title={TITLE} />
+      );
+      connectShim();
+      act(() => vi.advanceTimersByTime(SHIM_READY_TIMEOUT_MS));
+      expect(screen.getByRole('alert')).toHaveTextContent(UNAVAILABLE_TITLE);
+      rerender(
+        <SandboxedHtmlFrame
+          html={NEXT_HTML}
+          scriptsEnabled={false}
+          title={TITLE}
+        />
+      );
+      const shim = connectShim();
+      shim.send({ type: 'ready' });
+      await untilReceived(shim, 1);
+
+      rerender(
+        <SandboxedHtmlFrame html={HTML} scriptsEnabled={false} title={TITLE} />
+      );
+      await untilReceived(shim, 2);
+
+      expect(shim.received.at(-1)).toEqual(renderOf(HTML, false));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
     it('starts the wait again when the shim reloads', () => {

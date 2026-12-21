@@ -52,9 +52,9 @@ interface SandboxBridge {
   onFrameLoad: (event: SyntheticEvent<HTMLIFrameElement>) => void;
   /** The height the shim reports for the render it was last sent, or null until that render reports one. */
   height: number | null;
-  /** This artifact tried to leave its frame; nothing more of it is rendered, and new HTML starts over. */
+  /** The render it shows tried to leave its frame, so nothing more of it is rendered; any change starts over. */
   navigatedAway: boolean;
-  /** The shim never answered for this artifact, so nothing of it can be rendered; new HTML starts over. */
+  /** The shim never answered for the render it shows, so nothing can be rendered; any change starts over. */
   unanswered: boolean;
 }
 
@@ -134,8 +134,10 @@ function useSandboxBridge({
     setCurrent({ sequence: current.sequence + 1, html, scriptsEnabled });
   }
   const [reported, setReported] = useState<ReportedHeight | null>(null);
-  const [leftHtml, setLeftHtml] = useState<string | null>(null);
-  const [unansweredHtml, setUnansweredHtml] = useState<string | null>(null);
+  const [leftSequence, setLeftSequence] = useState<number | null>(null);
+  const [unansweredSequence, setUnansweredSequence] = useState<number | null>(
+    null
+  );
   const port = useRef<MessagePort | null>(null);
   const ready = useRef(false);
   const readyTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -204,7 +206,7 @@ function useSandboxBridge({
             return;
           case 'navigated-away':
             disconnect();
-            setLeftHtml(latestRender.current.html);
+            setLeftSequence(message.sequence);
             return;
         }
       };
@@ -214,7 +216,7 @@ function useSandboxBridge({
       // A shim that CSP, frame-ancestors or its parent origins refuse still loads but never answers.
       readyTimeout.current = setTimeout(() => {
         disconnect();
-        setUnansweredHtml(latestRender.current.html);
+        setUnansweredSequence(latestRender.current.sequence);
         latestOnError.current?.(SHIM_UNANSWERED_ERROR);
       }, SHIM_READY_TIMEOUT_MS);
     },
@@ -224,8 +226,8 @@ function useSandboxBridge({
   return {
     onFrameLoad,
     height: reported?.sequence === current.sequence ? reported.height : null,
-    navigatedAway: leftHtml === html,
-    unanswered: unansweredHtml === html,
+    navigatedAway: leftSequence === current.sequence,
+    unanswered: unansweredSequence === current.sequence,
   };
 }
 
