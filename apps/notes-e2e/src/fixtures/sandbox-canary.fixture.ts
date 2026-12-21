@@ -20,6 +20,7 @@ import { E2E, SANDBOX_CANARY_HOST_PATH } from '../../support/environment';
 declare global {
   interface Window {
     renderSandboxCanary?: (html: string, scriptsEnabled: boolean) => void;
+    sandboxCanaryErrors?: string[];
   }
 }
 
@@ -130,6 +131,11 @@ export async function renderArtifact(
   const artifact = artifactFrame(page);
   await expect(artifact.locator(MARKER)).toBeAttached();
   return artifact;
+}
+
+/** Every error the frame has relayed to the canary host so far. */
+export function relayedErrors(page: Page): Promise<string[]> {
+  return page.evaluate(() => [...(window.sandboxCanaryErrors ?? [])]);
 }
 
 export function shimFrame(page: Page) {

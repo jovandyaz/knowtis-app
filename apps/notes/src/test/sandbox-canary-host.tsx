@@ -14,6 +14,8 @@ declare global {
   interface Window {
     /** Set by this host page; the sandbox canary in notes-e2e calls it. */
     renderSandboxCanary?: (html: string, scriptsEnabled: boolean) => void;
+    /** Every error the frame relayed to this host page, in order. */
+    sandboxCanaryErrors?: string[];
   }
 }
 
@@ -24,10 +26,12 @@ export function SandboxCanaryHost() {
   const [artifact, setArtifact] = useState<CanaryArtifact | null>(null);
 
   useEffect(() => {
+    window.sandboxCanaryErrors = [];
     window.renderSandboxCanary = (html, scriptsEnabled) =>
       setArtifact({ html, scriptsEnabled });
     return () => {
       delete window.renderSandboxCanary;
+      delete window.sandboxCanaryErrors;
     };
   }, []);
 
@@ -38,6 +42,7 @@ export function SandboxCanaryHost() {
           html={artifact.html}
           scriptsEnabled={artifact.scriptsEnabled}
           title={CANARY_FRAME_TITLE}
+          onError={(message) => window.sandboxCanaryErrors?.push(message)}
         />
       )}
     </main>

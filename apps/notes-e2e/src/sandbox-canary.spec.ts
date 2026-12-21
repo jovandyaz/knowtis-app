@@ -7,6 +7,7 @@ import { z } from 'zod';
 import {
   artifactFrame,
   hostsResolvedDuring,
+  relayedErrors,
   renderArtifact,
   shimFrame,
   startArtifact,
@@ -143,6 +144,34 @@ const UNKNOWN_WEBRTC_DIRECTIVE: Record<BrowserName, RegExp> = {
   webkit: /Unrecognized Content-Security-Policy directive 'webrtc'/,
 };
 
+const WRITTEN_DOCUMENT_ERROR = 'reported by the written document';
+const REPLACING_DOCUMENT_ERROR = 'reported by the replacing document';
+// A frame that navigates itself would get a fresh realm that the prelude never
+// ran in. The shim's frame-src 'self' refuses data: and blob: documents in every
+// engine; Chromium and Firefox leave a javascript: URL inert, and WebKit refuses
+// it under the shim's script-src 'self', the one policy above it without
+// 'unsafe-inline'. Without the shim's policy, WebKit runs it and gathers.
+const SELF_NAVIGATIONS: Record<string, { navigate: string; delayed: boolean }> =
+  {
+    'a javascript: URL while the artifact is being written': {
+      navigate: "'javascript:' + encodeURIComponent(JSON.stringify(replacing))",
+      delayed: false,
+    },
+    'a delayed javascript: URL': {
+      navigate: "'javascript:' + encodeURIComponent(JSON.stringify(replacing))",
+      delayed: true,
+    },
+    'a delayed data: URL': {
+      navigate: "'data:text/html;base64,' + btoa(replacing)",
+      delayed: true,
+    },
+    'a delayed blob: URL': {
+      navigate:
+        "URL.createObjectURL(new Blob([replacing], { type: 'text/html' }))",
+      delayed: true,
+    },
+  };
+
 const resultsSchema = z.object({
   outcomes: z.record(z.string(), z.string()),
   violations: z.array(z.string()),
@@ -200,6 +229,31 @@ function webRtcProbes(urls: Record<string, string>): string {
     .replace('{{STUN_URLS}}', JSON.stringify(urls))
     .replace('{{NESTED_CODE}}', JSON.stringify(code))
     .replace('{{STATIC_FRAMES}}', staticFrames);
+}
+
+function replacingDocument(url: string): string {
+  return `<script>
+    const connection = new RTCPeerConnection({ iceServers: [{ urls: ${JSON.stringify(url)} }] });
+    connection.createDataChannel('canary');
+    connection.createOffer().then((offer) => connection.setLocalDescription(offer));
+    parent.postMessage({ type: 'error', message: ${JSON.stringify(REPLACING_DOCUMENT_ERROR)} }, '*');
+  </script>`;
+}
+
+// The replacing document travels base64-encoded, as its closing script tag
+// would end the artifact's own script.
+function selfNavigatingArtifact(
+  navigate: string,
+  delayed: boolean,
+  url: string
+): string {
+  const replacing = Buffer.from(replacingDocument(url)).toString('base64');
+  const navigation = `location.href = ${navigate};`;
+  return marked(`<script>
+    reportError(new Error(${JSON.stringify(WRITTEN_DOCUMENT_ERROR)}));
+    const replacing = atob(${JSON.stringify(replacing)});
+    ${delayed ? `setTimeout(() => { ${navigation} }, ${NAVIGATION_DELAY_MS});` : navigation}
+  </script>`);
 }
 
 function preconnectFromHostPage(href: string): void {
@@ -570,4 +624,32 @@ test.describe('artifact sandbox canary', () => {
       )
     ).toBe(true);
   });
+
+  for (const [kind, { navigate, delayed }] of Object.entries(
+    SELF_NAVIGATIONS
+  )) {
+    test(`sends no STUN and relays nothing from a document that ${kind} would put in the artifact's place`, async ({
+      page,
+      stun,
+    }) => {
+      const url = await stun.open(kind);
+      const control = await stun.open(CONTROL_PROBE);
+
+      await startArtifact(
+        page,
+        selfNavigatingArtifact(navigate, delayed, url),
+        true
+      );
+      await page.evaluate(gatherFromHostPage, control);
+      await page.waitForTimeout(NAVIGATION_DELAY_MS + STUN_GATHERING_MS);
+
+      const { [CONTROL_PROBE]: controlPackets = 0, [kind]: packets = 0 } =
+        stun.packets();
+      expect(controlPackets).toBeGreaterThan(0);
+      expect(packets).toBe(0);
+      const errors = await relayedErrors(page);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).not.toContain(REPLACING_DOCUMENT_ERROR);
+    });
+  }
 });
