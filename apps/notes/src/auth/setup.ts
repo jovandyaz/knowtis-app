@@ -16,6 +16,7 @@ import {
 import { safeLocalStorage } from '@knowtis/shared-util';
 
 import { setTokenStorage as setCollaborationTokenStorage } from '../collaboration/token-provider';
+import { purgeVaultOnFirstLaunch } from '../native/first-launch-vault';
 import { createKeychainRefreshTokenVault } from '../native/keychain-refresh-token-vault';
 import { nativePlatform } from '../native/platform';
 import { initAnonymousSession } from './anonymous-session';
@@ -48,7 +49,10 @@ function configureNativeClient(): RefreshTokenVault | undefined {
     return undefined;
   }
   httpClient.setDefaultHeaders({ 'X-Knowtis-Client': 'ios' });
-  return createKeychainRefreshTokenVault();
+  return purgeVaultOnFirstLaunch(
+    createKeychainRefreshTokenVault(),
+    localStorage
+  );
 }
 
 const refreshTokenVault = configureNativeClient();

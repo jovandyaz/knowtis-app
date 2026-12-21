@@ -50,12 +50,14 @@ describe('auth setup per platform', () => {
   });
 
   afterEach(() => {
+    localStorage.clear();
     vi.unstubAllGlobals();
     vi.resetAllMocks();
     vi.doUnmock('@capacitor/core');
   });
 
   it('identifies the iOS app and refreshes with the token from the Keychain', async () => {
+    localStorage.setItem('knowtis-launched', '1');
     const { authApi } = await loadSetupOn('ios');
 
     await authApi.refreshToken();
@@ -68,6 +70,26 @@ describe('auth setup per platform', () => {
       key: 'knowtis.refresh_token',
       value: 'rotated-rt',
     });
+  });
+
+  it('drops a Keychain token left by a previous install of the iOS app', async () => {
+    plugin.remove.mockResolvedValue({ value: true });
+    plugin.get.mockRejectedValue(
+      new Error('Item with given key does not exist')
+    );
+    const { authApi } = await loadSetupOn('ios');
+
+    await expect(authApi.refreshToken()).rejects.toMatchObject({
+      status: 400,
+    });
+
+    expect(plugin.remove).toHaveBeenCalledWith({
+      key: 'knowtis.refresh_token',
+    });
+    expect(plugin.remove.mock.invocationCallOrder[0]).toBeLessThan(
+      plugin.get.mock.invocationCallOrder[0] ?? 0
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each(['android', 'web'] as const)(
