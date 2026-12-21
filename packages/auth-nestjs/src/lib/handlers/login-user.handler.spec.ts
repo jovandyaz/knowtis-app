@@ -1,6 +1,11 @@
-import { AuthErrors } from '@jovandyaz/auth/server';
+import {
+  AuthErrors,
+  AuthEventName,
+  UserLoggedInEvent,
+} from '@jovandyaz/auth/server';
+import type { AuthDomainError, AuthTokens } from '@jovandyaz/auth/server';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { err, ok } from 'neverthrow';
+import { err, ok, type Result } from 'neverthrow';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PasswordHasher } from '../ports/password-hasher.port';
@@ -111,27 +116,45 @@ describe('LoginUserHandler.validateCredentials', () => {
 });
 
 describe('LoginUserHandler.login', () => {
-  it('forwards a native client to the session it opens', async () => {
+  const USER = {
+    id: 'user-1',
+    email: 'u@example.com',
+    name: 'U',
+    avatarUrl: null,
+  };
+
+  function createLogin(
+    results: {
+      tokens?: Result<AuthTokens, AuthDomainError>;
+      session?: Result<{ id: string }, AuthDomainError>;
+    } = {}
+  ) {
     const tokenService = {
       generateTokens: vi
         .fn()
-        .mockResolvedValue(ok({ accessToken: 'at', refreshToken: 'rt' })),
+        .mockResolvedValue(
+          results.tokens ?? ok({ accessToken: 'at', refreshToken: 'rt' })
+        ),
     } as unknown as TokenService;
+    const eventEmitter = new EventEmitter2();
+    const emit = vi.spyOn(eventEmitter, 'emit');
     const handler = new LoginUserHandler(
       {} as UserRepository,
       {} as PasswordHasher,
       tokenService,
       {
-        create: vi.fn().mockResolvedValue(ok({ id: 's1' })),
+        create: vi.fn().mockResolvedValue(results.session ?? ok({ id: 's1' })),
       } as unknown as SessionRepository,
       tokenHasher,
-      new EventEmitter2()
+      eventEmitter
     );
+    return { handler, tokenService, emit };
+  }
 
-    const result = await handler.login(
-      { id: 'user-1', email: 'u@example.com', name: 'U', avatarUrl: null },
-      { client: 'native' }
-    );
+  it('forwards a native client to the session it opens', async () => {
+    const { handler, tokenService, emit } = createLogin();
+
+    const result = await handler.login(USER, { client: 'native' });
 
     expect(result.isOk()).toBe(true);
     expect(tokenService.generateTokens).toHaveBeenCalledWith(
@@ -139,5 +162,31 @@ describe('LoginUserHandler.login', () => {
       'u@example.com',
       expect.objectContaining({ client: 'native' })
     );
+    expect(emit).toHaveBeenCalledWith(
+      AuthEventName.LOGIN,
+      expect.any(UserLoggedInEvent)
+    );
+  });
+
+  it('returns the token error and announces no login', async () => {
+    const failure = AuthErrors.internalError('signing key unavailable');
+    const { handler, emit } = createLogin({ tokens: err(failure) });
+
+    const result = await handler.login(USER);
+
+    expect(result.isErr()).toBe(true);
+    expect(result._unsafeUnwrapErr()).toBe(failure);
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('returns the persistence error and announces no login', async () => {
+    const failure = AuthErrors.internalError('db unavailable');
+    const { handler, emit } = createLogin({ session: err(failure) });
+
+    const result = await handler.login(USER);
+
+    expect(result.isErr()).toBe(true);
+    expect(result._unsafeUnwrapErr()).toBe(failure);
+    expect(emit).not.toHaveBeenCalled();
   });
 });
