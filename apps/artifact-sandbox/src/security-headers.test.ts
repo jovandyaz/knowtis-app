@@ -32,7 +32,7 @@ const ALL_ROUTES_SOURCE = '/(.*)';
 const ALL_BUT_CHILD_PAGES_SOURCE = '/((?!v1/(?:child|scriptless)\\.html).*)';
 const FRAME_PATH = '/v1/frame.html';
 const CSP_HEADER = 'Content-Security-Policy';
-const APP_ORIGIN = 'https://knowtis.app';
+const APP_ORIGINS = ['https://knowtis.app', 'capacitor://localhost'];
 const DNS_PREFETCH_OFF: VercelHeader = {
   key: 'X-DNS-Prefetch-Control',
   value: 'off',
@@ -43,7 +43,7 @@ const SHIM_CSP_DIRECTIVES: CspDirectives = [
   ['script-src', ["'self'"]],
   ['style-src', ["'self'"]],
   ['frame-src', ["'self'"]],
-  ['frame-ancestors', [APP_ORIGIN]],
+  ['frame-ancestors', APP_ORIGINS],
   ['base-uri', ["'none'"]],
   ['form-action', ["'none'"]],
 ];
@@ -59,7 +59,7 @@ const CHILD_CSP_DIRECTIVES: CspDirectives = [
   ['form-action', ["'none'"]],
   ['base-uri', ["'none'"]],
   ['webrtc', ["'block'"]],
-  ['frame-ancestors', ["'self'", APP_ORIGIN]],
+  ['frame-ancestors', ["'self'", ...APP_ORIGINS]],
 ];
 
 function loaderHash(path: string): string {
@@ -183,7 +183,10 @@ describe('artifact sandbox security headers (apps/artifact-sandbox/vercel.json)'
       'script-src',
       [loaderHash(SCRIPTLESS_HTML_PATH)],
     ]);
-    expect(policy).toContainEqual(['frame-ancestors', ["'self'", APP_ORIGIN]]);
+    expect(policy).toContainEqual([
+      'frame-ancestors',
+      ["'self'", ...APP_ORIGINS],
+    ]);
     expect(without(policy, 'script-src', 'frame-ancestors')).toEqual(
       without(injectedPolicy(injectScriptlessCsp('')), 'script-src')
     );

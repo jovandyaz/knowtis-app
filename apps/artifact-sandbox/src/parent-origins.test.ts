@@ -31,6 +31,28 @@ describe('parseParentOrigins', () => {
     ).toEqual(['https://knowtis.app', 'http://127.0.0.1:4273']);
   });
 
+  it('keeps the first occurrence of an origin listed more than once', () => {
+    expect(
+      parseParentOrigins(
+        'capacitor://localhost, https://knowtis.app ,capacitor://localhost,https://knowtis.app'
+      )
+    ).toEqual(['capacitor://localhost', 'https://knowtis.app']);
+  });
+
+  it('accepts the Capacitor iOS app origin, capacitor://localhost, as it is', () => {
+    expect(parseParentOrigins('capacitor://localhost')).toEqual([
+      'capacitor://localhost',
+    ]);
+  });
+
+  it('accepts the production list, the web app and the Capacitor iOS app, in a Vercel build', () => {
+    expect(
+      parseParentOrigins('https://knowtis.app,capacitor://localhost', {
+        vercelBuild: true,
+      })
+    ).toEqual(['https://knowtis.app', 'capacitor://localhost']);
+  });
+
   it.each([
     ',',
     '*',
@@ -41,9 +63,28 @@ describe('parseParentOrigins', () => {
     'https://*.knowtis.app',
     'ftp://knowtis.app',
     'https://knowtis.app,https://evil.example/path',
-  ])('refuses %j, which is not a list of exact http(s) origins', (raw) => {
-    expect(() => parseParentOrigins(raw)).toThrow(
-      /VITE_ARTIFACT_PARENT_ORIGINS/
-    );
-  });
+    'capacitor://evil',
+    'capacitor:',
+    'capacitor://',
+    'capacitor://localhost/',
+    'capacitor://localhost:1',
+    'capacitor://localhost?',
+    'capacitor://localhost#',
+    'capacitor://user@localhost',
+    'capacitor://localhost.evil.example',
+    'CAPACITOR://localhost',
+    'capacitor://LOCALHOST',
+    'Capacitor://Localhost',
+    'ionic://localhost',
+    'file://',
+    'file:///',
+    'https://knowtis.app,capacitor://evil',
+  ])(
+    'refuses %j, which is not a list of exact http(s) origins and capacitor://localhost',
+    (raw) => {
+      expect(() => parseParentOrigins(raw)).toThrow(
+        /VITE_ARTIFACT_PARENT_ORIGINS/
+      );
+    }
+  );
 });

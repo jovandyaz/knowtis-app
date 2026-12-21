@@ -13,9 +13,11 @@ import type {
 
 import { childDocumentMessage, writtenMessage } from './bridge-protocol';
 import { injectFrameRuntime, injectScriptlessCsp } from './inject-csp';
+import { parseParentOrigins } from './parent-origins';
 import { CHILD_PAGE_PATHS, startShim, type Shim } from './shim';
 
 const PARENT_ORIGIN = 'https://app.example';
+const CAPACITOR_IOS_ORIGIN = 'capacitor://localhost';
 const CONNECT: SandboxConnectMessage = {
   type: 'knowtis-sandbox:connect',
   version: 1,
@@ -234,6 +236,26 @@ describe('connect handshake', () => {
       connected();
     }
   );
+
+  it('answers ready over the transferred port to a connect from the Capacitor iOS app when the build lists it', () => {
+    shim?.dispose();
+    shim = startShim({
+      window,
+      parentOrigins: parseParentOrigins(
+        `${PARENT_ORIGIN},${CAPACITOR_IOS_ORIGIN}`
+      ),
+      now: () => clock,
+    });
+
+    expect(received(connect({ origin: CAPACITOR_IOS_ORIGIN }))).toEqual([
+      { type: 'ready' },
+    ]);
+  });
+
+  it('ignores a connect from the Capacitor iOS app when the build does not list it, then still accepts a valid one', () => {
+    expect(received(connect({ origin: CAPACITOR_IOS_ORIGIN }))).toEqual([]);
+    connected();
+  });
 
   it('ignores a connect that transfers no port, then still accepts a valid one', () => {
     connect({ withPort: false });
