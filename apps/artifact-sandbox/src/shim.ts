@@ -90,6 +90,9 @@ export function startShim({
   function probe(rendered: Child): void {
     rendered.probes.push(
       setTimer(() => {
+        if (child !== rendered) {
+          return;
+        }
         removeChild();
         post({ type: 'navigated-away', sequence: rendered.sequence });
       }, SANDBOX_PROBE_TIMEOUT_MS)

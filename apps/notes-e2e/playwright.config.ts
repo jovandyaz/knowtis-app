@@ -37,8 +37,13 @@ export default defineConfig({
       name: 'chromium',
       use: {
         ...devices['Desktop Chrome'],
-        channel: process.env['SHARING_E2E_BROWSER_CHANNEL'] ?? 'chromium',
+        channel: process.env['SHARING_E2E_BROWSER_CHANNEL'],
       },
+    },
+    {
+      name: 'chromium-full',
+      testMatch: SANDBOX_CANARY_SPEC,
+      use: { ...devices['Desktop Chrome'], channel: 'chromium' },
     },
     {
       name: 'firefox',
