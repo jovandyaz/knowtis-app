@@ -499,6 +499,55 @@ describe('frames', () => {
     expect(framesIn(child.document)).toEqual([]);
   });
 
+  function queriesThatThrowOn(
+    trapped: (element: Element) => boolean
+  ): (window: ChildWindow) => void {
+    return (window) => {
+      const query = window.Element.prototype.querySelectorAll;
+      window.Element.prototype.querySelectorAll = function (
+        this: Element,
+        selectors: string
+      ) {
+        if (trapped(this)) {
+          throw new window.TypeError('query failed');
+        }
+        return query.call(this, selectors);
+      };
+    };
+  }
+
+  it('empties where markup landed in an XML document when stripping it fails', () => {
+    const child = runArtifact(
+      `attempt('innerHTML', () => {
+         const xml = new DOMParser().parseFromString('<trap><kept/></trap>', 'application/xml');
+         const target = xml.createElementNS('${XHTML}', 'div');
+         xml.documentElement.append(target);
+         target.innerHTML = '<p xmlns="${XHTML}">x</p>';
+         window.landed = xml.documentElement.childNodes.length;
+       });`,
+      queriesThatThrowOn(
+        (element) => element.ownerDocument.documentElement?.localName === 'trap'
+      )
+    );
+
+    expect(outcomes(child)).toEqual({ innerHTML: ALLOWED });
+    expect(Reflect.get(child, 'landed')).toBe(0);
+  });
+
+  it('removes an element that reaches the document when stripping it fails', async () => {
+    const child = runArtifact(
+      `const trap = document.createElement('div');
+       trap.id = 'trap';
+       trap.append(document.createElement('p'));
+       document.body.append(trap);`,
+      queriesThatThrowOn((element) => element.id === 'trap')
+    );
+
+    await vi.waitFor(() =>
+      expect(child.document.getElementById('trap')).toBeNull()
+    );
+  });
+
   it('leaves ordinary markup alone', () => {
     const child = runArtifact(`
       document.body.innerHTML = '<p id="a">a</p><svg><circle r="1"></circle></svg>';
