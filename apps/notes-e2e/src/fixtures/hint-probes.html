@@ -10,6 +10,17 @@
   );
   const outcomes = {};
   const linkMarkup = (rel, href) => `<link rel="${rel}" href="${href}">`;
+  const XHTML = 'http://www.w3.org/1999/xhtml';
+  const DEEP_TEMPLATE_DEPTH = 20000;
+  const xmlLink = (rel, href) =>
+    `<link xmlns="${XHTML}" rel="${rel}" href="${href}"/>`;
+  const xmlDocument = (markup) =>
+    new DOMParser().parseFromString(markup, 'application/xml');
+  const xmlTemplate = (xml) => {
+    const target = xml.createElementNS(XHTML, 'template');
+    xml.documentElement.append(target);
+    return target;
+  };
   const connectedLink = (href) => {
     const link = document.createElement('link');
     link.rel = 'alternate';
@@ -49,6 +60,29 @@
       document.head.setHTML(linkMarkup(rel, href), {
         sanitizer: { elements: ['link'], attributes: ['rel', 'href'] },
       }),
+    'XML template innerHTML': (rel, href) => {
+      const target = xmlTemplate(xmlDocument('<root/>'));
+      target.innerHTML = xmlLink(rel, href);
+      document.head.append(document.importNode(target.content, true));
+    },
+    'XML template next to a deep template tree': (rel, href) => {
+      const xml = xmlDocument('<root/>');
+      let deep = xml.createElementNS(XHTML, 'template');
+      for (let level = 0; level < DEEP_TEMPLATE_DEPTH; level += 1) {
+        const outer = xml.createElementNS(XHTML, 'template');
+        outer.content.append(deep);
+        deep = outer;
+      }
+      xml.documentElement.append(deep);
+      const target = xmlTemplate(xml);
+      target.innerHTML = xmlLink(rel, href);
+      document.head.append(document.importNode(target.content, true));
+    },
+    'XML outerHTML': (rel, href) => {
+      const xml = xmlDocument('<root><a/></root>');
+      xml.documentElement.firstChild.outerHTML = xmlLink(rel, href);
+      document.head.append(document.importNode(xml.documentElement, true));
+    },
     DOMParser: (rel, href) => {
       const parsed = new DOMParser().parseFromString(
         linkMarkup(rel, href),

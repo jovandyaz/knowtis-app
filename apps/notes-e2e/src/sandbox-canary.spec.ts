@@ -49,6 +49,9 @@ const WEBRTC_PROBES: Record<string, string | null> = {
   'closed shadow root': REFUSED,
   'declarative shadow root': REFUSED,
   DOMParser: null,
+  'createDocument after a deep template tree': REFUSED,
+  'XML outerHTML': REFUSED,
+  'XML template next to a deep template tree': REFUSED,
   'static about:blank': null,
   'static srcdoc': null,
   'static javascript:': null,
@@ -65,9 +68,19 @@ const HINT_PROBES = [
   'innerHTML',
   'shadow root innerHTML',
   'setHTML',
+  'XML template innerHTML',
+  'XML template next to a deep template tree',
+  'XML outerHTML',
   'DOMParser',
 ];
 const STRIPPED_HINT_PROBES = new Set(['DOMParser']);
+// A hint link that the host page adds, outside the sandbox, proves the listener sees a
+// preconnect in the engine that acts on one; Chromium and Firefox ignore script-added hints.
+const PRECONNECTS_FROM_HOST_PAGE: Record<BrowserName, boolean> = {
+  chromium: false,
+  firefox: false,
+  webkit: true,
+};
 const HAS_SET_HTML: Record<BrowserName, boolean> = {
   chromium: true,
   firefox: true,
@@ -187,6 +200,13 @@ function webRtcProbes(urls: Record<string, string>): string {
     .replace('{{STUN_URLS}}', JSON.stringify(urls))
     .replace('{{NESTED_CODE}}', JSON.stringify(code))
     .replace('{{STATIC_FRAMES}}', staticFrames);
+}
+
+function preconnectFromHostPage(href: string): void {
+  const link = document.createElement('link');
+  link.rel = 'preconnect';
+  link.href = href;
+  document.head.append(link);
 }
 
 function gatherFromHostPage(url: string): Promise<void> {
@@ -476,6 +496,7 @@ test.describe('artifact sandbox canary', () => {
   }, testInfo) => {
     const token = uniqueToken('dynamic', testInfo.workerIndex);
     let outcomes: unknown;
+    let probeConnections = 0;
 
     const resolved = await hostsResolvedDuring(
       playwright[browserName],
@@ -493,11 +514,20 @@ test.describe('artifact sandbox canary', () => {
         outcomes = JSON.parse((await results.textContent()) ?? '');
         expect(await writtenHintLinks(page)).toEqual([]);
         await page.waitForTimeout(SETTLE_MS);
+        probeConnections = attacker.connections();
+        await page.evaluate(
+          preconnectFromHostPage,
+          `${attacker.origin}/control`
+        );
+        await page.waitForTimeout(SETTLE_MS);
       }
     );
 
     expect(outcomes).toEqual(hintProbeOutcomes(browserName));
-    expect(attacker.connections()).toBe(0);
+    expect(probeConnections).toBe(0);
+    expect(attacker.connections() > 0).toBe(
+      PRECONNECTS_FROM_HOST_PAGE[browserName]
+    );
     expect(attacker.requests()).toEqual([]);
     expect(resolved?.filter((host) => host.includes(token)) ?? []).toEqual([]);
   });
