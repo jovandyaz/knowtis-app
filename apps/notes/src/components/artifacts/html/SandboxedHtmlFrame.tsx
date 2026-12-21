@@ -44,7 +44,7 @@ interface SandboxBridgeOptions {
 interface SandboxBridge {
   /** Connects to the shim; call it on every `load` of the shim's frame. */
   onFrameLoad: (event: SyntheticEvent<HTMLIFrameElement>) => void;
-  /** The artifact's height as the shim reports it, or null until it does and for a scripts-off render. */
+  /** The height the shim reports for the render it was last sent, or null until that render reports one. */
   height: number | null;
   /** This artifact tried to leave its frame; nothing more of it is rendered, and new HTML starts over. */
   navigatedAway: boolean;
@@ -100,6 +100,11 @@ interface RenderState {
   scriptsEnabled: boolean;
 }
 
+interface ReportedHeight {
+  sequence: number;
+  height: number;
+}
+
 /**
  * Speaks the sandbox protocol for one shim frame: on each load it transfers a fresh port to the
  * exact sandbox origin, then sends `render` over that port once the shim answers `ready` and
@@ -120,7 +125,7 @@ function useSandboxBridge({
   if (current.html !== html || current.scriptsEnabled !== scriptsEnabled) {
     setCurrent({ sequence: current.sequence + 1, html, scriptsEnabled });
   }
-  const [reportedHeight, setReportedHeight] = useState<number | null>(null);
+  const [reported, setReported] = useState<ReportedHeight | null>(null);
   const [leftHtml, setLeftHtml] = useState<string | null>(null);
   const port = useRef<MessagePort | null>(null);
   const ready = useRef(false);
@@ -167,10 +172,11 @@ function useSandboxBridge({
         switch (message.type) {
           case 'ready':
             ready.current = true;
+            setReported(null);
             channel.port1.postMessage(latestRender.current);
             return;
           case 'resize':
-            setReportedHeight(message.height);
+            setReported({ sequence: message.sequence, height: message.height });
             return;
           case 'error':
             latestOnError.current?.(message.message);
@@ -190,7 +196,7 @@ function useSandboxBridge({
 
   return {
     onFrameLoad,
-    height: scriptsEnabled ? reportedHeight : null,
+    height: reported?.sequence === current.sequence ? reported.height : null,
     navigatedAway: leftHtml === html,
   };
 }

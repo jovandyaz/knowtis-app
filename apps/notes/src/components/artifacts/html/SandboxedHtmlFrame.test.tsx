@@ -364,6 +364,42 @@ describe('SandboxedHtmlFrame', () => {
     );
   });
 
+  it('starts each newly posted render at the default height, until that render reports its own', async () => {
+    const { rerender } = render(
+      <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
+    );
+    const shim = await readyShim();
+    await runScripts(shim);
+    shim.report({ type: 'resize', height: 321 });
+    await waitFor(() => expect(frame().style.height).toBe('321px'));
+
+    rerender(
+      <SandboxedHtmlFrame html={NEXT_HTML} scriptsEnabled title={TITLE} />
+    );
+    await runScripts(shim, NEXT_HTML);
+
+    expect(frame().style.height).toBe(`${DEFAULT_FRAME_HEIGHT_PX}px`);
+    shim.report({ type: 'resize', height: 322 });
+    await waitFor(() => expect(frame().style.height).toBe('322px'));
+  });
+
+  it('starts at the default height again when a reloaded shim gets the render once more', async () => {
+    render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />);
+    const first = await readyShim();
+    await runScripts(first);
+    first.report({ type: 'resize', height: 321 });
+    await waitFor(() => expect(frame().style.height).toBe('321px'));
+    vi.restoreAllMocks();
+
+    const second = connectShim();
+    second.send({ type: 'ready' });
+
+    await waitFor(() =>
+      expect(second.received).toEqual([renderOf(HTML, true)])
+    );
+    expect(frame().style.height).toBe(`${DEFAULT_FRAME_HEIGHT_PX}px`);
+  });
+
   it.each<[string, unknown]>([
     ['an unknown type', { type: 'navigate', url: 'https://evil.example' }],
     ['a resize without a numeric height', { type: 'resize', height: '9px' }],
