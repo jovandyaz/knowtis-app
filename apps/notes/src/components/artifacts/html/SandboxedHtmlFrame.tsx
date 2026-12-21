@@ -1,11 +1,23 @@
-import { useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type SyntheticEvent,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Play } from 'lucide-react';
 
 import { EmptyState, ErrorState } from '@knowtis/design-system';
-
-import { useSandboxBridge } from './use-sandbox-bridge';
+import {
+  SANDBOX_CONNECT_MESSAGE_TYPE,
+  SANDBOX_MAX_HEIGHT_PX,
+  SANDBOX_PROTOCOL_VERSION,
+  type SandboxConnectMessage,
+  type SandboxFrameMessage,
+  type SandboxRenderMessage,
+} from '@knowtis/shared-types';
 
 export interface SandboxedHtmlFrameProps {
   html: string;
@@ -20,6 +32,139 @@ const SHIM_PATH = '/v1/frame.html';
 const SHIM_SANDBOX = 'allow-scripts allow-same-origin';
 const WEB_PROTOCOLS: readonly string[] = ['http:', 'https:'];
 const DEFAULT_FRAME_HEIGHT_PX = 320;
+
+interface SandboxBridgeOptions {
+  /** The exact origin the shim is served from; the connect message goes nowhere else. */
+  sandboxOrigin: string;
+  html: string;
+  scriptsEnabled: boolean;
+  onError?: ((message: string) => void) | undefined;
+}
+
+interface SandboxBridge {
+  /** Connects to the shim; call it on every `load` of the shim's frame. */
+  onFrameLoad: (event: SyntheticEvent<HTMLIFrameElement>) => void;
+  /** The artifact's height as the shim reports it, or null until it does and for a scripts-off render. */
+  height: number | null;
+  /** This artifact tried to leave its frame; nothing more of it is rendered, and new HTML starts over. */
+  navigatedAway: boolean;
+}
+
+const CONNECT: SandboxConnectMessage = {
+  type: SANDBOX_CONNECT_MESSAGE_TYPE,
+  version: SANDBOX_PROTOCOL_VERSION,
+};
+
+function isRecord(data: unknown): data is Record<string, unknown> {
+  return typeof data === 'object' && data !== null;
+}
+
+function parseFrameMessage(data: unknown): SandboxFrameMessage | null {
+  if (!isRecord(data)) {
+    return null;
+  }
+  const { type, height, message } = data;
+  if (type === 'ready' || type === 'navigated-away') {
+    return { type };
+  }
+  if (
+    type === 'resize' &&
+    typeof height === 'number' &&
+    Number.isFinite(height)
+  ) {
+    return {
+      type,
+      height: Math.min(Math.max(Math.ceil(height), 0), SANDBOX_MAX_HEIGHT_PX),
+    };
+  }
+  if (type === 'error' && typeof message === 'string') {
+    return { type, message };
+  }
+  return null;
+}
+
+/**
+ * Speaks the sandbox protocol for one shim frame: on each load it transfers a fresh port to the
+ * exact sandbox origin, then sends `render` over that port once the shim answers `ready` and
+ * whenever the artifact changes. Messages posted to the window are never read. It stays private
+ * to this file, so no other surface can post a scripted render without the run cover's click.
+ */
+function useSandboxBridge({
+  sandboxOrigin,
+  html,
+  scriptsEnabled,
+  onError,
+}: SandboxBridgeOptions): SandboxBridge {
+  const [reportedHeight, setReportedHeight] = useState<number | null>(null);
+  const [leftHtml, setLeftHtml] = useState<string | null>(null);
+  const port = useRef<MessagePort | null>(null);
+  const ready = useRef(false);
+  const latestRender = useRef<SandboxRenderMessage>({
+    type: 'render',
+    html,
+    scriptsEnabled,
+  });
+  const latestOnError = useRef(onError);
+
+  useEffect(() => {
+    latestOnError.current = onError;
+  }, [onError]);
+
+  useEffect(() => {
+    latestRender.current = { type: 'render', html, scriptsEnabled };
+    if (ready.current) {
+      port.current?.postMessage(latestRender.current);
+    }
+  }, [html, scriptsEnabled]);
+
+  const disconnect = useCallback(() => {
+    port.current?.close();
+    port.current = null;
+    ready.current = false;
+  }, []);
+
+  useEffect(() => disconnect, [disconnect]);
+
+  const onFrameLoad = useCallback(
+    (event: SyntheticEvent<HTMLIFrameElement>) => {
+      disconnect();
+      const channel = new MessageChannel();
+      port.current = channel.port1;
+      channel.port1.onmessage = ({ data }: MessageEvent) => {
+        const message = parseFrameMessage(data);
+        if (message === null) {
+          return;
+        }
+        switch (message.type) {
+          case 'ready':
+            ready.current = true;
+            channel.port1.postMessage(latestRender.current);
+            return;
+          case 'resize':
+            setReportedHeight(message.height);
+            return;
+          case 'error':
+            latestOnError.current?.(message.message);
+            return;
+          case 'navigated-away':
+            disconnect();
+            setLeftHtml(latestRender.current.html);
+            return;
+        }
+      };
+      event.currentTarget.contentWindow?.postMessage(CONNECT, sandboxOrigin, [
+        channel.port2,
+      ]);
+    },
+    [disconnect, sandboxOrigin]
+  );
+
+  return {
+    onFrameLoad,
+    height: scriptsEnabled ? reportedHeight : null,
+    navigatedAway: leftHtml === html,
+  };
+}
 
 function sandboxOrigin(): string {
   const configured = import.meta.env.VITE_ARTIFACT_SANDBOX_ORIGIN as
