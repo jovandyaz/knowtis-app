@@ -28,7 +28,7 @@ const AUTH_PATH = '/api/v1/auth';
 // Spelled out rather than imported: values read from the code under test
 // would keep passing wherever that code drifted to.
 const IOS_ORIGIN = 'capacitor://localhost';
-const CLIENT_HEADER = 'x-knowtis-client';
+const CLIENT_HEADER = 'knowtis-client';
 const WEB_ORIGIN = 'https://knowtis.app';
 const USER_AGENT = 'native-transport-spec';
 const STORED_REFRESH = 'stored-refresh';

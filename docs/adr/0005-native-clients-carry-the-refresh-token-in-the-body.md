@@ -12,7 +12,7 @@ The Capacitor iOS app cannot use that cookie. Its WKWebView loads the bundle fro
 
 ## Decision
 
-The API returns the refresh token in the response body, and reads it from the request body, only for a native request: `X-Knowtis-Client: ios` and `Origin: capacitor://localhost` must arrive together, both exact (no trimming or case folding). The browser sets `Origin` itself, so a web page that sends the header still gets the web flow. Detail and routes: [AUTH.md, Native clients](../AUTH.md#native-clients).
+The API returns the refresh token in the response body, and reads it from the request body, only for a native request: `Knowtis-Client: ios` and `Origin: capacitor://localhost` must arrive together, both exact (no trimming or case folding). The browser sets `Origin` itself, so a web page that sends the header still gets the web flow. Detail and routes: [AUTH.md, Native clients](../AUTH.md#native-clients).
 
 - The app stores the refresh token only in the iOS Keychain, through a native plugin. The access token stays in memory.
 - A native session lives 30 days idle, renewed by each refresh, and 90 days from the start of its family.
