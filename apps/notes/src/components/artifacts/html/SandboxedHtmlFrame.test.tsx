@@ -23,6 +23,7 @@ const CONNECT = {
   version: SANDBOX_PROTOCOL_VERSION,
 };
 const NAVIGATED_AWAY_TITLE = 'ai.artifacts.html.navigatedAway.title';
+const DEFAULT_FRAME_HEIGHT_PX = 320;
 const PORT_DELIVERY_WAIT_MS = 20;
 
 interface Shim {
@@ -213,6 +214,23 @@ describe('SandboxedHtmlFrame', () => {
     );
   });
 
+  it('returns the frame to its default height when a scripts-off render follows, as that render reports none', async () => {
+    const { rerender } = render(
+      <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
+    );
+    const shim = await readyShim();
+    shim.send({ type: 'resize', height: 321 });
+    await waitFor(() => expect(frame().style.height).toBe('321px'));
+
+    rerender(
+      <SandboxedHtmlFrame html={HTML} scriptsEnabled={false} title={TITLE} />
+    );
+
+    await waitFor(() =>
+      expect(frame().style.height).toBe(`${DEFAULT_FRAME_HEIGHT_PX}px`)
+    );
+  });
+
   it.each<[string, unknown]>([
     ['an unknown type', { type: 'navigate', url: 'https://evil.example' }],
     ['a resize without a numeric height', { type: 'resize', height: '9px' }],
@@ -264,7 +282,7 @@ describe('SandboxedHtmlFrame', () => {
     );
   });
 
-  it('replaces the frame with a warning when the artifact tried to leave, and renders nothing more', async () => {
+  it('replaces the frame with a warning when the artifact tried to leave, and renders nothing more of it', async () => {
     const { rerender } = render(
       <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
     );
@@ -277,10 +295,34 @@ describe('SandboxedHtmlFrame', () => {
     );
     expect(screen.queryByTitle(TITLE)).not.toBeInTheDocument();
     rerender(
-      <SandboxedHtmlFrame html={NEXT_HTML} scriptsEnabled title={TITLE} />
+      <SandboxedHtmlFrame html={HTML} scriptsEnabled={false} title={TITLE} />
     );
     await settle();
+    expect(screen.getByRole('alert')).toHaveTextContent(NAVIGATED_AWAY_TITLE);
     expect(shim.received).toHaveLength(1);
+  });
+
+  it('renders a new artifact in a fresh shim after the previous one tried to leave', async () => {
+    const { rerender } = render(
+      <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
+    );
+    const first = await readyShim();
+    first.send({ type: 'navigated-away' });
+    await screen.findByRole('alert');
+
+    rerender(
+      <SandboxedHtmlFrame html={NEXT_HTML} scriptsEnabled title={TITLE} />
+    );
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    const second = connectShim();
+    second.send({ type: 'ready' });
+    await waitFor(() =>
+      expect(second.received).toEqual([
+        { type: 'render', html: NEXT_HTML, scriptsEnabled: true },
+      ])
+    );
+    expect(first.received).toHaveLength(1);
   });
 
   it('connects again when the shim reloads, and no longer listens to the old port', async () => {

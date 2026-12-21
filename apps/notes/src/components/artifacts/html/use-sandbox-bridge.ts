@@ -26,9 +26,9 @@ export interface SandboxBridgeOptions {
 export interface SandboxBridge {
   /** Connects to the shim; call it on every `load` of the shim's frame. */
   onFrameLoad: (event: SyntheticEvent<HTMLIFrameElement>) => void;
-  /** The artifact's height as the shim reports it, or null until it does. */
+  /** The artifact's height as the shim reports it, or null until it does and for a scripts-off render. */
   height: number | null;
-  /** The artifact tried to leave its frame; nothing is rendered after that. */
+  /** This artifact tried to leave its frame; nothing more of it is rendered, and new HTML starts over. */
   navigatedAway: boolean;
 }
 
@@ -76,8 +76,8 @@ export function useSandboxBridge({
   scriptsEnabled,
   onError,
 }: SandboxBridgeOptions): SandboxBridge {
-  const [height, setHeight] = useState<number | null>(null);
-  const [navigatedAway, setNavigatedAway] = useState(false);
+  const [reportedHeight, setReportedHeight] = useState<number | null>(null);
+  const [leftHtml, setLeftHtml] = useState<string | null>(null);
   const port = useRef<MessagePort | null>(null);
   const ready = useRef(false);
   const latestRender = useRef<SandboxRenderMessage>({
@@ -122,14 +122,14 @@ export function useSandboxBridge({
             channel.port1.postMessage(latestRender.current);
             return;
           case 'resize':
-            setHeight(message.height);
+            setReportedHeight(message.height);
             return;
           case 'error':
             latestOnError.current?.(message.message);
             return;
           case 'navigated-away':
             disconnect();
-            setNavigatedAway(true);
+            setLeftHtml(latestRender.current.html);
             return;
         }
       };
@@ -140,5 +140,9 @@ export function useSandboxBridge({
     [disconnect, sandboxOrigin]
   );
 
-  return { onFrameLoad, height, navigatedAway };
+  return {
+    onFrameLoad,
+    height: scriptsEnabled ? reportedHeight : null,
+    navigatedAway: leftHtml === html,
+  };
 }
