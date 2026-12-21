@@ -5,6 +5,10 @@ import { extname, resolve, sep } from 'node:path';
 import { z } from 'zod';
 
 const PRODUCTION_APP_ORIGIN = 'https://knowtis.app';
+const PRODUCTION_PARENT_ORIGINS = [
+  PRODUCTION_APP_ORIGIN,
+  'capacitor://localhost',
+];
 const CSP_HEADER = 'content-security-policy';
 const FRAME_ANCESTORS = 'frame-ancestors';
 const LOOPBACK_ADDRESSES = ['127.0.0.1', '::1'];
@@ -39,7 +43,7 @@ export interface ArtifactSandboxServerOptions {
   root: string;
   /** `apps/artifact-sandbox/vercel.json`, whose header rules are served as they are. */
   vercelConfig: string;
-  /** The app origin that replaces the production one in every `frame-ancestors`. */
+  /** The app origin that replaces the production web app origin in every `frame-ancestors`. */
   appOrigin: string;
   port: number;
 }
@@ -58,9 +62,10 @@ function withAppOrigin(csp: string, appOrigin: string): string {
   const ancestors = directives.find((directive) =>
     directive.startsWith(`${FRAME_ANCESTORS} `)
   );
-  if (!ancestors?.split(/\s+/).includes(PRODUCTION_APP_ORIGIN)) {
+  const sources = ancestors?.split(/\s+/) ?? [];
+  if (!PRODUCTION_PARENT_ORIGINS.every((origin) => sources.includes(origin))) {
     throw new Error(
-      `Every sandbox CSP must allow ${PRODUCTION_APP_ORIGIN} as an ancestor: ${csp}`
+      `Every sandbox CSP must allow ${PRODUCTION_PARENT_ORIGINS.join(' and ')} as ancestors: ${csp}`
     );
   }
   return directives
