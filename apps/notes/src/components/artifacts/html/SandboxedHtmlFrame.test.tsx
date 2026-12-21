@@ -45,6 +45,10 @@ const MAX_DELIVERY_TURNS = 100;
 const RUN_LABEL = 'ai.artifacts.html.runCover.run';
 const RUN_COVER_MESSAGE = 'ai.artifacts.html.runCover.message';
 const PORT_DELIVERY_WAIT_MS = 20;
+const NOT_AN_ORIGIN =
+  /^VITE_ARTIFACT_SANDBOX_ORIGIN must be the exact http\(s\) origin of the artifact sandbox/;
+const THE_APP_ORIGIN =
+  /^VITE_ARTIFACT_SANDBOX_ORIGIN must not be the app's own origin, or artifacts would run with the app's access/;
 
 interface Shim {
   port: MessagePort;
@@ -222,19 +226,22 @@ describe('SandboxedHtmlFrame', () => {
   });
 
   it.each([
-    ['unset', ''],
-    ['a bare host', 'sandbox.example'],
-    ['a URL with a path', `${SANDBOX_ORIGIN}/v1`],
-    ['a non-web scheme', 'ftp://sandbox.example'],
-    ["the app's own origin", window.location.origin],
-  ])('refuses to render when the sandbox origin is %s', (_case, origin) => {
-    vi.stubEnv('VITE_ARTIFACT_SANDBOX_ORIGIN', origin);
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    ['unset', '', NOT_AN_ORIGIN],
+    ['a bare host', 'sandbox.example', NOT_AN_ORIGIN],
+    ['a URL with a path', `${SANDBOX_ORIGIN}/v1`, NOT_AN_ORIGIN],
+    ['a non-web scheme', 'ftp://sandbox.example', NOT_AN_ORIGIN],
+    ["the app's own origin", window.location.origin, THE_APP_ORIGIN],
+  ])(
+    'refuses to render when the sandbox origin is %s',
+    (_case, origin, reason) => {
+      vi.stubEnv('VITE_ARTIFACT_SANDBOX_ORIGIN', origin);
+      vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    expect(() =>
-      render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />)
-    ).toThrow(/VITE_ARTIFACT_SANDBOX_ORIGIN/);
-  });
+      expect(() =>
+        render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />)
+      ).toThrow(reason);
+    }
+  );
 
   it('connects once the shim has loaded, by transferring a port to the exact sandbox origin, and sends nothing before the shim is ready', async () => {
     render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />);
