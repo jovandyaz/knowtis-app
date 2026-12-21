@@ -376,3 +376,284 @@ describe('frames', () => {
     );
   });
 });
+
+describe('resource hints', () => {
+  const HINT_RELS = [
+    'dns-prefetch',
+    'preconnect',
+    'prefetch',
+    'prerender',
+    'preload',
+    'modulepreload',
+  ];
+  const HINT_HREF = 'https://hint.example/';
+  const CONNECTED_STYLESHEET = `const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = 'data:text/css,p{}';
+    document.head.append(link);`;
+
+  function hintLinksIn(root: ParentNode): Element[] {
+    return [
+      ...[...root.querySelectorAll('link')].filter((link) =>
+        (link.getAttribute('rel') ?? '')
+          .toLowerCase()
+          .split(/[\t\n\f\r ]+/)
+          .some((token) => HINT_RELS.includes(token))
+      ),
+      ...[...root.querySelectorAll('template')].flatMap((template) =>
+        hintLinksIn(template.content)
+      ),
+      ...[...root.querySelectorAll('*')].flatMap((element) =>
+        element.shadowRoot === null ? [] : hintLinksIn(element.shadowRoot)
+      ),
+    ];
+  }
+
+  const WRITES: [string, string][] = [
+    [
+      'the rel property',
+      `const link = document.createElement('link');
+       link.rel = 'preconnect';
+       link.href = '${HINT_HREF}';
+       document.head.append(link);`,
+    ],
+    [
+      'a mixed-case rel among other tokens',
+      `document.createElement('link').rel = 'icon\\tPreConnect'`,
+    ],
+    ...HINT_RELS.map((rel): [string, string] => [
+      `setAttribute with ${rel}`,
+      `document.createElement('link').setAttribute('rel', '${rel}')`,
+    ]),
+    [
+      'setAttribute with an uppercase name',
+      `document.createElement('link').setAttribute('REL', 'prefetch')`,
+    ],
+    [
+      'setAttributeNS',
+      `document.createElement('link').setAttributeNS(null, 'rel', 'preload')`,
+    ],
+    [
+      'relList.add on a connected link',
+      `${CONNECTED_STYLESHEET} link.relList.add('modulepreload')`,
+    ],
+    [
+      'relList.toggle on a connected link',
+      `${CONNECTED_STYLESHEET} link.relList.toggle('prerender')`,
+    ],
+    [
+      'relList.replace on a connected link',
+      `${CONNECTED_STYLESHEET} link.relList.replace('stylesheet', 'preconnect')`,
+    ],
+    [
+      'relList.value on a connected link',
+      `${CONNECTED_STYLESHEET} link.relList.value = 'preconnect'`,
+    ],
+    [
+      'assigning relList on a connected link',
+      `${CONNECTED_STYLESHEET} link.relList = 'dns-prefetch'`,
+    ],
+    [
+      'the rel attribute node value',
+      `${CONNECTED_STYLESHEET} link.getAttributeNode('rel').value = 'preconnect'`,
+    ],
+    [
+      'the rel attribute node nodeValue',
+      `${CONNECTED_STYLESHEET} link.attributes.getNamedItem('rel').nodeValue = 'preconnect'`,
+    ],
+    [
+      'the rel attribute node textContent',
+      `${CONNECTED_STYLESHEET} link.attributes.rel.textContent = 'preconnect'`,
+    ],
+    [
+      'setAttributeNode',
+      `const rel = document.createAttribute('rel');
+       rel.value = 'preconnect';
+       document.createElement('link').setAttributeNode(rel)`,
+    ],
+    [
+      'setAttributeNodeNS',
+      `const rel = document.createAttributeNS(null, 'rel');
+       rel.value = 'dns-prefetch';
+       document.createElement('link').setAttributeNodeNS(rel)`,
+    ],
+    [
+      'attributes.setNamedItem',
+      `const rel = document.createAttribute('rel');
+       rel.value = 'preconnect';
+       document.createElement('link').attributes.setNamedItem(rel)`,
+    ],
+    [
+      'attributes.setNamedItemNS with an attribute taken from another element',
+      `const div = document.createElement('div');
+       div.setAttribute('rel', 'preconnect');
+       const rel = div.getAttributeNode('rel');
+       div.removeAttributeNode(rel);
+       document.createElement('link').attributes.setNamedItemNS(rel)`,
+    ],
+    [
+      'a link on another document',
+      `document.implementation.createHTMLDocument('').createElement('link').rel = 'preconnect'`,
+    ],
+    [
+      'a customized built-in link',
+      `class HintLink extends HTMLLinkElement {}
+       customElements.define('x-hint-link', HintLink, { extends: 'link' });
+       document.createElement('link', { is: 'x-hint-link' }).rel = 'preconnect'`,
+    ],
+    [
+      'head innerHTML',
+      `document.head.innerHTML = '<link rel="preconnect" href="${HINT_HREF}">'`,
+    ],
+    [
+      'insertAdjacentHTML',
+      `document.head.insertAdjacentHTML('beforeend', '<link rel="dns-prefetch" href="${HINT_HREF}">')`,
+    ],
+    [
+      'shadow root innerHTML',
+      `const host = document.createElement('div');
+       document.body.append(host);
+       host.attachShadow({ mode: 'closed' }).innerHTML = '<link rel="preconnect" href="${HINT_HREF}">'`,
+    ],
+    [
+      'template innerHTML',
+      `document.createElement('template').innerHTML = '<link rel="preload" as="image" href="${HINT_HREF}">'`,
+    ],
+  ];
+
+  it.each(WRITES)('refuses a resource hint from %s', (_case, write) => {
+    const child = runArtifact(`attempt('write', () => { ${write}; });`);
+
+    expect(outcomes(child)).toEqual({ write: SECURITY_ERROR });
+    expect(hintLinksIn(child.document)).toEqual([]);
+  });
+
+  it('refuses a resource hint from setHTML where the browser has it', () => {
+    const child = runArtifact(
+      `attempt('setHTML', () => {
+         document.head.setHTML('<link rel="preconnect" href="${HINT_HREF}">', {
+           sanitizer: { elements: ['link'], attributes: ['rel', 'href'] },
+         });
+       });`,
+      (window) => {
+        const setInnerHTML = Object.getOwnPropertyDescriptor(
+          window.Element.prototype,
+          'innerHTML'
+        )?.set;
+        Object.defineProperty(window.Element.prototype, 'setHTML', {
+          value(this: Element, html: string) {
+            setInnerHTML?.call(this, html);
+          },
+          configurable: true,
+          writable: true,
+        });
+      }
+    );
+
+    expect(outcomes(child)).toEqual({ setHTML: SECURITY_ERROR });
+    expect(hintLinksIn(child.document)).toEqual([]);
+  });
+
+  it.each([
+    [
+      'DOMParser',
+      `return new DOMParser().parseFromString('<link rel="preconnect" href="${HINT_HREF}"><p>kept</p>', 'text/html')`,
+    ],
+    [
+      'createContextualFragment',
+      `const range = document.createRange();
+       range.selectNodeContents(document.head);
+       return range.createContextualFragment('<link rel="dns-prefetch" href="${HINT_HREF}">')`,
+    ],
+  ])(
+    'removes the hint links from what %s returns, before any of them is connected',
+    (_case, parse) => {
+      const child = runArtifact(`window.parsed = (() => { ${parse}; })();`);
+      const parsed: unknown = Reflect.get(child, 'parsed');
+
+      if (!(parsed instanceof child.Node)) {
+        throw new Error('the artifact parsed nothing');
+      }
+      expect(hintLinksIn(parsed as unknown as ParentNode)).toEqual([]);
+    }
+  );
+
+  it('converts a rel once, so a value that changes between reads cannot pass the check as one rel and reach the element as another', () => {
+    const child = runArtifact(`
+      let reads = 0;
+      const shifty = { toString: () => (reads++ === 0 ? 'stylesheet' : 'preconnect') };
+      const link = document.createElement('link');
+      document.head.append(link);
+      attempt('setAttribute', () => link.setAttribute('rel', shifty));
+    `);
+
+    expect(outcomes(child)).toEqual({ setAttribute: ALLOWED });
+    expect(child.document.head.querySelector('link')?.rel).toBe('stylesheet');
+  });
+
+  it('still refuses a hint after the artifact replaces the built-ins the guard relies on', () => {
+    const child = runArtifact(`
+      Reflect.apply = () => undefined;
+      Function.prototype.call = () => undefined;
+      Element.prototype.matches = () => false;
+      Element.prototype.setAttribute = () => undefined;
+      DOMTokenList.prototype.contains = () => false;
+      String.prototype.toLowerCase = () => 'stylesheet';
+      attempt('rel', () => { document.createElement('link').rel = 'preconnect'; });
+    `);
+
+    expect(outcomes(child)).toEqual({ rel: SECURITY_ERROR });
+  });
+
+  it.each([
+    ['the document', false],
+    ['a shadow root', true],
+  ])(
+    'removes a hint link that reaches %s some other way before the next task',
+    async (_case, shadowed) => {
+      const child = runArtifact(`
+        const host = document.createElement('div');
+        document.body.append(host);
+        window.shadow = host.attachShadow({ mode: 'closed' });
+      `);
+      const target: ParentNode = shadowed
+        ? (Reflect.get(child, 'shadow') as ShadowRoot)
+        : child.document.head;
+      const foreign = document.createElement('link');
+      foreign.setAttribute('rel', 'preconnect');
+
+      target.append(foreign);
+      expect(foreign.parentNode).toBe(target);
+
+      await vi.waitFor(() => expect(foreign.parentNode).toBeNull());
+    }
+  );
+
+  it('leaves other rels, other elements and other token lists alone', () => {
+    const child = runArtifact(`
+      ${CONNECTED_STYLESHEET}
+      attempt('rel', () => { link.rel = 'stylesheet icon'; });
+      attempt('relList', () => { link.relList.add('alternate'); });
+      attempt('anchor', () => document.createElement('a').setAttribute('rel', 'prefetch noopener'));
+      attempt('classList', () => document.body.classList.add('preconnect'));
+      attempt('title', () => link.setAttribute('title', 'preconnect'));
+      attempt('textContent', () => { document.body.textContent = 'preconnect'; });
+      attempt('nodeValue', () => { link.getAttributeNode('title').nodeValue = 'dns-prefetch'; });
+    `);
+
+    expect(outcomes(child)).toEqual({
+      rel: ALLOWED,
+      relList: ALLOWED,
+      anchor: ALLOWED,
+      classList: ALLOWED,
+      title: ALLOWED,
+      textContent: ALLOWED,
+      nodeValue: ALLOWED,
+    });
+    expect(child.document.head.querySelector('link')?.rel).toBe(
+      'stylesheet icon alternate'
+    );
+    expect(child.document.body.classList.contains('preconnect')).toBe(true);
+    expect(child.document.body.textContent).toBe('preconnect');
+  });
+});
