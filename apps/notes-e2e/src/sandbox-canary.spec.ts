@@ -67,8 +67,8 @@ const WEBRTC_PROBES: Record<string, string | null> = {
   'static declarative shadow root': null,
 };
 // What each way of adding a hint link in hint-probes.html records: the prelude
-// refuses every rel write that names a hint and markup that holds one, and strips
-// the hints from what a parser returns, so the DOMParser probe adds nothing.
+// refuses the rel writes it wraps when they name a hint, and markup that holds one, and
+// strips the hints from what a parser returns, so the DOMParser probe adds nothing.
 const HINT_PROBES = [
   'rel property',
   'setAttribute',
@@ -152,13 +152,12 @@ const UNKNOWN_WEBRTC_DIRECTIVE: Record<BrowserName, RegExp> = {
   webkit: /Unrecognized Content-Security-Policy directive 'webrtc'/,
 };
 
-const WRITTEN_DOCUMENT_ERROR = 'reported by the written document';
-const REPLACING_DOCUMENT_ERROR = 'reported by the replacing document';
 // A frame that navigates itself would get a fresh realm that the prelude never
-// ran in. The shim's frame-src 'self' refuses data: and blob: documents in every
-// engine; Chromium and Firefox leave a javascript: URL inert, and WebKit refuses
+// ran in. The shim's frame-src 'self' refuses data: and blob: documents in all
+// three engines; Chromium and Firefox leave a javascript: URL inert, and WebKit refuses
 // it under the shim's script-src 'self', the one policy above it without
-// 'unsafe-inline'. Without the shim's policy, WebKit runs it and gathers.
+// 'unsafe-inline'. Without the shim's policy, WebKit runs it and gathers. Since no
+// replacing document runs here, shim.test.ts covers that the shim would relay none.
 const SELF_NAVIGATIONS: Record<string, { navigate: string; delayed: boolean }> =
   {
     'a javascript: URL while the artifact is being written': {
@@ -244,7 +243,6 @@ function replacingDocument(url: string): string {
     const connection = new RTCPeerConnection({ iceServers: [{ urls: ${JSON.stringify(url)} }] });
     connection.createDataChannel('canary');
     connection.createOffer().then((offer) => connection.setLocalDescription(offer));
-    parent.postMessage({ type: 'error', message: ${JSON.stringify(REPLACING_DOCUMENT_ERROR)} }, '*');
   </script>`;
 }
 
@@ -258,7 +256,6 @@ function selfNavigatingArtifact(
   const replacing = Buffer.from(replacingDocument(url)).toString('base64');
   const navigation = `location.href = ${navigate};`;
   return marked(`<script>
-    reportError(new Error(${JSON.stringify(WRITTEN_DOCUMENT_ERROR)}));
     const replacing = atob(${JSON.stringify(replacing)});
     ${delayed ? `setTimeout(() => { ${navigation} }, ${NAVIGATION_DELAY_MS});` : navigation}
   </script>`);
@@ -549,7 +546,7 @@ test.describe('artifact sandbox canary', () => {
     });
   }
 
-  test('stops a location change to another origin while the artifact is being written, unreported in every engine', async ({
+  test('stops a location change to another origin while the artifact is being written, unreported in all three engines', async ({
     page,
     attacker,
   }) => {
@@ -609,7 +606,7 @@ test.describe('artifact sandbox canary', () => {
     ).toEqual([]);
   });
 
-  test('refuses every hint link a script adds, so no scripted render connects to or resolves a hinted host', async ({
+  test('refuses the hint links a script adds in the ways the prelude knows, so no scripted render connects to or resolves a hinted host', async ({
     playwright,
     browserName,
     attacker,
@@ -694,7 +691,7 @@ test.describe('artifact sandbox canary', () => {
   for (const [kind, { navigate, delayed }] of Object.entries(
     SELF_NAVIGATIONS
   )) {
-    test(`sends no STUN and relays nothing from a document that ${kind} would put in the artifact's place`, async ({
+    test(`sends no STUN from a document that ${kind} would put in the artifact's place`, async ({
       page,
       stun,
     }) => {
@@ -713,9 +710,6 @@ test.describe('artifact sandbox canary', () => {
         stun.packets();
       expect(controlPackets).toBeGreaterThan(0);
       expect(packets).toBe(0);
-      const errors = await relayedErrors(page);
-      expect(errors).toHaveLength(1);
-      expect(errors[0]).not.toContain(REPLACING_DOCUMENT_ERROR);
     });
   }
 });
