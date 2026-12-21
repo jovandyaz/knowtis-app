@@ -150,6 +150,8 @@ A native request skips every cookie helper, so no native response carries `Set-C
 
 Native `refresh` and `logout` read only `refreshToken` from the JSON body and ignore any `rid` or `rid_bo` cookie; a native `refresh` without it is a `400`, a native `logout` without it is a no-op `204`. Login, register and anonymous open the session with `SessionContext.client: 'native'`, which gives it the [native lifetime](#token-refresh). A refresh keeps whatever lifetime the token's signed claims name, so the transport a refresh arrives on never changes it.
 
+Every native response the controller sends, refusals included, carries `Cache-Control: no-store` (`identifyNativeClient` sets it before any return or throw). A refusal from a guard or the validation pipe comes before the request is identified as native and goes without it; none of those carries a token.
+
 `buildAllowedOrigins` adds `NATIVE_ORIGINS.ios` to the CORS allowlist in every environment, which the Socket.IO adapter shares. `buildCorsOptions` sets no `allowedHeaders`, so a preflight reflects the requested headers and `Knowtis-Client` passes without its own entry.
 
 ---
