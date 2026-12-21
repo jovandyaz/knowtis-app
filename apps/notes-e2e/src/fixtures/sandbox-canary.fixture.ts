@@ -1,7 +1,8 @@
 import { createSocket, type Socket } from 'node:dgram';
+import { readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import {
   test as base,
@@ -15,8 +16,6 @@ import {
   type PlaywrightWorkerOptions,
 } from '@playwright/test';
 import { z } from 'zod';
-
-import { enNotes } from '@knowtis/shared-i18n';
 
 import { E2E, SANDBOX_CANARY_HOST_PATH } from '../../support/environment';
 
@@ -162,8 +161,28 @@ export function relayedErrors(page: Page): Promise<string[]> {
   return page.evaluate(() => [...(window.sandboxCanaryErrors ?? [])]);
 }
 
-/** The strings the frame component shows, as the app's English locale has them. */
-export const FRAME_STRINGS = enNotes.ai.artifacts.html;
+const EN_NOTES_LOCALE = resolve(
+  import.meta.dirname,
+  '../../../../packages/shared/i18n/locales/en/notes.json'
+);
+const frameStringsSchema = z.object({
+  ai: z.object({
+    artifacts: z.object({
+      html: z.object({
+        navigatedAway: z.object({ title: z.string() }),
+        runCover: z.object({ message: z.string(), run: z.string() }),
+      }),
+    }),
+  }),
+});
+
+/**
+ * The strings the frame component shows, from the app's English locale file: the locale package
+ * cannot be imported here, as Playwright's loader requires an import attribute its JSON imports lack.
+ */
+export const FRAME_STRINGS = frameStringsSchema.parse(
+  JSON.parse(readFileSync(EN_NOTES_LOCALE, 'utf8'))
+).ai.artifacts.html;
 
 export function shimFrame(page: Page): Locator {
   return page.locator(SHIM_FRAME);
