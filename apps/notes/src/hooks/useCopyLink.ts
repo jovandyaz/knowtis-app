@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { shareableUrl } from '@/lib/shareable-url';
 import { toast } from 'sonner';
 
 export function useCopyLink() {
@@ -18,7 +19,10 @@ export function useCopyLink() {
 
   const copy = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      const { pathname, search, hash } = window.location;
+      await navigator.clipboard.writeText(
+        shareableUrl(`${pathname}${search}${hash}`)
+      );
       setCopied(true);
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
