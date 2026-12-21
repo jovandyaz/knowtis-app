@@ -19,8 +19,7 @@
       "options": {
         "configFile": "apps/notes/vite.config.ts",
         "tsConfig": "apps/notes/tsconfig.app.json",
-        "outputPath": "dist/apps/notes-mobile",
-        "envDir": "../notes-mobile"
+        "outputPath": "dist/apps/notes-mobile"
       },
       "configurations": {
         "mobile": {
