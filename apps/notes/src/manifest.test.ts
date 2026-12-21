@@ -17,6 +17,7 @@ const manifest = JSON.parse(
 describe('web app manifest', () => {
   it('is installable as a standalone app', () => {
     expect(manifest).toMatchObject({
+      id: '/',
       name: 'Knowtis',
       display: 'standalone',
       start_url: '/',
