@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -24,6 +24,8 @@ const CONNECT = {
 };
 const NAVIGATED_AWAY_TITLE = 'ai.artifacts.html.navigatedAway.title';
 const DEFAULT_FRAME_HEIGHT_PX = 320;
+const RUN_LABEL = 'ai.artifacts.html.runCover.run';
+const RUN_COVER_MESSAGE = 'ai.artifacts.html.runCover.message';
 const PORT_DELIVERY_WAIT_MS = 20;
 
 interface Shim {
@@ -72,15 +74,30 @@ function settle(): Promise<void> {
   return new Promise((done) => setTimeout(done, PORT_DELIVERY_WAIT_MS));
 }
 
-async function readyShim(): Promise<Shim> {
+async function readyShim(html = HTML): Promise<Shim> {
   const shim = connectShim();
   shim.send({ type: 'ready' });
   await waitFor(() =>
     expect(shim.received).toEqual([
-      { type: 'render', html: HTML, scriptsEnabled: true },
+      { type: 'render', html, scriptsEnabled: false },
     ])
   );
   return shim;
+}
+
+function runButton(): HTMLElement {
+  return screen.getByRole('button', { name: RUN_LABEL });
+}
+
+async function runScripts(shim: Shim, html = HTML): Promise<void> {
+  fireEvent.click(runButton());
+  await waitFor(() =>
+    expect(shim.received.at(-1)).toEqual({
+      type: 'render',
+      html,
+      scriptsEnabled: true,
+    })
+  );
 }
 
 describe('SandboxedHtmlFrame', () => {
@@ -159,7 +176,7 @@ describe('SandboxedHtmlFrame', () => {
 
   it('sends the artifact over the port once the shim is ready, and again when it changes', async () => {
     const { rerender } = render(
-      <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
+      <SandboxedHtmlFrame html={HTML} scriptsEnabled={false} title={TITLE} />
     );
     const shim = await readyShim();
 
@@ -173,10 +190,105 @@ describe('SandboxedHtmlFrame', () => {
 
     await waitFor(() =>
       expect(shim.received).toEqual([
-        { type: 'render', html: HTML, scriptsEnabled: true },
+        { type: 'render', html: HTML, scriptsEnabled: false },
         { type: 'render', html: NEXT_HTML, scriptsEnabled: false },
       ])
     );
+  });
+
+  describe('run cover', () => {
+    it('renders a scripted artifact scripts-off under a cover that says it may connect to the internet, and posts no scripted render before the click', async () => {
+      render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />);
+      const shim = await readyShim();
+
+      expect(runButton()).toBeVisible();
+      expect(screen.getByText(RUN_COVER_MESSAGE)).toBeVisible();
+      await settle();
+      expect(shim.received).toEqual([
+        { type: 'render', html: HTML, scriptsEnabled: false },
+      ]);
+    });
+
+    it('posts a scripts-on render once the user clicks the run button, and lifts the cover', async () => {
+      render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />);
+      const shim = await readyShim();
+
+      await runScripts(shim);
+
+      expect(shim.received).toHaveLength(2);
+      expect(
+        screen.queryByRole('button', { name: RUN_LABEL })
+      ).not.toBeInTheDocument();
+      expect(frame()).not.toHaveAttribute('inert');
+    });
+
+    it('holds a click made before the shim is ready, then sends only the scripted render', async () => {
+      render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />);
+      const shim = connectShim();
+
+      fireEvent.click(runButton());
+      shim.send({ type: 'ready' });
+
+      await waitFor(() =>
+        expect(shim.received).toEqual([
+          { type: 'render', html: HTML, scriptsEnabled: true },
+        ])
+      );
+    });
+
+    it('covers new HTML again and renders it scripts-off until the next click', async () => {
+      const { rerender } = render(
+        <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
+      );
+      const shim = await readyShim();
+      await runScripts(shim);
+
+      rerender(
+        <SandboxedHtmlFrame html={NEXT_HTML} scriptsEnabled title={TITLE} />
+      );
+
+      await waitFor(() =>
+        expect(shim.received.at(-1)).toEqual({
+          type: 'render',
+          html: NEXT_HTML,
+          scriptsEnabled: false,
+        })
+      );
+      expect(runButton()).toBeVisible();
+      await runScripts(shim, NEXT_HTML);
+    });
+
+    it('shows no cover and keeps the render scripts-off when scripts are disabled', async () => {
+      render(
+        <SandboxedHtmlFrame html={HTML} scriptsEnabled={false} title={TITLE} />
+      );
+      const shim = await readyShim();
+      await settle();
+
+      expect(
+        screen.queryByRole('button', { name: RUN_LABEL })
+      ).not.toBeInTheDocument();
+      expect(frame()).not.toHaveAttribute('inert');
+      expect(shim.received).toHaveLength(1);
+    });
+
+    it('makes the covered frame inert and leaves the run button reachable by keyboard, with nothing trapping focus', async () => {
+      render(
+        <>
+          <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
+          <button type="button">after</button>
+        </>
+      );
+
+      expect(frame()).toHaveAttribute('inert');
+      const button = runButton();
+      expect(button.tagName).toBe('BUTTON');
+      button.focus();
+      expect(button).toHaveFocus();
+      const after = screen.getByRole('button', { name: 'after' });
+      after.focus();
+      expect(after).toHaveFocus();
+    });
   });
 
   it.each([
@@ -204,6 +316,7 @@ describe('SandboxedHtmlFrame', () => {
   it('sizes the frame to the height the shim reports, clamped to the maximum', async () => {
     render(<SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />);
     const shim = await readyShim();
+    await runScripts(shim);
 
     shim.send({ type: 'resize', height: 321 });
     await waitFor(() => expect(frame().style.height).toBe('321px'));
@@ -219,6 +332,7 @@ describe('SandboxedHtmlFrame', () => {
       <SandboxedHtmlFrame html={HTML} scriptsEnabled title={TITLE} />
     );
     const shim = await readyShim();
+    await runScripts(shim);
     shim.send({ type: 'resize', height: 321 });
     await waitFor(() => expect(frame().style.height).toBe('321px'));
 
@@ -319,7 +433,7 @@ describe('SandboxedHtmlFrame', () => {
     second.send({ type: 'ready' });
     await waitFor(() =>
       expect(second.received).toEqual([
-        { type: 'render', html: NEXT_HTML, scriptsEnabled: true },
+        { type: 'render', html: NEXT_HTML, scriptsEnabled: false },
       ])
     );
     expect(first.received).toHaveLength(1);
@@ -348,7 +462,7 @@ describe('SandboxedHtmlFrame', () => {
     second.send({ type: 'ready' });
     await waitFor(() =>
       expect(second.received).toEqual([
-        { type: 'render', html: HTML, scriptsEnabled: true },
+        { type: 'render', html: HTML, scriptsEnabled: false },
       ])
     );
   });

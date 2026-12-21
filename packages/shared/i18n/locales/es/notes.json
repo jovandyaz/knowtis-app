@@ -824,6 +824,11 @@
         "navigatedAway": {
           "title": "Este artefacto intentó salir de la página",
           "message": "Knowtis lo detuvo y lo quitó de la página."
+        },
+        "runCover": {
+          "title": "El contenido interactivo está en pausa",
+          "message": "El contenido interactivo puede conectarse a internet.",
+          "run": "Ejecutar contenido interactivo"
         }
       }
     },

@@ -824,6 +824,11 @@
         "navigatedAway": {
           "title": "This artifact tried to leave the page",
           "message": "Knowtis stopped it and removed it from the page."
+        },
+        "runCover": {
+          "title": "Interactive content is paused",
+          "message": "Interactive content may connect to the internet.",
+          "run": "Run interactive content"
         }
       }
     },
