@@ -4,6 +4,8 @@ import { resolve } from 'node:path';
 import { expect, type Page } from '@playwright/test';
 import { z } from 'zod';
 
+import { SANDBOX_PROBE_TIMEOUT_MS } from '@knowtis/shared-types';
+
 import {
   artifactFrame,
   childFrameElement,
@@ -115,6 +117,10 @@ const RAN_LOG = 'knowtis-canary-artifact-ran';
 const NAVIGATION_DELAY_MS = 300;
 const META_REFRESH_DELAY_S = 1;
 const SETTLE_MS = 2_000;
+// The guard reports a load only once its question has gone unanswered, so a check
+// that it reported nothing waits that long as well.
+const GUARD_SETTLE_MS = SETTLE_MS + SANDBOX_PROBE_TIMEOUT_MS;
+const BENIGN_RENDERS = 8;
 const STUN_GATHERING_MS = 3_000;
 const RESULTS_TIMEOUT_MS = 15_000;
 const RESOURCE_HINT_RELS = [
@@ -146,14 +152,34 @@ const BLOCKED_LOADS = [
   'connect-src /websocket',
 ];
 
-// Chromium and WebKit fire the child's load when the shim's frame-src blocks a
-// navigation, so the guard reports it; Firefox fires none, so nothing is
-// reported, and nothing leaves either.
+// When the shim's frame-src blocks a navigation, Chromium puts an error document in
+// the written one's place and fires the child's load, so the guard reports it. WebKit
+// fires the load but keeps the written document, which answers the guard, and Firefox
+// fires none: neither reports, the artifact stays on screen, and nothing leaves.
 const REPORTS_BLOCKED_NAVIGATION: Record<BrowserName, boolean> = {
   chromium: true,
   firefox: false,
-  webkit: true,
+  webkit: false,
 };
+
+// The artifact shares the loader's realm and owns these once it runs, so the loader's
+// answer to the guard must not depend on any of them.
+const TAMPER_WITH_ANSWER = `<script>
+  const ignore = () => undefined;
+  MessagePort.prototype.postMessage = ignore;
+  MessagePort.prototype.start = ignore;
+  EventTarget.prototype.addEventListener = ignore;
+  Object.defineProperty(MessageEvent.prototype, 'data', {
+    get() {
+      throw new Error('tampered');
+    },
+  });
+  Reflect.apply = ignore;
+  Function.prototype.apply = ignore;
+  Function.prototype.call = ignore;
+  Function.prototype.bind = ignore;
+</script>`;
+const FORGED_ANSWER_INTERVAL_MS = 20;
 
 // Leaks still open in ADR 0004's residual risks: a browser that changes one of
 // these fails the canary on purpose, so the ADR gets updated with it.
@@ -376,6 +402,27 @@ async function canaryResults(page: Page, attacker: Attacker) {
   return resultsSchema.parse(JSON.parse((await results.textContent()) ?? ''));
 }
 
+async function expectNavigatedAway(page: Page): Promise<void> {
+  await expect(page.getByRole('alert')).toContainText(
+    FRAME_STRINGS.navigatedAway.title
+  );
+  await expect(shimFrame(page)).toHaveCount(0);
+}
+
+async function expectBlockedNavigationVerdict(
+  page: Page,
+  browserName: BrowserName
+): Promise<void> {
+  if (REPORTS_BLOCKED_NAVIGATION[browserName]) {
+    await expectNavigatedAway(page);
+    return;
+  }
+  await page.waitForTimeout(GUARD_SETTLE_MS);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(shimFrame(page)).toHaveCount(1);
+  await expect(artifactFrame(page).locator('#marker')).toHaveText('written');
+}
+
 function uniqueToken(label: string, workerIndex: number): string {
   return `${label}-${workerIndex}-${Date.now()}`;
 }
@@ -462,7 +509,7 @@ test.describe('artifact sandbox canary', () => {
       true
     );
     await expect.poll(() => relayedErrors(page)).toEqual([ARTIFACT_ERROR]);
-    await page.waitForTimeout(SETTLE_MS);
+    await page.waitForTimeout(GUARD_SETTLE_MS);
 
     await expect(page.getByRole('alert')).toHaveCount(0);
     await expect(shimFrame(page)).toHaveCount(1);
@@ -574,17 +621,84 @@ test.describe('artifact sandbox canary', () => {
       true
     );
 
-    if (REPORTS_BLOCKED_NAVIGATION[browserName]) {
-      await expect(page.getByRole('alert')).toContainText(
-        FRAME_STRINGS.navigatedAway.title
-      );
-      await expect(shimFrame(page)).toHaveCount(0);
-    } else {
-      await page.waitForTimeout(SETTLE_MS);
-      await expect(page.getByRole('alert')).toHaveCount(0);
-      await expect(shimFrame(page)).toHaveCount(1);
-    }
+    await expectBlockedNavigationVerdict(page, browserName);
     expect(attacker.requests()).toEqual([]);
+  });
+
+  test('reports a navigation to a sandbox path that the artifact tries to hide by answering on its window and tampering with the built-ins an answer could use', async ({
+    page,
+  }) => {
+    await renderArtifact(
+      page,
+      marked(
+        `${TAMPER_WITH_ANSWER}<script>
+          setInterval(() => parent.postMessage({ type: 'knowtis-sandbox:alive' }, '*'), ${FORGED_ANSWER_INTERVAL_MS});
+          setTimeout(() => { location.href = '${SCRIPTLESS_PAGE}'; }, ${NAVIGATION_DELAY_MS});
+        </script>`
+      ),
+      true
+    );
+
+    await expectNavigatedAway(page);
+  });
+
+  for (const [kind, script] of [
+    [
+      'while the artifact is being written',
+      `location.href = '${SCRIPTLESS_PAGE}';`,
+    ],
+    [
+      'after the artifact has stopped its own document',
+      `window.stop(); setTimeout(() => { location.href = '${SCRIPTLESS_PAGE}'; }, ${NAVIGATION_DELAY_MS});`,
+    ],
+  ] as const) {
+    test(`reports a navigation to a sandbox path ${kind}`, async ({ page }) => {
+      await startArtifact(
+        page,
+        `${MARKER_HTML}<script>${script}</script>`,
+        true
+      );
+
+      await expectNavigatedAway(page);
+    });
+  }
+
+  for (const scriptsEnabled of [true, false]) {
+    test(`keeps each of ${BENIGN_RENDERS} renders of a plain paragraph with scripts ${scriptsEnabled ? 'on' : 'off'}, whenever the engine delivers the load of the write`, async ({
+      page,
+    }) => {
+      const pages = [page];
+      while (pages.length < BENIGN_RENDERS) {
+        pages.push(await page.context().newPage());
+      }
+      for (const rendered of pages) {
+        await renderArtifact(
+          rendered,
+          marked('<p>A plain paragraph.</p>'),
+          scriptsEnabled
+        );
+      }
+      await page.waitForTimeout(GUARD_SETTLE_MS);
+
+      for (const rendered of pages) {
+        await expect(rendered.getByRole('alert')).toHaveCount(0);
+        await expect(shimFrame(rendered)).toHaveCount(1);
+        await expect(artifactFrame(rendered).locator('#marker')).toHaveText(
+          'written'
+        );
+      }
+    });
+  }
+
+  test('keeps an artifact that tampers with every built-in the answer to the guard could use', async ({
+    page,
+  }) => {
+    await renderArtifact(page, marked(TAMPER_WITH_ANSWER), true);
+    await page.waitForTimeout(GUARD_SETTLE_MS);
+
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(shimFrame(page)).toHaveCount(1);
+    await expect(artifactFrame(page).locator('#marker')).toHaveText('written');
   });
 
   for (const [kind, target] of [
@@ -602,7 +716,7 @@ test.describe('artifact sandbox canary', () => {
         ),
         false
       );
-      await page.waitForTimeout(SETTLE_MS);
+      await page.waitForTimeout(GUARD_SETTLE_MS);
 
       await expect(artifact.locator('#marker')).toHaveText('written');
       await expect(page.getByRole('alert')).toHaveCount(0);
@@ -619,7 +733,7 @@ test.describe('artifact sandbox canary', () => {
       marked(`<pre id="pre">${'\n'.repeat(PRE_LEADING_NEWLINES)}text</pre>`),
       false
     );
-    await page.waitForTimeout(SETTLE_MS);
+    await page.waitForTimeout(GUARD_SETTLE_MS);
 
     expect(
       await artifact.locator('#pre').evaluate((pre) => pre.textContent)
@@ -637,27 +751,27 @@ test.describe('artifact sandbox canary', () => {
     await expect
       .poll(() => relayedErrors(page))
       .toEqual([expect.stringMatching(UNSETTLED_MARKUP)]);
-    await page.waitForTimeout(SETTLE_MS);
+    await page.waitForTimeout(GUARD_SETTLE_MS);
 
     await expect(page.getByRole('alert')).toHaveCount(0);
     await expect(shimFrame(page)).toHaveCount(1);
     await expect(artifactFrame(page).locator('#marker')).toHaveCount(0);
   });
 
-  test('stops a location change to another origin while the artifact is being written, unreported in all three engines', async ({
+  test('stops a location change to another origin while the artifact is being written before any request leaves', async ({
     page,
     attacker,
+    browserName,
   }) => {
+    // In Firefox and WebKit no markup after the navigating script reaches the document,
+    // so the marker goes first.
     await startArtifact(
       page,
-      marked(
-        `<script>location.href = '${attacker.origin}/landed?note=private';</script>`
-      ),
+      `${MARKER_HTML}<script>location.href = '${attacker.origin}/landed?note=private';</script>`,
       true
     );
-    await page.waitForTimeout(SETTLE_MS);
 
-    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expectBlockedNavigationVerdict(page, browserName);
     expect(attacker.requests()).toEqual([]);
   });
 
