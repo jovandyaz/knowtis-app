@@ -1,4 +1,5 @@
-import { ok } from 'neverthrow';
+import { AuthErrors } from '@jovandyaz/auth/server';
+import { err, ok } from 'neverthrow';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionRepository } from '../../ports/session.repository';
@@ -131,5 +132,35 @@ describe('createSessionWithTokens', () => {
         expiresAt: new Date('2026-12-27T12:00:00.750Z'),
       })
     );
+  });
+
+  it('returns the token error without persisting a session', async () => {
+    const deps = createDeps();
+    const failure = AuthErrors.internalError('signing key unavailable');
+    vi.mocked(deps.tokenService.generateTokens).mockResolvedValue(err(failure));
+
+    const result = await createSessionWithTokens(deps, {
+      userId: 'user-1',
+      email: 'u@example.com',
+    });
+
+    expect(result.isErr()).toBe(true);
+    expect(result._unsafeUnwrapErr()).toBe(failure);
+    expect(deps.sessionRepository.create).not.toHaveBeenCalled();
+  });
+
+  it('returns the persistence error instead of the tokens it generated', async () => {
+    const deps = createDeps();
+    const failure = AuthErrors.internalError('db unavailable');
+    vi.mocked(deps.sessionRepository.create).mockResolvedValue(err(failure));
+
+    const result = await createSessionWithTokens(deps, {
+      userId: 'user-1',
+      email: 'u@example.com',
+    });
+
+    expect(deps.tokenService.generateTokens).toHaveBeenCalledOnce();
+    expect(result.isErr()).toBe(true);
+    expect(result._unsafeUnwrapErr()).toBe(failure);
   });
 });
