@@ -20,24 +20,29 @@ const READY: SandboxReadyMessage = { type: 'ready' };
 const RESIZE_TYPE: SandboxResizeMessage['type'] = 'resize';
 const ERROR_TYPE: SandboxErrorMessage['type'] = 'error';
 
-// The parent is always the shim, and a sandboxed child cannot navigate it, so
-// the target origin needs no pinning. It is captured up front because an
-// artifact's own top-level `let parent` would shadow the global for later calls.
+/** The window property through which the loader hands the render's port to the frame runtime. */
+export const RUNTIME_PORT_PROPERTY = 'knowtisSandboxPort';
+
+// The runtime is the written document's first script, so it takes the port and
+// deletes the property before any artifact script can read it.
 // The shim relays nothing before the loader's confirmation, which the loader's
 // load listener queues first, so the runtime holds its reports until a task after load.
 const FRAME_RUNTIME_SCRIPT = `<script>${CONTAINMENT_PRELUDE}
 (() => {
-  const shim = window.parent;
+  const port = window[${JSON.stringify(RUNTIME_PORT_PROPERTY)}];
+  delete window[${JSON.stringify(RUNTIME_PORT_PROPERTY)}];
+  const send = port.postMessage;
+  const apply = Reflect.apply;
   const root = document.documentElement;
   const later = window.setTimeout.bind(window);
   const held = [];
   let relaying = false;
-  const post = (message) => shim.postMessage(message, '*');
+  const post = (message) => apply(send, port, [message]);
   const report = (message) => {
     if (relaying) {
       post(message);
     } else if (held.length < ${SANDBOX_MESSAGE_RATE_PER_S}) {
-      held.push(message);
+      held[held.length] = message;
     }
   };
   addEventListener('error', (event) => {
@@ -46,7 +51,9 @@ const FRAME_RUNTIME_SCRIPT = `<script>${CONTAINMENT_PRELUDE}
   addEventListener('load', () => later(() => {
     relaying = true;
     post(${JSON.stringify(READY)});
-    held.splice(0).forEach(post);
+    for (let index = 0; index < held.length; index += 1) {
+      post(held[index]);
+    }
     new ResizeObserver(() => {
       post({ type: ${JSON.stringify(RESIZE_TYPE)}, height: Math.ceil(root.getBoundingClientRect().height) });
     }).observe(root);

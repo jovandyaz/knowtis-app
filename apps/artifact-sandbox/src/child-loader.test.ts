@@ -1,13 +1,21 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import {
+  MessageChannel,
+  receiveMessageOnPort,
+  type MessagePort as NodeMessagePort,
+} from 'node:worker_threads';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { childDocumentMessage, writtenMessage } from './bridge-protocol';
 import { RESOURCE_HINT_RELS } from './containment-prelude';
-import { injectFrameRuntime, injectScriptlessCsp } from './inject-csp';
+import {
+  injectFrameRuntime,
+  injectScriptlessCsp,
+  RUNTIME_PORT_PROPERTY,
+} from './inject-csp';
 
-const NONCE = '0123456789abcdef0123456789abcdef';
 const HINT_HOST = 'hint.example';
 const KEPT_STYLESHEET =
   '<link rel="stylesheet" href="data:text/css,p%7Bmargin:0%7D">';
@@ -104,7 +112,9 @@ const SUPPRESSING_ARTIFACT = `<p>Artifact</p><script>
   window.setTimeout = () => 0;
   window.addEventListener('load', (event) => event.stopImmediatePropagation(), true);
   window.addEventListener = () => undefined;
+  Reflect.apply = () => undefined;
 </script>`;
+const PORT_PROBE = `<script>window.portSeen = ${JSON.stringify(RUNTIME_PORT_PROPERTY)} in window;</script>`;
 
 const PAGES = ['child.html', 'scriptless.html'].map((name) => ({
   name,
@@ -115,6 +125,7 @@ const PAGES = ['child.html', 'scriptless.html'].map((name) => ({
 }));
 
 let frame: HTMLIFrameElement;
+let renderChannel: MessageChannel;
 
 function childWindow(): Window {
   const child = frame.contentWindow;
@@ -128,15 +139,43 @@ function childDocument(): Document {
   return childWindow().document;
 }
 
+// jsdom has no MessagePort, so Node's ports stand in for the transferred one;
+// the loader and the runtime only call postMessage on it.
+function asDomPort(port: NodeMessagePort): MessagePort {
+  return port as unknown as MessagePort;
+}
+
+interface Delivery {
+  source?: MessageEventSource | null;
+  ports?: NodeMessagePort[];
+}
+
 function deliver(
   data: unknown,
-  source: MessageEventSource | null = childWindow().parent
+  {
+    source = childWindow().parent,
+    ports = [renderChannel.port2],
+  }: Delivery = {}
 ): void {
-  childWindow().dispatchEvent(new MessageEvent('message', { data, source }));
+  childWindow().dispatchEvent(
+    new MessageEvent('message', { data, source, ports: ports.map(asDomPort) })
+  );
 }
 
 function documentMessage(html: string): unknown {
-  return childDocumentMessage(html, NONCE);
+  return childDocumentMessage(html);
+}
+
+function onPort(): unknown[] {
+  const messages: unknown[] = [];
+  for (
+    let next = receiveMessageOnPort(renderChannel.port1);
+    next !== undefined;
+    next = receiveMessageOnPort(renderChannel.port1)
+  ) {
+    messages.push(next.message);
+  }
+  return messages;
 }
 
 function expectLoaderStillShown(): void {
@@ -193,6 +232,7 @@ function expectArtifactShown(): void {
 
 describe.each(PAGES)('$name loader', ({ html }) => {
   beforeEach(() => {
+    renderChannel = new MessageChannel();
     frame = document.createElement('iframe');
     document.body.append(frame);
     const loader = childDocument();
@@ -203,6 +243,8 @@ describe.each(PAGES)('$name loader', ({ html }) => {
 
   afterEach(() => {
     frame.remove();
+    renderChannel.port1.close();
+    renderChannel.port2.close();
     vi.restoreAllMocks();
   });
 
@@ -215,26 +257,9 @@ describe.each(PAGES)('$name loader', ({ html }) => {
   it.each<[string, unknown]>([
     ['a string', ARTIFACT],
     ['null', null],
-    [
-      'another type',
-      { ...childDocumentMessage(ARTIFACT, NONCE), type: 'render' },
-    ],
-    [
-      'another version',
-      { ...childDocumentMessage(ARTIFACT, NONCE), version: 2 },
-    ],
-    [
-      'a non-string html',
-      { ...childDocumentMessage(ARTIFACT, NONCE), html: 42 },
-    ],
-    [
-      'no nonce',
-      { type: 'knowtis-sandbox:document', version: 1, html: ARTIFACT },
-    ],
-    [
-      'a non-string nonce',
-      { ...childDocumentMessage(ARTIFACT, NONCE), nonce: 7 },
-    ],
+    ['another type', { ...childDocumentMessage(ARTIFACT), type: 'render' }],
+    ['another version', { ...childDocumentMessage(ARTIFACT), version: 2 }],
+    ['a non-string html', { ...childDocumentMessage(ARTIFACT), html: 42 }],
   ])(
     'ignores %s from its parent, then still accepts a document message',
     (_case, data) => {
@@ -246,13 +271,18 @@ describe.each(PAGES)('$name loader', ({ html }) => {
     }
   );
 
-  it.each<[string, () => MessageEventSource | null]>([
-    ['its own window', childWindow],
-    ['no window', () => null],
+  it.each<[string, () => Delivery]>([
+    ['its own window', () => ({ source: childWindow() })],
+    ['no window', () => ({ source: null })],
+    ['its parent, without a port', () => ({ ports: [] })],
+    [
+      'its parent, with two ports',
+      () => ({ ports: [renderChannel.port2, new MessageChannel().port1] }),
+    ],
   ])(
-    'ignores a document message from %s, then still accepts one from its parent',
-    (_case, source) => {
-      deliver(documentMessage(ARTIFACT), source());
+    'ignores a document message from %s, then still accepts one from its parent with one port',
+    (_case, delivery) => {
+      deliver(documentMessage(ARTIFACT), delivery());
       expectLoaderStillShown();
 
       deliver(documentMessage(ARTIFACT));
@@ -262,22 +292,45 @@ describe.each(PAGES)('$name loader', ({ html }) => {
 
   it('writes only the first document message', () => {
     deliver(documentMessage(ARTIFACT));
-    deliver(
-      childDocumentMessage('<title>Second</title><p>Second</p>', 'f'.repeat(32))
-    );
+    deliver(documentMessage('<title>Second</title><p>Second</p>'));
 
     expectArtifactShown();
   });
 
-  it('confirms the nonce to its parent once the written artifact has loaded, and never writes the nonce into it', async () => {
-    const toShim = vi.spyOn(childWindow().parent, 'postMessage');
+  it('confirms the render on the transferred port once the written artifact has loaded, and posts nothing to its parent', async () => {
+    const toParent = vi.spyOn(childWindow().parent, 'postMessage');
 
     deliver(documentMessage(ARTIFACT));
 
-    await vi.waitFor(() =>
-      expect(toShim.mock.calls).toEqual([[writtenMessage(NONCE), '*']])
+    await vi.waitFor(() => expect(onPort()).toEqual([writtenMessage()]));
+    expect(toParent).not.toHaveBeenCalled();
+  });
+
+  it('hands the port to the runtime through a window property that no artifact script sees and that is gone once written', async () => {
+    Reflect.set(
+      childWindow(),
+      'ResizeObserver',
+      class {
+        observe(): void {}
+      }
     );
-    expect(childDocument().documentElement.outerHTML).not.toContain(NONCE);
+
+    deliver(
+      documentMessage(injectFrameRuntime(`<p>Artifact</p>${PORT_PROBE}`))
+    );
+
+    await vi.waitFor(() =>
+      expect(onPort()).toEqual([writtenMessage(), { type: 'ready' }])
+    );
+    expect(Reflect.get(childWindow(), 'portSeen')).toBe(false);
+    expect(RUNTIME_PORT_PROPERTY in childWindow()).toBe(false);
+  });
+
+  it('removes the port property after writing an artifact without the runtime', () => {
+    deliver(documentMessage(`<p>Artifact</p>${PORT_PROBE}`));
+
+    expect(Reflect.get(childWindow(), 'portSeen')).toBe(true);
+    expect(RUNTIME_PORT_PROPERTY in childWindow()).toBe(false);
   });
 
   it.each(HINTED_MARKUP)('writes the artifact without %s', (_case, markup) => {
@@ -366,13 +419,9 @@ describe.each(PAGES)('$name loader', ({ html }) => {
     }
   );
 
-  it('still confirms when the artifact replaces setTimeout and addEventListener and stops every later load listener', async () => {
-    const toShim = vi.spyOn(childWindow().parent, 'postMessage');
-
+  it('still confirms when the artifact replaces setTimeout, addEventListener and Reflect.apply and stops every later load listener', async () => {
     deliver(documentMessage(SUPPRESSING_ARTIFACT));
 
-    await vi.waitFor(() =>
-      expect(toShim.mock.calls).toEqual([[writtenMessage(NONCE), '*']])
-    );
+    await vi.waitFor(() => expect(onPort()).toEqual([writtenMessage()]));
   });
 });

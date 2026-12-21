@@ -21,7 +21,6 @@ const CONNECT: SandboxConnectMessage = {
   version: 1,
 };
 const HTML = '<p>Artifact</p>';
-const NONCE_PATTERN = /^[0-9a-f]{32}$/;
 const PAGE_KINDS: [string, string, boolean, (html: string) => string][] = [
   ['scripts on', '/v1/child.html', true, injectFrameRuntime],
   ['scripts off', '/v1/scriptless.html', false, injectScriptlessCsp],
@@ -30,6 +29,36 @@ const PAGE_KINDS: [string, string, boolean, (html: string) => string][] = [
 let shim: Shim | undefined;
 let clock = 0;
 const openPorts: NodeMessagePort[] = [];
+const childChannels: SyncChannel[] = [];
+
+// The shim's channel to each child, delivered synchronously so that a message
+// and a load interleave exactly as a test orders them.
+class SyncPort {
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  closed = false;
+  peer: SyncPort | null = null;
+
+  postMessage(data: unknown): void {
+    if (!this.closed && this.peer !== null && !this.peer.closed) {
+      this.peer.onmessage?.(new MessageEvent('message', { data }));
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+}
+
+class SyncChannel {
+  readonly port1 = new SyncPort();
+  readonly port2 = new SyncPort();
+
+  constructor() {
+    this.port1.peer = this.port2;
+    this.port2.peer = this.port1;
+    childChannels.push(this);
+  }
+}
 
 // jsdom has no MessageChannel, so Node's ports stand in for the transferred
 // one; the shim only calls postMessage and onmessage on it.
@@ -117,18 +146,26 @@ function load(frame: HTMLIFrameElement): void {
   frame.dispatchEvent(new Event('load'));
 }
 
+interface PostedRender {
+  frame: HTMLIFrameElement;
+  /** The child's end of the render's channel, as the loader receives it. */
+  port: SyncPort;
+}
+
 async function renderAndPost(
   port: NodeMessagePort,
   scriptsEnabled: boolean
-): Promise<{ frame: HTMLIFrameElement; nonce: string }> {
+): Promise<PostedRender> {
   const frame = await render(port, HTML, scriptsEnabled);
   const postToChild = vi.spyOn(childWindow(frame), 'postMessage');
   load(frame);
-  const [[message]] = postToChild.mock.calls as [[{ nonce: string }]];
-  return { frame, nonce: message.nonce };
+  const [[, , [transferred]]] = postToChild.mock.calls as unknown as [
+    [unknown, string, [SyncPort]],
+  ];
+  return { frame, port: transferred };
 }
 
-function fromChild(
+function toWindow(
   data: unknown,
   source: MessageEventSource | null = childFrame()?.contentWindow ?? null
 ): void {
@@ -137,20 +174,21 @@ function fromChild(
   );
 }
 
-function confirm(frame: HTMLIFrameElement, nonce: string): void {
-  fromChild(writtenMessage(nonce), frame.contentWindow);
+function confirm({ port }: PostedRender): void {
+  port.postMessage(writtenMessage());
 }
 
 async function confirmedRender(
   port: NodeMessagePort,
   scriptsEnabled = true
-): Promise<HTMLIFrameElement> {
-  const { frame, nonce } = await renderAndPost(port, scriptsEnabled);
-  confirm(frame, nonce);
-  return frame;
+): Promise<PostedRender> {
+  const posted = await renderAndPost(port, scriptsEnabled);
+  confirm(posted);
+  return posted;
 }
 
 beforeEach(() => {
+  vi.stubGlobal('MessageChannel', SyncChannel);
   clock = 0;
   shim = startShim({
     window,
@@ -161,6 +199,8 @@ beforeEach(() => {
 
 afterEach(() => {
   shim?.dispose();
+  vi.unstubAllGlobals();
+  childChannels.splice(0);
   for (const port of openPorts.splice(0)) {
     port.close();
   }
@@ -212,7 +252,7 @@ describe('render and stop', () => {
   );
 
   it.each(PAGE_KINDS)(
-    'posts the artifact (%s) with its injection and a fresh nonce to the child once the page has loaded, and only then',
+    'posts the artifact (%s) with its injection and a port of its own to the child once the page has loaded, and only then',
     async (_kind, _path, scriptsEnabled, inject) => {
       const frame = await render(connected(), HTML, scriptsEnabled);
       const postToChild = vi.spyOn(childWindow(frame), 'postMessage');
@@ -221,28 +261,26 @@ describe('render and stop', () => {
       load(frame);
       load(frame);
 
-      expect(postToChild.mock.calls[0]?.[0]).toHaveProperty(
-        'nonce',
-        expect.stringMatching(NONCE_PATTERN)
-      );
       expect(postToChild.mock.calls).toEqual([
-        [
-          childDocumentMessage(
-            inject(HTML),
-            expect.stringMatching(NONCE_PATTERN)
-          ),
-          '*',
-        ],
+        [childDocumentMessage(inject(HTML)), '*', [childChannels[0]?.port2]],
       ]);
     }
   );
 
-  it('generates a different nonce for every render', async () => {
+  it('opens a new channel for every render and closes the one of the child it removes', async () => {
     const port = connected();
     const first = await renderAndPost(port, true);
     const second = await renderAndPost(port, true);
 
-    expect(second.nonce).not.toBe(first.nonce);
+    expect(second.port).not.toBe(first.port);
+    expect(childChannels.map(({ port1 }) => port1.closed)).toEqual([
+      true,
+      false,
+    ]);
+
+    send(port, { type: 'stop' });
+
+    await vi.waitFor(() => expect(childChannels[1]?.port1.closed).toBe(true));
   });
 
   it('replaces the previous child on every render, and ignores the loads of a replaced one', async () => {
@@ -284,24 +322,25 @@ describe('render and stop', () => {
 });
 
 describe('messages from the child', () => {
-  it('ignores messages whose source is not the current child', async () => {
+  it("relays only what arrives on the current render's port, never a message posted to the window", async () => {
     const port = connected();
-    const stale = (await confirmedRender(port)).contentWindow;
-    await confirmedRender(port);
+    const stale = await confirmedRender(port);
+    const current = await confirmedRender(port);
 
-    fromChild({ type: 'resize', height: 10 }, window);
-    fromChild({ type: 'resize', height: 20 }, null);
-    fromChild({ type: 'resize', height: 30 }, stale);
-    fromChild({ type: 'resize', height: 40 });
+    toWindow({ type: 'resize', height: 10 }, window);
+    toWindow({ type: 'resize', height: 20 }, null);
+    toWindow({ type: 'resize', height: 30 });
+    stale.port.postMessage({ type: 'resize', height: 40 });
+    current.port.postMessage({ type: 'resize', height: 50 });
 
-    expect(received(port)).toEqual([{ type: 'resize', height: 40 }]);
+    expect(received(port)).toEqual([{ type: 'resize', height: 50 }]);
   });
 
   it('clamps resize to 4000 px and applies it to the child frame', async () => {
     const port = connected();
-    const frame = await confirmedRender(port);
+    const { frame, port: child } = await confirmedRender(port);
 
-    fromChild({ type: 'resize', height: 5000 });
+    child.postMessage({ type: 'resize', height: 5000 });
 
     expect(received(port)).toEqual([{ type: 'resize', height: 4000 }]);
     expect(frame.style.height).toBe('4000px');
@@ -309,25 +348,25 @@ describe('messages from the child', () => {
 
   it("forwards the child's errors but not its ready, which the app already had on connect", async () => {
     const port = connected();
-    await confirmedRender(port);
+    const { port: child } = await confirmedRender(port);
 
-    fromChild({ type: 'ready' });
-    fromChild({ type: 'error', message: 'boom' });
-    fromChild({ type: 'navigated-away' });
+    child.postMessage({ type: 'ready' });
+    child.postMessage({ type: 'error', message: 'boom' });
+    child.postMessage({ type: 'navigated-away' });
 
     expect(received(port)).toEqual([{ type: 'error', message: 'boom' }]);
   });
 
   it('drops child messages beyond 20 in a rolling second', async () => {
     const port = connected();
-    await confirmedRender(port);
+    const { port: child } = await confirmedRender(port);
 
     for (let height = 1; height <= 25; height += 1) {
-      fromChild({ type: 'resize', height });
+      child.postMessage({ type: 'resize', height });
     }
     const firstSecond = received(port);
     clock = 1000;
-    fromChild({ type: 'resize', height: 26 });
+    child.postMessage({ type: 'resize', height: 26 });
 
     expect(firstSecond).toHaveLength(20);
     expect(firstSecond.at(-1)).toEqual({ type: 'resize', height: 20 });
@@ -335,31 +374,33 @@ describe('messages from the child', () => {
   });
 
   describe.each(PAGE_KINDS)('%s', (_kind, _path, scriptsEnabled) => {
-    it("relays nothing from a child until it confirms this render's nonce, as a document that replaced the written one before confirming cannot", async () => {
+    it('relays nothing from a child until its loader confirms the render on the port, which a document that replaced the written one cannot reach', async () => {
       const port = connected();
-      const { frame, nonce } = await renderAndPost(port, scriptsEnabled);
+      const posted = await renderAndPost(port, scriptsEnabled);
 
-      load(frame);
-      fromChild({ type: 'resize', height: 10 });
-      fromChild({ type: 'error', message: 'before' });
-      confirm(frame, 'f'.repeat(32));
-      fromChild({ type: 'error', message: 'wrong nonce' });
+      load(posted.frame);
+      posted.port.postMessage({ type: 'resize', height: 10 });
+      posted.port.postMessage({ type: 'error', message: 'before' });
+      toWindow(writtenMessage());
+      posted.port.postMessage({
+        type: 'error',
+        message: 'confirmed on the window',
+      });
       expect(received(port)).toEqual([]);
-      expect(frame.style.height).toBe('');
+      expect(posted.frame.style.height).toBe('');
 
-      confirm(frame, nonce);
-      fromChild({ type: 'resize', height: 20 });
+      confirm(posted);
+      posted.port.postMessage({ type: 'resize', height: 20 });
       expect(received(port)).toEqual([{ type: 'resize', height: 20 }]);
     });
 
     it('relays nothing more from a frame once a load after its confirmation removed it', async () => {
       const port = connected();
-      const frame = await confirmedRender(port, scriptsEnabled);
-      const navigated = childWindow(frame);
+      const posted = await confirmedRender(port, scriptsEnabled);
 
-      load(frame);
-      fromChild({ type: 'resize', height: 10 }, navigated);
-      fromChild({ type: 'error', message: 'after' }, navigated);
+      load(posted.frame);
+      posted.port.postMessage({ type: 'resize', height: 10 });
+      toWindow({ type: 'error', message: 'after' }, childWindow(posted.frame));
 
       expect(received(port)).toEqual([{ type: 'navigated-away' }]);
     });
@@ -383,10 +424,11 @@ describe('navigation guard', () => {
   describe.each(PAGE_KINDS)('%s', (_kind, _path, scriptsEnabled) => {
     it('keeps the child through the load of its write, which precedes the confirmation, and removes it on any load after the confirmation', async () => {
       const port = connected();
-      const { frame, nonce } = await renderAndPost(port, scriptsEnabled);
+      const posted = await renderAndPost(port, scriptsEnabled);
+      const { frame } = posted;
 
       load(frame);
-      confirm(frame, nonce);
+      confirm(posted);
       expectKept(port, frame);
 
       load(frame);
@@ -395,9 +437,10 @@ describe('navigation guard', () => {
 
     it('in an engine whose write fires no load, removes the child on the first load after the confirmation', async () => {
       const port = connected();
-      const { frame, nonce } = await renderAndPost(port, scriptsEnabled);
+      const posted = await renderAndPost(port, scriptsEnabled);
+      const { frame } = posted;
 
-      confirm(frame, nonce);
+      confirm(posted);
       expectKept(port, frame);
 
       load(frame);
@@ -415,24 +458,27 @@ describe('navigation guard', () => {
       expectNavigatedAway(port, frame);
     });
 
-    it.each<[string, (frame: HTMLIFrameElement, nonce: string) => void]>([
-      ['the wrong nonce', (frame) => confirm(frame, 'f'.repeat(32))],
+    it.each<[string, (posted: PostedRender) => void]>([
       [
-        'a non-string nonce',
-        (frame) =>
-          fromChild({ ...writtenMessage(''), nonce: 1 }, frame.contentWindow),
+        'posted to the window by the child',
+        ({ frame }) => toWindow(writtenMessage(), frame.contentWindow),
       ],
       [
-        'a window other than the child',
-        (_frame, nonce) => fromChild(writtenMessage(nonce), window),
+        'posted to the window by another window',
+        () => toWindow(writtenMessage(), window),
+      ],
+      [
+        'of another type on the port',
+        ({ port }) => port.postMessage({ type: 'knowtis-sandbox:document' }),
       ],
     ])(
-      'ignores a confirmation with %s, so the next two loads still count as before confirmation',
+      'ignores a confirmation %s, so the next two loads still count as before confirmation',
       async (_case, fake) => {
         const port = connected();
-        const { frame, nonce } = await renderAndPost(port, scriptsEnabled);
+        const posted = await renderAndPost(port, scriptsEnabled);
+        const { frame } = posted;
 
-        fake(frame, nonce);
+        fake(posted);
         load(frame);
         expectKept(port, frame);
 
@@ -446,8 +492,7 @@ describe('navigation guard', () => {
       const first = await renderAndPost(port, scriptsEnabled);
       const second = await renderAndPost(port, scriptsEnabled);
 
-      confirm(first.frame, first.nonce);
-      confirm(second.frame, first.nonce);
+      confirm(first);
       load(second.frame);
 
       expectKept(port, second.frame);
@@ -455,9 +500,9 @@ describe('navigation guard', () => {
 
     it('forwards nothing to the app for a confirmation', async () => {
       const port = connected();
-      const { frame, nonce } = await renderAndPost(port, scriptsEnabled);
+      const posted = await renderAndPost(port, scriptsEnabled);
 
-      confirm(frame, nonce);
+      confirm(posted);
 
       expect(received(port)).toEqual([]);
     });

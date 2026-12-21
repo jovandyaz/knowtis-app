@@ -6,6 +6,10 @@
     <script>
       (() => {
         const shim = window.parent;
+        const PORT_PROPERTY = 'knowtisSandboxPort';
+        const apply = Reflect.apply;
+        const defineProperty = Object.defineProperty;
+        const deleteProperty = Reflect.deleteProperty;
         const listen = window.addEventListener.bind(window);
         const unlisten = window.removeEventListener.bind(window);
         const defer = window.setTimeout.bind(window);
@@ -71,18 +75,29 @@
           data !== null &&
           data.type === 'knowtis-sandbox:document' &&
           data.version === 1 &&
-          typeof data.html === 'string' &&
-          typeof data.nonce === 'string';
+          typeof data.html === 'string';
+        // The render's port is the only channel the shim listens on. The frame runtime, the
+        // written document's first script, takes it from the window property and deletes it;
+        // the loader deletes it too, for a render without the runtime.
         const accept = (event) => {
-          const { data } = event;
-          if (event.source !== shim || !isDocumentMessage(data)) {
+          const { data, ports } = event;
+          if (
+            event.source !== shim ||
+            ports.length !== 1 ||
+            !isDocumentMessage(data)
+          ) {
             return;
           }
           unlisten('message', accept);
-          const { html, nonce } = data;
+          const port = ports[0];
+          const send = port.postMessage;
           const confirmWritten = () =>
-            shim.postMessage({ type: 'knowtis-sandbox:written', nonce }, '*');
-          const artifact = withoutBlocked(html);
+            apply(send, port, [{ type: 'knowtis-sandbox:written' }]);
+          const artifact = withoutBlocked(data.html);
+          defineProperty(window, PORT_PROPERTY, {
+            value: port,
+            configurable: true,
+          });
           openDocument();
           listen('load', () => defer(confirmWritten, 0), {
             capture: true,
@@ -90,6 +105,7 @@
           });
           writeDocument(artifact);
           closeDocument();
+          deleteProperty(window, PORT_PROPERTY);
         };
         listen('message', accept);
       })();

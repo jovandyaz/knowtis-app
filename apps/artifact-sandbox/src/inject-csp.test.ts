@@ -4,6 +4,7 @@ import {
   injectCsp,
   injectFrameRuntime,
   injectScriptlessCsp,
+  RUNTIME_PORT_PROPERTY,
 } from './inject-csp';
 
 const FRAME_CSP =
@@ -101,7 +102,7 @@ describe('injectFrameRuntime', () => {
     }
   );
 
-  it('posts nothing until the written document has loaded, then ready, the errors it held, and the document height on every resize', async () => {
+  it('posts nothing until the written document has loaded, then ready, the errors it held, and the document height on every resize, all on the port the loader left it', async () => {
     const frame = document.createElement('iframe');
     document.body.append(frame);
     if (frame.contentWindow === null) {
@@ -119,24 +120,44 @@ describe('injectFrameRuntime', () => {
         observers.push(this);
       }
     }
+    class FakePort {
+      readonly sent: unknown[] = [];
+      postMessage(message: unknown): void {
+        this.sent.push(message);
+      }
+    }
     Reflect.set(child, 'ResizeObserver', FakeResizeObserver);
+    Reflect.set(child, 'MessagePort', FakePort);
     vi.spyOn(
       child.HTMLElement.prototype,
       'getBoundingClientRect'
     ).mockReturnValue(DOMRect.fromRect({ height: 321.4 }));
-    const post = vi.spyOn(child.parent, 'postMessage').mockReturnValue();
+    const toParent = vi.spyOn(child.parent, 'postMessage').mockReturnValue();
+    const port = new FakePort();
+    Object.defineProperty(child, RUNTIME_PORT_PROPERTY, {
+      value: port,
+      configurable: true,
+    });
 
     child.document.open();
-    child.document.write(injectFrameRuntime('<p>x</p>'));
+    child.document.write(
+      injectFrameRuntime(
+        `<p>x</p><script>
+          window.portSeen = ${JSON.stringify(RUNTIME_PORT_PROPERTY)} in window;
+          MessagePort.prototype.postMessage = () => undefined;
+          Reflect.apply = () => undefined;
+        </script>`
+      )
+    );
     child.dispatchEvent(new child.ErrorEvent('error', { message: 'boom' }));
-    expect(post).not.toHaveBeenCalled();
+    expect(port.sent).toEqual([]);
     expect(observers).toHaveLength(0);
     child.document.close();
 
     await vi.waitFor(() =>
-      expect(post.mock.calls).toEqual([
-        [{ type: 'ready' }, '*'],
-        [{ type: 'error', message: 'boom' }, '*'],
+      expect(port.sent).toEqual([
+        { type: 'ready' },
+        { type: 'error', message: 'boom' },
       ])
     );
     const [observer] = observers;
@@ -146,10 +167,12 @@ describe('injectFrameRuntime', () => {
     observer?.callback([], observer);
     child.dispatchEvent(new child.ErrorEvent('error', { message: 'later' }));
 
-    expect(post.mock.calls.slice(2)).toEqual([
-      [{ type: 'resize', height: 322 }, '*'],
-      [{ type: 'error', message: 'later' }, '*'],
+    expect(port.sent.slice(2)).toEqual([
+      { type: 'resize', height: 322 },
+      { type: 'error', message: 'later' },
     ]);
+    expect(Reflect.get(child, 'portSeen')).toBe(false);
+    expect(toParent).not.toHaveBeenCalled();
     frame.remove();
   });
 });
