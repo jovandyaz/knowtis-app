@@ -1,9 +1,13 @@
 const LOCAL_NOTES_ORIGIN = 'http://localhost:4200';
+const CAPACITOR_IOS_ORIGIN = 'capacitor://localhost';
 const WEB_PROTOCOLS: readonly string[] = ['http:', 'https:'];
 
 function toExactOrigin(candidate: string): string {
+  if (candidate === CAPACITOR_IOS_ORIGIN) {
+    return candidate;
+  }
   const invalid = new Error(
-    `VITE_ARTIFACT_PARENT_ORIGINS: "${candidate}" is not an exact http(s) origin such as https://knowtis.app`
+    `VITE_ARTIFACT_PARENT_ORIGINS: "${candidate}" is neither an exact http(s) origin such as https://knowtis.app nor ${CAPACITOR_IOS_ORIGIN}`
   );
   if (!URL.canParse(candidate)) {
     throw invalid;
