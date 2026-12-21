@@ -304,14 +304,18 @@ describe.each([
 
     it('writes each tooltip shortcut in the platform notation', async () => {
       mount(TOOLBAR_FOLD_WIDTHS.early);
+      // Looked up before any focus because focusing changes the DOM, which empties
+      // jsdom's style cache: a later name lookup recomputes every button's styles.
+      const shortcuts = Object.entries(SHORTCUT_HINTS).map(([name, hints]) => ({
+        button: screen.getByRole('button', { name }),
+        tooltip: `${name} (${hints[notation]})`,
+      }));
 
-      for (const [name, hints] of Object.entries(SHORTCUT_HINTS)) {
+      for (const { button, tooltip } of shortcuts) {
         act(() => {
-          screen.getByRole('button', { name }).focus();
+          button.focus();
         });
-        expect(await screen.findByRole('tooltip')).toHaveTextContent(
-          `${name} (${hints[notation]})`
-        );
+        expect(await screen.findByRole('tooltip')).toHaveTextContent(tooltip);
       }
     });
 
