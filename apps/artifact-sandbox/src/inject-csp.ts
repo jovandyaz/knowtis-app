@@ -31,10 +31,10 @@ const PRELUDE_FAILED_MESSAGE =
 
 // The runtime is the written document's first script, so it takes what blocking scripts needs
 // and the port before the prelude or any artifact script can change, fail or read them.
-// Without a port, or with a prelude that fails, the artifact would run uncontained,
-// so a stricter policy stops its scripts.
-// The shim relays nothing before the loader's confirmation, which the loader's
-// load listener queues first, so the runtime holds its reports until a task after load.
+// Without a port, or with a prelude that fails, a stricter policy stops the artifact's scripts.
+// The shim relays nothing before the loader's confirmation, which the loader's load listener
+// queues first, so the runtime holds its reports until a task after load, by the prelude's rule:
+// in a list of object literals, never in an array whose index setters the artifact can own.
 const FRAME_RUNTIME_SCRIPT = `<script>(() => {
   const apply = Reflect.apply;
   const create = Document.prototype.createElement;
@@ -59,14 +59,16 @@ const FRAME_RUNTIME_SCRIPT = `<script>(() => {
   }
   const root = document.documentElement;
   const later = window.setTimeout.bind(window);
-  const held = [];
+  let latestHeld = null;
+  let heldCount = 0;
   let relaying = false;
   const post = (message) => apply(send, port, [message]);
   const report = (message) => {
     if (relaying) {
       post(message);
-    } else if (held.length < ${SANDBOX_MESSAGE_RATE_PER_S}) {
-      held[held.length] = message;
+    } else if (heldCount < ${SANDBOX_MESSAGE_RATE_PER_S}) {
+      latestHeld = { message, earlier: latestHeld };
+      heldCount += 1;
     }
   };
   try {
@@ -81,8 +83,12 @@ const FRAME_RUNTIME_SCRIPT = `<script>(() => {
   addEventListener('load', () => later(() => {
     relaying = true;
     post(${JSON.stringify(READY)});
-    for (let index = 0; index < held.length; index += 1) {
-      post(held[index]);
+    let oldestHeld = null;
+    for (let entry = latestHeld; entry !== null; entry = entry.earlier) {
+      oldestHeld = { message: entry.message, later: oldestHeld };
+    }
+    for (let entry = oldestHeld; entry !== null; entry = entry.later) {
+      post(entry.message);
     }
     new ResizeObserver(() => {
       post({ type: ${JSON.stringify(RESIZE_TYPE)}, height: Math.ceil(root.getBoundingClientRect().height) });
