@@ -234,4 +234,20 @@ describe('refreshSessionTokens with a refresh-token vault', () => {
     expect(post).toHaveBeenCalledOnce();
     expect(vault.write).toHaveBeenCalledOnce();
   });
+
+  it('refuses a rotation whose response carries no refresh token', async () => {
+    vi.stubGlobal('navigator', {});
+    const httpClient = {
+      post: vi.fn().mockResolvedValue({ accessToken: 'new-access' }),
+    } as unknown as IHttpClient;
+    const tokenStorage = createTokenStorage();
+    const vault = createVault();
+
+    await expect(
+      refreshSessionTokens(httpClient, tokenStorage, vault)
+    ).rejects.toThrow('The native session response carried no refresh token');
+
+    expect(vault.write).not.toHaveBeenCalled();
+    expect(tokenStorage.setAccessToken).not.toHaveBeenCalled();
+  });
 });

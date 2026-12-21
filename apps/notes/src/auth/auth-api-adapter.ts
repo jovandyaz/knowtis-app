@@ -14,6 +14,7 @@ import type {
 import {
   classifyRefreshFailure,
   refreshSessionTokens,
+  writeRefreshToken,
   type IHttpClient,
   type RefreshTokenVault,
 } from '@knowtis/api-client';
@@ -70,7 +71,9 @@ export function createAuthApiAdapter(
   }
 
   async function startSession(response: AuthResponse): Promise<void> {
-    await refreshTokenVault?.write(response.tokens.refreshToken);
+    if (refreshTokenVault) {
+      await writeRefreshToken(refreshTokenVault, response.tokens.refreshToken);
+    }
     clearAnonymousSession();
     tokenStorage.setAccessToken(response.tokens.accessToken);
   }

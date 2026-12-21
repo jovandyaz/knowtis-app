@@ -657,6 +657,30 @@ describe('createAuthApiAdapter', () => {
       }
     );
 
+    it.each(['login', 'register'] as const)(
+      '%s refuses a response that carries no refresh token',
+      async (action) => {
+        httpClient.post.mockResolvedValue({
+          user: AUTH_RESPONSE.user,
+          tokens: { accessToken: 'at' },
+        });
+        const adapter = createNativeAdapter();
+
+        await expect(
+          adapter[action]({
+            email: 'a@b.com',
+            name: 'Test',
+            password: 'pass',
+          })
+        ).rejects.toThrow(
+          'The native session response carried no refresh token'
+        );
+
+        expect(refreshTokenVault.write).not.toHaveBeenCalled();
+        expect(tokenStorage.setAccessToken).not.toHaveBeenCalled();
+      }
+    );
+
     it('logout posts the refresh token from the vault, then clears both tokens', async () => {
       httpClient.post.mockResolvedValue(undefined);
       const adapter = createNativeAdapter();

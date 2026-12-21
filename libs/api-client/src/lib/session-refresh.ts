@@ -17,6 +17,19 @@ export interface RefreshTokenVault {
   clear(): Promise<void>;
 }
 
+/** A native response without a refresh token means the server took the cookie
+ *  flow; storing nothing would sign the user out at the next refresh, long
+ *  after the cause, so the response is refused here instead. */
+export async function writeRefreshToken(
+  vault: RefreshTokenVault,
+  refreshToken: string | undefined
+): Promise<void> {
+  if (!refreshToken) {
+    throw new Error('The native session response carried no refresh token');
+  }
+  await vault.write(refreshToken);
+}
+
 /** Runs `task` while holding the cross-tab refresh lock; falls back to a direct
  *  call where the Web Locks API is unavailable. */
 export function withAuthRefreshLock<T>(task: () => Promise<T>): Promise<T> {
@@ -83,7 +96,7 @@ async function rotateVaultTokens(
     }
     throw error;
   }
-  await vault.write(tokens.refreshToken);
+  await writeRefreshToken(vault, tokens.refreshToken);
   tokenStorage.setAccessToken(tokens.accessToken);
   return tokens;
 }

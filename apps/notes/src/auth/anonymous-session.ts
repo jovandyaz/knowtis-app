@@ -9,6 +9,7 @@ import {
   httpClient,
   refreshSessionTokens,
   withAuthRefreshLock,
+  writeRefreshToken,
   type RefreshFailure,
   type RefreshTokenVault,
 } from '@knowtis/api-client';
@@ -68,10 +69,7 @@ export async function createAnonymousSession(
     { skipAuth: true }
   );
   if (refreshTokenVault) {
-    if (!response.refreshToken) {
-      throw new Error('The native anonymous session carried no refresh token');
-    }
-    await refreshTokenVault.write(response.refreshToken);
+    await writeRefreshToken(refreshTokenVault, response.refreshToken);
   }
   tokenStorage.setAccessToken(response.accessToken);
   setAnonymousUser(authStore, response.user.id, response.user.name);
