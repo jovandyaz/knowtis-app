@@ -67,6 +67,7 @@ jobs:
       notes_affected: ${{ steps.affected.outputs.notes }}
       mcp_affected: ${{ steps.affected.outputs.mcp }}
       backoffice_affected: ${{ steps.affected.outputs.backoffice }}
+      artifact_sandbox_affected: ${{ steps.affected.outputs.artifact_sandbox }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -132,7 +133,7 @@ jobs:
         id: affected
         run: |
           affected="$(npx nx show projects --affected)"
-          for project in api notes mcp backoffice notes-e2e; do
+          for project in api notes mcp backoffice artifact-sandbox notes-e2e; do
             if printf '%s\n' "$affected" | grep -qx "$project"; then value=true; else value=false; fi
             echo "${project//-/_}=$value" >> "$GITHUB_OUTPUT"
           done
@@ -240,6 +241,63 @@ jobs:
 
       - name: Deploy
         run: pnpm dlx "vercel@$VERCEL_CLI_VERSION" deploy --prebuilt --prod --local-config=apps/backoffice/vercel.json --token="$VERCEL_TOKEN"
+
+  deploy-artifact-sandbox:
+    name: Deploy Artifact Sandbox to Vercel
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [ci]
+    if: |
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'push' &&
+      needs.ci.outputs.artifact_sandbox_affected == 'true'
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID_USERCONTENT }}
+      SANDBOX_ORIGIN: https://knowtis-usercontent.vercel.app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: 'pnpm'
+
+      - name: Pull Vercel environment
+        run: pnpm dlx "vercel@$VERCEL_CLI_VERSION" pull --yes --environment=production --token="$VERCEL_TOKEN"
+
+      - name: Build
+        run: pnpm dlx "vercel@$VERCEL_CLI_VERSION" build --prod --local-config=apps/artifact-sandbox/vercel.json --token="$VERCEL_TOKEN"
+
+      - name: Deploy
+        run: pnpm dlx "vercel@$VERCEL_CLI_VERSION" deploy --prebuilt --prod --local-config=apps/artifact-sandbox/vercel.json --token="$VERCEL_TOKEN"
+
+      - name: Check every page answers with one policy that admits both parents
+        run: |
+          for page in frame child scriptless; do
+            headers="$(curl -sfI "$SANDBOX_ORIGIN/v1/$page.html")" || {
+              echo "::error::$SANDBOX_ORIGIN/v1/$page.html did not answer 200; check Deployment Protection."
+              exit 1
+            }
+            headers="${headers//$'\r'/}"
+            policies="$(grep -i '^content-security-policy:' <<<"$headers" || true)"
+            ancestors="$(grep -io 'frame-ancestors[^;]*' <<<"$policies" || true)"
+            if [ -z "$policies" ] || [ "$(wc -l <<<"$policies")" -ne 1 ] ||
+              ! grep -qE '[[:space:]]https://knowtis\.app([[:space:]]|$)' <<<"$ancestors" ||
+              ! grep -qE '[[:space:]]capacitor://localhost([[:space:]]|$)' <<<"$ancestors"; then
+              echo "::error::$page.html must carry exactly one Content-Security-Policy whose frame-ancestors admits https://knowtis.app and capacitor://localhost."
+              exit 1
+            fi
+            grep -qi '^cache-control:.*no-store' <<<"$headers" || {
+              echo "::error::$page.html must answer with Cache-Control: no-store."
+              exit 1
+            }
+          done
 
   deploy:
     name: Deploy API to Railway
