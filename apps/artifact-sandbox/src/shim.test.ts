@@ -507,6 +507,21 @@ describe('navigation guard', () => {
       expectNavigatedAway(port, posted);
     });
 
+    it('removes the child when the artifact navigates after its write but before its loader confirms, and relays nothing a later confirmation would have opened', async () => {
+      const port = connected();
+      const posted = await renderAndPost(port, scriptsEnabled);
+      const { frame } = posted;
+
+      load(frame);
+      load(frame);
+      expectNavigatedAway(port, posted);
+
+      confirm(posted);
+      posted.port.postMessage({ type: 'resize', height: 10 });
+      expect(received(port)).toEqual([]);
+      expect(frame.isConnected).toBe(false);
+    });
+
     it.each<[string, (posted: PostedRender) => void]>([
       [
         'posted to the window by the child',
