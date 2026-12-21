@@ -75,14 +75,13 @@ The sandbox origin is configuration on the app side: `VITE_ARTIFACT_SANDBOX_ORIG
 - `pnpm nx test artifact-sandbox`, `pnpm nx lint artifact-sandbox`, `pnpm nx build artifact-sandbox`.
 - Pointing a local notes app at it needs a sandbox on another site, which `SandboxedHtmlFrame` checks: serve one on `localhost` and the other on `127.0.0.1`, as the canary does.
 
-## Deploying (owner)
+## Deploying
 
-CI builds and tests this app but never deploys it, and agents neither link nor deploy it. The Vercel project already exists: `knowtis-usercontent` in the `startrupers` team, empty and without a Git connection. Deploys are manual, so merging a change leaves production on the previous build:
+CI's `deploy-artifact-sandbox` job ships this app to the Vercel project `knowtis-usercontent` (team `startrupers`) on every push to `main` that affects it, including changes to `packages/shared/types/src/lib/artifact-sandbox.types.ts` through the Nx graph, then checks that each page answers with one policy that admits `https://knowtis.app`. The project has no Git connection, so CI is its only writer.
 
-- Any change under `apps/artifact-sandbox/` or to `packages/shared/types/src/lib/artifact-sandbox.types.ts` needs a redeploy of `knowtis-usercontent` with the steps below.
-- A breaking protocol change ships as a new `/v2/` path beside `/v1/`, in the same deploy, and the app moves to it; `/v1/` never changes incompatibly, since an app build that is still deployed or cached keeps speaking it.
+- A breaking protocol change ships as a new `/v2/` path beside `/v1/`, in the same change, and the app moves to it; `/v1/` never changes incompatibly, since an app build that is still live or cached keeps speaking it.
 
-The steps:
+The steps below are the by-hand path, for a rollback or when CI is unavailable:
 
 1. Set the production variable `VITE_ARTIFACT_PARENT_ORIGINS=https://knowtis.app,capacitor://localhost` on the project: the web app and the Capacitor iOS app. Keep its Root Directory at the repository root: `vercel.json` builds with `pnpm nx build artifact-sandbox` and serves `dist/apps/artifact-sandbox`. Leave Git unconnected; `vercel.json` also sets `git.deploymentEnabled: false`.
 2. In a fresh clone (`vercel pull` writes `.vercel/` at the repository root, where the notes project is linked), set `VERCEL_ORG_ID` to the ID of the `startrupers` team (`team_…`) and `VERCEL_PROJECT_ID` to the ID of the `knowtis-usercontent` project (`prj_…`). These are IDs, not names: both appear in the project settings, and as `orgId` and `projectId` in `.vercel/project.json` after `vercel link` in that fresh clone. Then:
