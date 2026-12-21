@@ -56,6 +56,9 @@ importers:
       '@ai-sdk/openai':
         specifier: ^4.0.135
         version: 4.0.135(zod@4.6.7)
+      '@capacitor/core':
+        specifier: 9.2.0
+        version: 9.2.0
       '@casl/ability':
         specifier: ^6.8.0
         version: 6.8.1
@@ -233,6 +236,9 @@ importers:
       cache-manager:
         specifier: ^7.2.8
         version: 7.2.8
+      capacitor-secure-storage-plugin:
+        specifier: 0.15.0
+        version: 0.15.0(@capacitor/core@9.2.0)
       class-transformer:
         specifier: ^0.5.1
         version: 0.5.1
@@ -2102,6 +2108,9 @@ packages:
 
   '@cacheable/utils@2.3.4':
     resolution: {integrity: sha512-knwKUJEYgIfwShABS1BX6JyJJTglAFcEU7EXqzTdiGCXur4voqkiJkdgZIQtWNFhynzDWERcTYv/sETMu3uJWA==}
+
+  '@capacitor/core@9.2.0':
+    resolution: {integrity: sha512-9vQsUqeDrHHhfZPcqbgcg2X/0QEy3rzIlt6UxL2ozgSnET3ELJBDxJedMl9bHyfeCrOnEmdYBLDyuGPgEVUiWA==}
 
   '@casl/ability@6.8.1':
     resolution: {integrity: sha512-VX5DD1JbSP/DdewZnNwXXaCzve+0pLe14mcUj2l93CdOFAQUT/ylAptNqxf3Wc/jlsuSanAgXza4Z1Iq23dzpQ==}
@@ -9053,6 +9062,11 @@ packages:
 
   caniuse-lite@1.0.30001793:
     resolution: {integrity: sha512-iwSsYWaCOoh26cV8NwNRViHlrfUvYsHDfRVcbtmw0Kg6PJIZZXwMkj1442FYLBGkeUf1juAsU3DTfxW579mrPA==}
+
+  capacitor-secure-storage-plugin@0.15.0:
+    resolution: {integrity: sha512-GvS6eKR5BM7ZtiHv1ajncgCdwSTlWk1yZWZqJDbX0PcNdYHXU5H2DwmKzX9wE35RvcgtQtyxfuUU0nxOYGHpDg==}
+    peerDependencies:
+      '@capacitor/core': '>=9.0.0'
 
   caseless@0.12.0:
     resolution: {integrity: sha512-4tYFyifaFfGacoiObjJegolkwSU4xQNGbVgUiNYVUxbQ2x2lUsFvY4hVgVzGiIe6WLOPqycWXA40l+PWsxthUw==}
@@ -18383,6 +18397,10 @@ snapshots:
       hashery: 1.4.0
       keyv: 5.6.0
 
+  '@capacitor/core@9.2.0':
+    dependencies:
+      tslib: 2.8.1
+
   '@casl/ability@6.8.1':
     dependencies:
       '@ucast/mongo2js': 1.4.1
@@ -25875,6 +25893,10 @@ snapshots:
       lodash.uniq: 4.5.0
 
   caniuse-lite@1.0.30001793: {}
+
+  capacitor-secure-storage-plugin@0.15.0(@capacitor/core@9.2.0):
+    dependencies:
+      '@capacitor/core': 9.2.0
 
   caseless@0.12.0: {}
 

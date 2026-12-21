@@ -10,6 +10,7 @@ import {
   refreshSessionTokens,
   withAuthRefreshLock,
   type RefreshFailure,
+  type RefreshTokenVault,
 } from '@knowtis/api-client';
 import { safeLocalStorage } from '@knowtis/shared-util';
 
@@ -25,6 +26,7 @@ interface StoredAnonymousMarker {
 export interface AnonymousSessionResponse {
   user: { id: string; name: string; isAnonymous: boolean };
   accessToken: string;
+  refreshToken?: string;
 }
 
 type RestoreOutcome = 'restored' | RefreshFailure;
@@ -52,10 +54,12 @@ function setAnonymousUser(
 
 /** Single source of truth for creating a fresh anonymous session via the server.
  *  Only a non-sensitive continuity marker is persisted — the access token stays
- *  in memory and the refresh token lives in the HttpOnly cookie. */
+ *  in memory and the refresh token lives in the HttpOnly cookie, or in the
+ *  vault when the native app gets it in the body. */
 export async function createAnonymousSession(
   tokenStorage: TokenStorage,
   authStore: AuthStoreInstance,
+  refreshTokenVault?: RefreshTokenVault,
   legacyToken?: string
 ): Promise<AnonymousSessionResponse> {
   const response = await httpClient.post<AnonymousSessionResponse>(
@@ -63,6 +67,12 @@ export async function createAnonymousSession(
     legacyToken ? { anonymousToken: legacyToken } : {},
     { skipAuth: true }
   );
+  if (refreshTokenVault) {
+    if (!response.refreshToken) {
+      throw new Error('The native anonymous session carried no refresh token');
+    }
+    await refreshTokenVault.write(response.refreshToken);
+  }
   tokenStorage.setAccessToken(response.accessToken);
   setAnonymousUser(authStore, response.user.id, response.user.name);
   persistAnonymousMarker(response.user.id);
@@ -73,7 +83,8 @@ export async function createAnonymousSession(
  *  persisted snapshot was a registered user (avoids silent demotion). */
 export async function initAnonymousSession(
   tokenStorage: TokenStorage,
-  authStore: AuthStoreInstance
+  authStore: AuthStoreInstance,
+  refreshTokenVault?: RefreshTokenVault
 ): Promise<void> {
   const { isAuthenticated, user } = authStore.getState();
 
@@ -86,9 +97,19 @@ export async function initAnonymousSession(
     const legacyToken = stored.legacyAccessToken;
     const outcome = legacyToken
       ? await withAuthRefreshLock(() =>
-          migrateLegacySession(legacyToken, tokenStorage, authStore)
+          migrateLegacySession(
+            legacyToken,
+            tokenStorage,
+            authStore,
+            refreshTokenVault
+          )
         )
-      : await restoreSessionViaRefresh(stored, tokenStorage, authStore);
+      : await restoreSessionViaRefresh(
+          stored,
+          tokenStorage,
+          authStore,
+          refreshTokenVault
+        );
     if (outcome === 'restored') {
       return;
     }
@@ -109,7 +130,7 @@ export async function initAnonymousSession(
   }
 
   try {
-    await createAnonymousSession(tokenStorage, authStore);
+    await createAnonymousSession(tokenStorage, authStore, refreshTokenVault);
   } catch (error) {
     console.warn('[AnonymousSession] Failed to create session:', error);
     authStore.getState().setLoading(false);
@@ -119,10 +140,16 @@ export async function initAnonymousSession(
 async function migrateLegacySession(
   legacyToken: string,
   tokenStorage: TokenStorage,
-  authStore: AuthStoreInstance
+  authStore: AuthStoreInstance,
+  refreshTokenVault: RefreshTokenVault | undefined
 ): Promise<RestoreOutcome> {
   try {
-    await createAnonymousSession(tokenStorage, authStore, legacyToken);
+    await createAnonymousSession(
+      tokenStorage,
+      authStore,
+      refreshTokenVault,
+      legacyToken
+    );
     return 'restored';
   } catch (error) {
     console.warn('[AnonymousSession] Legacy session migration failed:', error);
@@ -133,10 +160,11 @@ async function migrateLegacySession(
 async function restoreSessionViaRefresh(
   marker: StoredAnonymousMarker,
   tokenStorage: TokenStorage,
-  authStore: AuthStoreInstance
+  authStore: AuthStoreInstance,
+  refreshTokenVault: RefreshTokenVault | undefined
 ): Promise<RestoreOutcome> {
   try {
-    await refreshSessionTokens(httpClient, tokenStorage);
+    await refreshSessionTokens(httpClient, tokenStorage, refreshTokenVault);
     if (!authStore.getState().isAuthenticated) {
       setAnonymousUser(authStore, marker.userId);
     }

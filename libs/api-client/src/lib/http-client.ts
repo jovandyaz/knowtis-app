@@ -135,6 +135,7 @@ export interface TokenProvider {
 export interface IHttpClient {
   setTokenProvider(provider: TokenProvider): void;
   setRefreshTokenCallback(callback: TokenRefreshCallback): void;
+  setDefaultHeaders(headers: Record<string, string>): void;
   request<T>(
     method: RequestMethod,
     endpoint: string,
@@ -169,6 +170,7 @@ export class HttpClient implements IHttpClient {
   };
   private isRefreshing = false;
   private refreshPromise: Promise<string | null> | null = null;
+  private defaultHeaders: Record<string, string> = {};
 
   constructor(config: Partial<ApiClientConfig> = {}) {
     this.config = { ...DEFAULT_API_CONFIG, ...config };
@@ -180,6 +182,10 @@ export class HttpClient implements IHttpClient {
 
   setRefreshTokenCallback(callback: TokenRefreshCallback): void {
     this.refreshTokenCallback = callback;
+  }
+
+  setDefaultHeaders(headers: Record<string, string>): void {
+    this.defaultHeaders = { ...headers };
   }
 
   private handleAuthFailure(): void {
@@ -201,6 +207,7 @@ export class HttpClient implements IHttpClient {
     const headers: Record<string, string> = {
       ...(!isFormData && { 'Content-Type': 'application/json' }),
       'Accept-Language': locale,
+      ...this.defaultHeaders,
       ...options.headers,
     };
 

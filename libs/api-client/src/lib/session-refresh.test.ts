@@ -1,13 +1,33 @@
 import type { TokenStorage } from '@jovandyaz/auth-react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { IHttpClient } from './http-client';
-import { refreshSessionTokens } from './session-refresh';
+import { ApiClientError, type IHttpClient } from './http-client';
+import { classifyRefreshFailure } from './refresh-failure';
+import {
+  refreshSessionTokens,
+  type RefreshTokenVault,
+} from './session-refresh';
 
 function createHttpClient(accessToken = 'new-access') {
   return {
     post: vi.fn().mockResolvedValue({ accessToken, refreshToken: 'rt' }),
   } as unknown as IHttpClient;
+}
+
+function createVault(stored: string | null = 'stored-rt') {
+  return {
+    read: vi.fn<RefreshTokenVault['read']>().mockResolvedValue(stored),
+    write: vi.fn<RefreshTokenVault['write']>().mockResolvedValue(undefined),
+    clear: vi.fn<RefreshTokenVault['clear']>().mockResolvedValue(undefined),
+  };
+}
+
+function rotatingHttpClient() {
+  const post = vi.fn().mockResolvedValue({
+    accessToken: 'new-access',
+    refreshToken: 'rotated-rt',
+  });
+  return { client: { post } as unknown as IHttpClient, post };
 }
 
 function createTokenStorage() {
@@ -72,5 +92,146 @@ describe('refreshSessionTokens', () => {
 
     expect(httpClient.post).toHaveBeenCalledTimes(1);
     expect(first).toBe(second);
+  });
+});
+
+describe('refreshSessionTokens with a refresh-token vault', () => {
+  it("posts the vault's refresh token in the body", async () => {
+    vi.stubGlobal('navigator', {});
+    const { client, post } = rotatingHttpClient();
+    const tokenStorage = createTokenStorage();
+
+    await refreshSessionTokens(client, tokenStorage, createVault('stored-rt'));
+
+    expect(post).toHaveBeenCalledWith(
+      '/auth/refresh',
+      { refreshToken: 'stored-rt' },
+      { skipAuth: true }
+    );
+    expect(tokenStorage.setAccessToken).toHaveBeenCalledWith('new-access');
+  });
+
+  it('writes the rotated token before resolving', async () => {
+    vi.stubGlobal('navigator', {});
+    const { client } = rotatingHttpClient();
+    const vault = createVault();
+    let finishWrite: () => void = () => undefined;
+    vault.write.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishWrite = resolve;
+        })
+    );
+    let resolved = false;
+
+    const refresh = refreshSessionTokens(
+      client,
+      createTokenStorage(),
+      vault
+    ).then((tokens) => {
+      resolved = true;
+      return tokens;
+    });
+    await vi.waitFor(() => {
+      expect(vault.write).toHaveBeenCalledWith('rotated-rt');
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(resolved).toBe(false);
+    finishWrite();
+    await expect(refresh).resolves.toMatchObject({
+      refreshToken: 'rotated-rt',
+    });
+  });
+
+  it('rejects like the web path, without a request, when the vault is empty', async () => {
+    vi.stubGlobal('navigator', {});
+    const { client, post } = rotatingHttpClient();
+    const vault = createVault(null);
+
+    const failure = await refreshSessionTokens(
+      client,
+      createTokenStorage(),
+      vault
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ApiClientError);
+    expect(failure).toMatchObject({ status: 400 });
+    expect(classifyRefreshFailure(failure)).toBe('rejected');
+    expect(post).not.toHaveBeenCalled();
+    expect(vault.write).not.toHaveBeenCalled();
+  });
+
+  it.each(['INVALID_REFRESH_TOKEN', 'SESSION_EXPIRED', 'TOKEN_REUSE_DETECTED'])(
+    'clears the vault when the refresh is rejected with %s',
+    async (code) => {
+      vi.stubGlobal('navigator', {});
+      const rejection = new ApiClientError('Unauthorized', 401, code);
+      const httpClient = {
+        post: vi.fn().mockRejectedValue(rejection),
+      } as unknown as IHttpClient;
+      const vault = createVault();
+
+      await expect(
+        refreshSessionTokens(httpClient, createTokenStorage(), vault)
+      ).rejects.toBe(rejection);
+
+      expect(vault.clear).toHaveBeenCalledOnce();
+      expect(vault.write).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['a server error', new ApiClientError('Boom', 503)],
+    ['a network failure', new ApiClientError('Network error', 0)],
+  ])('keeps the vault when the refresh meets %s', async (_label, failure) => {
+    vi.stubGlobal('navigator', {});
+    const httpClient = {
+      post: vi.fn().mockRejectedValue(failure),
+    } as unknown as IHttpClient;
+    const vault = createVault();
+
+    await expect(
+      refreshSessionTokens(httpClient, createTokenStorage(), vault)
+    ).rejects.toBe(failure);
+
+    expect(vault.clear).not.toHaveBeenCalled();
+    expect(vault.write).not.toHaveBeenCalled();
+  });
+
+  it('keeps the vault and sends nothing when the Keychain cannot be read', async () => {
+    vi.stubGlobal('navigator', {});
+    const { client, post } = rotatingHttpClient();
+    const vault = createVault();
+    const keychainFailure = new Error('Keychain error -25308');
+    vault.read.mockRejectedValue(keychainFailure);
+
+    const failure = await refreshSessionTokens(
+      client,
+      createTokenStorage(),
+      vault
+    ).catch((error: unknown) => error);
+
+    expect(failure).toBe(keychainFailure);
+    expect(classifyRefreshFailure(failure)).toBe('unavailable');
+    expect(post).not.toHaveBeenCalled();
+    expect(vault.clear).not.toHaveBeenCalled();
+  });
+
+  it('sends the stored token once when two refreshes overlap', async () => {
+    vi.stubGlobal('navigator', {});
+    const { client, post } = rotatingHttpClient();
+    const vault = createVault();
+    const tokenStorage = createTokenStorage();
+
+    const [first, second] = await Promise.all([
+      refreshSessionTokens(client, tokenStorage, vault),
+      refreshSessionTokens(client, tokenStorage, vault),
+    ]);
+
+    expect(first).toBe(second);
+    expect(vault.read).toHaveBeenCalledOnce();
+    expect(post).toHaveBeenCalledOnce();
+    expect(vault.write).toHaveBeenCalledOnce();
   });
 });

@@ -2,7 +2,11 @@ import { refuseStorage } from '@/test/refuse-storage';
 import type { AuthStoreInstance, TokenStorage } from '@jovandyaz/auth-react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ApiClientError, httpClient } from '@knowtis/api-client';
+import {
+  ApiClientError,
+  httpClient,
+  type RefreshTokenVault,
+} from '@knowtis/api-client';
 
 import { initAnonymousSession } from '../anonymous-session';
 import { ANON_STORAGE_KEY, AUTH_STORAGE_KEY } from '../constants';
@@ -572,5 +576,87 @@ describe('initAnonymousSession — demotion guard', () => {
       expect.anything(),
       expect.anything()
     );
+  });
+});
+
+describe('initAnonymousSession with a refresh-token vault', () => {
+  function createMockVault(stored: string | null = null) {
+    return {
+      read: vi.fn<RefreshTokenVault['read']>().mockResolvedValue(stored),
+      write: vi.fn<RefreshTokenVault['write']>().mockResolvedValue(undefined),
+      clear: vi.fn<RefreshTokenVault['clear']>().mockResolvedValue(undefined),
+    };
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    vi.clearAllMocks();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  it('writes the refresh token of a new native session to the vault', async () => {
+    vi.mocked(httpClient.post).mockResolvedValue({
+      user: { id: 'new-anon', name: 'Anonymous', isAnonymous: true },
+      accessToken: 'new-at',
+      refreshToken: 'anon-rt',
+    });
+    const vault = createMockVault();
+    const { store } = createMockAuthStore();
+    const tokenStorage = createMockTokenStorage();
+
+    await initAnonymousSession(tokenStorage, store, vault);
+
+    expect(vault.write).toHaveBeenCalledWith('anon-rt');
+    expect(tokenStorage.setAccessToken).toHaveBeenCalledWith('new-at');
+  });
+
+  it('restores a stored native session with the token from the vault', async () => {
+    localStorage.setItem(
+      ANON_STORAGE_KEY,
+      JSON.stringify({
+        userId: 'existing-anon',
+        expiresAt: Date.now() + 60_000,
+      })
+    );
+    vi.mocked(httpClient.post).mockResolvedValue({
+      accessToken: 'refreshed-at',
+      refreshToken: 'rotated-rt',
+    });
+    const vault = createMockVault('stored-rt');
+    const { store, state } = createMockAuthStore();
+
+    await initAnonymousSession(createMockTokenStorage(), store, vault);
+
+    expect(vi.mocked(httpClient.post)).toHaveBeenCalledWith(
+      '/auth/refresh',
+      { refreshToken: 'stored-rt' },
+      { skipAuth: true }
+    );
+    expect(vault.write).toHaveBeenCalledWith('rotated-rt');
+    expect(state.setUser).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'existing-anon', isAnonymous: true })
+    );
+  });
+
+  it('starts no session when a native response carries no refresh token', async () => {
+    vi.mocked(httpClient.post).mockResolvedValue({
+      user: { id: 'new-anon', name: 'Anonymous', isAnonymous: true },
+      accessToken: 'new-at',
+    });
+    const vault = createMockVault();
+    const { store, state } = createMockAuthStore();
+    const tokenStorage = createMockTokenStorage();
+
+    await initAnonymousSession(tokenStorage, store, vault);
+
+    expect(vault.write).not.toHaveBeenCalled();
+    expect(tokenStorage.setAccessToken).not.toHaveBeenCalled();
+    expect(state.setUser).not.toHaveBeenCalled();
+    expect(state.setLoading).toHaveBeenCalledWith(false);
   });
 });
