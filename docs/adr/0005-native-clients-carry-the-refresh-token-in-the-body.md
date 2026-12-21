@@ -14,7 +14,7 @@ The Capacitor iOS app cannot use that cookie. Its WKWebView loads the bundle fro
 
 The API returns the refresh token in the response body, and reads it from the request body, only for a native request: `Knowtis-Client: ios` and `Origin: capacitor://localhost` must arrive together, both exact (no trimming or case folding). The browser sets `Origin` itself, so a web page that sends the header still gets the web flow. Detail and routes: [AUTH.md, Native clients](../AUTH.md#native-clients).
 
-- The app stores the refresh token only in the iOS Keychain, through a native plugin. The access token stays in memory.
+- The app persists the refresh token only in the iOS Keychain, through a native plugin. Script still holds it in memory: it arrives in each auth response body, and the auth adapter returns that response, token included, to its callers. The access token stays in memory.
 - A registered user's native session lives 30 days idle, renewed by each refresh, and at most 90 days from the start of its family. A guest's native session has the idle window only: a guest has no credential to sign back in with, so the cap would end its identity and, once the guest cleanup runs, delete its notes.
 - Each refresh rotates the token, and reuse of a rotated token after a 30-second grace window revokes the token's family.
 - Every native auth response carries `Cache-Control: no-store`.
@@ -52,5 +52,5 @@ Checked 2026-12-21.
 - RFC 9700, OAuth 2.0 Security Best Current Practice: §2.2.2, refresh tokens for public clients must be sender-constrained or rotated, met here by rotation with family revocation; §4.14.2, strict rotation, from which the grace window deviates.
 - RFC 6749 §5.1: `Cache-Control: no-store` on token responses, met on every native route.
 - RFC 8252, OAuth 2.0 for Native Apps: §7.1, private-use URI scheme redirects; §8.4 to §8.6, native apps are public clients. It does not apply directly, since there is no authorization request to a separate server.
-- OWASP ASVS 5.0: 10.4.5 (L1), rotation accepted for L1 and L2 applications; 10.4.8 (L2), absolute refresh token expiration, met for registered native sessions and not for guests or the web.
+- OWASP ASVS 5.0: 10.4.5 (L1), rotation accepted for L1 and L2 applications provided each refresh token is invalidated after use, which the grace window relaxes; 10.4.8 (L2), absolute refresh token expiration, met for registered native sessions and not for guests or the web.
 - IETF draft-ietf-oauth-first-party-apps-04, OAuth 2.0 for First-Party Applications: §9.1 lets a first-party app collect credentials itself; §9.5 says its tokens SHOULD be sender-constrained, the one recommendation this design does not follow.
