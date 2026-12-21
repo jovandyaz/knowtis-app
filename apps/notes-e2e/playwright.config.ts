@@ -14,7 +14,7 @@ export default defineConfig({
   maxFailures: 1,
   forbidOnly: true,
   timeout: 120_000,
-  globalTimeout: 10 * 60_000,
+  globalTimeout: 25 * 60_000,
   expect: { timeout: 10_000 },
   reporter: [
     ['list'],
@@ -39,6 +39,11 @@ export default defineConfig({
         ...devices['Desktop Chrome'],
         channel: process.env['SHARING_E2E_BROWSER_CHANNEL'],
       },
+    },
+    {
+      name: 'chromium-full',
+      testMatch: SANDBOX_CANARY_SPEC,
+      use: { ...devices['Desktop Chrome'], channel: 'chromium' },
     },
     {
       name: 'firefox',

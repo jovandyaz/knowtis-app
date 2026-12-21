@@ -144,7 +144,7 @@ jobs:
 
       - name: Sharing and sandbox acceptance against production builds
         if: steps.affected.outputs.notes_e2e == 'true'
-        timeout-minutes: 15
+        timeout-minutes: 30
         # Own Compose project and ports; setup strips inherited service credentials.
         run: npx nx e2e notes-e2e
 

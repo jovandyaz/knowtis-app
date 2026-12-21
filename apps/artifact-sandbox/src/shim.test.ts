@@ -6,12 +6,18 @@ import {
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type {
-  SandboxConnectMessage,
-  SandboxHostMessage,
+import {
+  SANDBOX_PROBE_TIMEOUT_MS,
+  type SandboxConnectMessage,
+  type SandboxHostMessage,
 } from '@knowtis/shared-types';
 
-import { childDocumentMessage, writtenMessage } from './bridge-protocol';
+import {
+  aliveMessage,
+  childDocumentMessage,
+  probeMessage,
+  writtenMessage,
+} from './bridge-protocol';
 import { injectFrameRuntime, injectScriptlessCsp } from './inject-csp';
 import { parseParentOrigins } from './parent-origins';
 import { CHILD_PAGE_PATHS, startShim, type Shim } from './shim';
@@ -28,11 +34,48 @@ const PAGE_KINDS: [string, string, boolean, (html: string) => string][] = [
   ['scripts off', CHILD_PAGE_PATHS.scriptless, false, injectScriptlessCsp],
 ];
 
+interface Timer {
+  due: number;
+  callback: () => void;
+}
+
 let shim: Shim | undefined;
 let clock = 0;
 let lastSequence = 0;
+let lastTimer = 0;
+const timers = new Map<number, Timer>();
 const openPorts: NodeMessagePort[] = [];
 const childChannels: SyncChannel[] = [];
+
+function setTimer(callback: () => void, delayMs: number): number {
+  lastTimer += 1;
+  timers.set(lastTimer, { due: clock + delayMs, callback });
+  return lastTimer;
+}
+
+function clearTimer(timer: number): void {
+  timers.delete(timer);
+}
+
+function advance(ms: number): void {
+  clock += ms;
+  for (const [timer, { due, callback }] of timers) {
+    if (due <= clock) {
+      timers.delete(timer);
+      callback();
+    }
+  }
+}
+
+function startTestShim(parentOrigins: readonly string[]): Shim {
+  return startShim({
+    window,
+    parentOrigins,
+    now: () => clock,
+    setTimer,
+    clearTimer,
+  });
+}
 
 // The shim's channel to each child, delivered synchronously so that a message
 // and a load interleave exactly as a test orders them.
@@ -189,6 +232,10 @@ function confirm({ port }: PostedRender): void {
   port.postMessage(writtenMessage());
 }
 
+function answer({ port }: PostedRender): void {
+  port.postMessage(aliveMessage());
+}
+
 async function confirmedRender(
   port: NodeMessagePort,
   scriptsEnabled = true
@@ -202,15 +249,13 @@ beforeEach(() => {
   vi.stubGlobal('MessageChannel', SyncChannel);
   clock = 0;
   lastSequence = 0;
-  shim = startShim({
-    window,
-    parentOrigins: [PARENT_ORIGIN],
-    now: () => clock,
-  });
+  lastTimer = 0;
+  shim = startTestShim([PARENT_ORIGIN]);
 });
 
 afterEach(() => {
   shim?.dispose();
+  timers.clear();
   vi.unstubAllGlobals();
   childChannels.splice(0);
   for (const port of openPorts.splice(0)) {
@@ -239,13 +284,9 @@ describe('connect handshake', () => {
 
   it('answers ready over the transferred port to a connect from the Capacitor iOS app when the build lists it', () => {
     shim?.dispose();
-    shim = startShim({
-      window,
-      parentOrigins: parseParentOrigins(
-        `${PARENT_ORIGIN},${CAPACITOR_IOS_ORIGIN}`
-      ),
-      now: () => clock,
-    });
+    shim = startTestShim(
+      parseParentOrigins(`${PARENT_ORIGIN},${CAPACITOR_IOS_ORIGIN}`)
+    );
 
     expect(received(connect({ origin: CAPACITOR_IOS_ORIGIN }))).toEqual([
       { type: 'ready' },
@@ -440,17 +481,29 @@ describe('messages from the child', () => {
       ]);
     });
 
-    it('relays nothing more from a frame once a load after its confirmation removed it', async () => {
+    it('relays nothing more from a frame once a load that no one answered removed it', async () => {
       const port = connected();
       const posted = await confirmedRender(port, scriptsEnabled);
 
       load(posted.frame);
+      advance(SANDBOX_PROBE_TIMEOUT_MS);
       posted.port.postMessage({ type: 'resize', height: 10 });
       toWindow({ type: 'error', message: 'after' }, childWindow(posted.frame));
 
       expect(received(port)).toEqual([
         { type: 'navigated-away', sequence: posted.sequence },
       ]);
+    });
+
+    it("does not take a replaced child's confirmation for the current child's", async () => {
+      const port = connected();
+      const first = await renderAndPost(port, scriptsEnabled);
+      const second = await renderAndPost(port, scriptsEnabled);
+
+      confirm(first);
+      second.port.postMessage({ type: 'resize', height: 10 });
+
+      expect(received(port)).toEqual([]);
     });
   });
 });
@@ -470,103 +523,222 @@ describe('navigation guard', () => {
   }
 
   describe.each(PAGE_KINDS)('%s', (_kind, _path, scriptsEnabled) => {
-    it('keeps the child through the load of its write, which precedes the confirmation, and removes it on any load after the confirmation', async () => {
+    it.each<[string, (posted: PostedRender) => void]>([
+      [
+        'the load of its write comes before the confirmation and is answered',
+        (posted) => {
+          load(posted.frame);
+          answer(posted);
+          confirm(posted);
+        },
+      ],
+      [
+        'the load of its write comes after the confirmation, as full Chromium delivers it from an out-of-process child, and is answered',
+        (posted) => {
+          confirm(posted);
+          load(posted.frame);
+          answer(posted);
+        },
+      ],
+      ['its write fires no load', (posted) => confirm(posted)],
+      [
+        'the answer arrives just before the deadline',
+        (posted) => {
+          confirm(posted);
+          load(posted.frame);
+          advance(SANDBOX_PROBE_TIMEOUT_MS - 1);
+          answer(posted);
+        },
+      ],
+      [
+        'every load after the first is answered, whatever their order with the confirmation',
+        (posted) => {
+          load(posted.frame);
+          confirm(posted);
+          load(posted.frame);
+          answer(posted);
+          answer(posted);
+        },
+      ],
+    ])(
+      'keeps the child, with nothing reported past the deadline, when %s',
+      async (_case, events) => {
+        const port = connected();
+        const posted = await renderAndPost(port, scriptsEnabled);
+
+        events(posted);
+        advance(SANDBOX_PROBE_TIMEOUT_MS);
+
+        expectKept(port, posted.frame);
+      }
+    );
+
+    it("asks on the render's port, never through the child's window, once for each load after the first", async () => {
       const port = connected();
       const posted = await renderAndPost(port, scriptsEnabled);
-      const { frame } = posted;
+      const postToChild = vi
+        .spyOn(childWindow(posted.frame), 'postMessage')
+        .mockClear();
+      const asked = vi.fn<(event: MessageEvent) => void>();
+      posted.port.onmessage = asked;
 
-      load(frame);
+      load(posted.frame);
+      load(posted.frame);
+
+      expect(postToChild).not.toHaveBeenCalled();
+      expect(asked.mock.calls.map(([event]) => event.data)).toEqual([
+        probeMessage(),
+        probeMessage(),
+      ]);
+    });
+
+    it('removes the child and reports it at the deadline when no one answers a load after the confirmation', async () => {
+      const port = connected();
+      const posted = await renderAndPost(port, scriptsEnabled);
+
       confirm(posted);
-      expectKept(port, frame);
+      load(posted.frame);
+      advance(SANDBOX_PROBE_TIMEOUT_MS - 1);
+      expectKept(port, posted.frame);
 
-      load(frame);
+      advance(1);
       expectNavigatedAway(port, posted);
     });
 
-    it('in an engine whose write fires no load, removes the child on the first load after the confirmation', async () => {
+    it('removes the child once when two loads before any confirmation go unanswered, and relays nothing a later confirmation would have opened', async () => {
       const port = connected();
       const posted = await renderAndPost(port, scriptsEnabled);
-      const { frame } = posted;
 
-      confirm(posted);
-      expectKept(port, frame);
-
-      load(frame);
-      expectNavigatedAway(port, posted);
-    });
-
-    it('removes the child on a second load after the post that comes before any confirmation', async () => {
-      const port = connected();
-      const posted = await renderAndPost(port, scriptsEnabled);
-      const { frame } = posted;
-
-      load(frame);
-      expectKept(port, frame);
-
-      load(frame);
-      expectNavigatedAway(port, posted);
-    });
-
-    it('removes the child when the artifact navigates after its write but before its loader confirms, and relays nothing a later confirmation would have opened', async () => {
-      const port = connected();
-      const posted = await renderAndPost(port, scriptsEnabled);
-      const { frame } = posted;
-
-      load(frame);
-      load(frame);
+      load(posted.frame);
+      load(posted.frame);
+      advance(SANDBOX_PROBE_TIMEOUT_MS);
       expectNavigatedAway(port, posted);
 
       confirm(posted);
       posted.port.postMessage({ type: 'resize', height: 10 });
+      advance(SANDBOX_PROBE_TIMEOUT_MS);
       expect(received(port)).toEqual([]);
-      expect(frame.isConnected).toBe(false);
     });
 
     it.each<[string, (posted: PostedRender) => void]>([
       [
-        'posted to the window by the child',
-        ({ frame }) => toWindow(writtenMessage(), frame.contentWindow),
+        'answered the load of its write, then not the load of a navigation',
+        (posted) => {
+          load(posted.frame);
+          answer(posted);
+          confirm(posted);
+          load(posted.frame);
+        },
       ],
       [
-        'posted to the window by another window',
-        () => toWindow(writtenMessage(), window),
+        'answered once after two loads, matching the first',
+        (posted) => {
+          confirm(posted);
+          load(posted.frame);
+          load(posted.frame);
+          answer(posted);
+        },
       ],
       [
-        'of another type on the port',
-        ({ port }) => port.postMessage({ type: 'knowtis-sandbox:document' }),
+        'answered before any load asked, which counts for no later one',
+        (posted) => {
+          confirm(posted);
+          answer(posted);
+          answer(posted);
+          load(posted.frame);
+        },
       ],
     ])(
-      'ignores a confirmation %s, so the next two loads still count as before confirmation',
-      async (_case, fake) => {
+      'removes the child at the deadline when it %s',
+      async (_case, events) => {
         const port = connected();
         const posted = await renderAndPost(port, scriptsEnabled);
-        const { frame } = posted;
 
-        fake(posted);
-        load(frame);
-        expectKept(port, frame);
+        events(posted);
+        advance(SANDBOX_PROBE_TIMEOUT_MS);
 
-        load(frame);
         expectNavigatedAway(port, posted);
       }
     );
 
-    it("ignores a replaced child's confirmation", async () => {
+    it.each<[string, (posted: PostedRender) => void]>([
+      [
+        'posted to the window by the child',
+        ({ frame }) => toWindow(aliveMessage(), frame.contentWindow),
+      ],
+      [
+        'posted to the window by another window',
+        () => toWindow(aliveMessage(), window),
+      ],
+      ['on the port that is the confirmation', (posted) => confirm(posted)],
+      [
+        'confirming on the window',
+        ({ frame }) => toWindow(writtenMessage(), frame.contentWindow),
+      ],
+      [
+        'of another type on the port',
+        ({ port }) => port.postMessage({ type: 'resize', height: 10 }),
+      ],
+    ])(
+      'does not take a message %s for an answer, so the load is still reported',
+      async (_case, forge) => {
+        const port = connected();
+        const posted = await renderAndPost(port, scriptsEnabled);
+
+        load(posted.frame);
+        forge(posted);
+        advance(SANDBOX_PROBE_TIMEOUT_MS);
+
+        expect(received(port)).toContainEqual({
+          type: 'navigated-away',
+          sequence: posted.sequence,
+        });
+        expect(posted.frame.isConnected).toBe(false);
+      }
+    );
+
+    it("does not take a replaced child's answer for the current child's", async () => {
       const port = connected();
       const first = await renderAndPost(port, scriptsEnabled);
       const second = await renderAndPost(port, scriptsEnabled);
 
-      confirm(first);
       load(second.frame);
+      answer(first);
+      advance(SANDBOX_PROBE_TIMEOUT_MS);
 
-      expectKept(port, second.frame);
+      expectNavigatedAway(port, second);
     });
 
-    it('forwards nothing to the app for a confirmation', async () => {
+    it.each<[string, (port: NodeMessagePort) => Promise<unknown>]>([
+      ['a new render', (port) => renderAndPost(port, scriptsEnabled)],
+      [
+        'stop',
+        async (port) => {
+          send(port, { type: 'stop' });
+          await vi.waitFor(() => expect(childFrame()).toBeNull());
+        },
+      ],
+    ])(
+      'cancels the pending question when %s removes the child, so nothing is reported about it',
+      async (_case, remove) => {
+        const port = connected();
+        const posted = await renderAndPost(port, scriptsEnabled);
+
+        load(posted.frame);
+        await remove(port);
+        advance(SANDBOX_PROBE_TIMEOUT_MS);
+
+        expect(received(port)).toEqual([]);
+      }
+    );
+
+    it('forwards nothing to the app for a confirmation or an answer', async () => {
       const port = connected();
       const posted = await renderAndPost(port, scriptsEnabled);
 
       confirm(posted);
+      load(posted.frame);
+      answer(posted);
 
       expect(received(port)).toEqual([]);
     });

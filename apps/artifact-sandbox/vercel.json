@@ -58,7 +58,7 @@
       "headers": [
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'none'; script-src 'sha256-NFJt1cEO4M+2d8peU4DEuVqXT8oUYbiFUsetN3upXUY='; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'; frame-ancestors 'self' https://knowtis.app capacitor://localhost"
+          "value": "default-src 'none'; script-src 'sha256-BIK3OORB8frbjG0hbMXdJJsbvvKsW4j2R9z6P8Nmsyk='; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; webrtc 'block'; frame-ancestors 'self' https://knowtis.app capacitor://localhost"
         },
         {
           "key": "X-DNS-Prefetch-Control",

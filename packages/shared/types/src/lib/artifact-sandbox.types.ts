@@ -7,6 +7,12 @@ export const SANDBOX_MAX_HEIGHT_PX = 4000;
 /** Messages per rolling second the shim accepts from one artifact; the rest are dropped. */
 export const SANDBOX_MESSAGE_RATE_PER_S = 20;
 
+/**
+ * How long the shim waits, after any load of a render's frame but its first, for the written
+ * document to answer that it is still there; without an answer it reports `navigated-away`.
+ */
+export const SANDBOX_PROBE_TIMEOUT_MS = 2000;
+
 export const SANDBOX_CONNECT_MESSAGE_TYPE = 'knowtis-sandbox:connect';
 
 /**

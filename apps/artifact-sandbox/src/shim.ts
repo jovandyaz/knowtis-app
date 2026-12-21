@@ -1,5 +1,6 @@
 import {
   SANDBOX_MESSAGE_RATE_PER_S,
+  SANDBOX_PROBE_TIMEOUT_MS,
   type SandboxFrameMessage,
   type SandboxRenderMessage,
 } from '@knowtis/shared-types';
@@ -7,10 +8,12 @@ import {
 import {
   childDocumentMessage,
   createRateLimiter,
+  isAliveMessage,
   isConnectMessage,
   isWrittenMessage,
   parseChildMessage,
   parseHostMessage,
+  probeMessage,
 } from './bridge-protocol';
 import { injectFrameRuntime, injectScriptlessCsp } from './inject-csp';
 
@@ -22,10 +25,6 @@ export const CHILD_PAGE_PATHS = {
 } as const;
 const CHILD_SANDBOX = 'allow-scripts';
 const ANY_ORIGIN = '*';
-// The page's own load, then the one its document.close() fires in engines that follow the spec.
-// Chromium can deliver that second load after the confirmation, which the guard then takes for a
-// navigation; whether to tolerate it is open in ADR 0004, decision 5.
-const MAX_LOADS_BEFORE_WRITTEN = 2;
 const UNSUPPORTED_MESSAGE_ERROR = 'The sandbox does not support this message.';
 
 export interface ShimOptions {
@@ -35,6 +34,9 @@ export interface ShimOptions {
   parentOrigins: readonly string[];
   /** Monotonic milliseconds, for the artifact's message rate limit. */
   now: () => number;
+  /** Runs `callback` once after `delayMs`, as `setTimeout` does; returns what `clearTimer` takes. */
+  setTimer: (callback: () => void, delayMs: number) => number;
+  clearTimer: (timer: number) => void;
 }
 
 export interface Shim {
@@ -48,6 +50,8 @@ interface Child {
   /** The shim's end of this render's channel, the only way the child's messages arrive. */
   port: MessagePort;
   loads: number;
+  /** Timers for the loads after the first that the child has yet to answer, oldest first. */
+  probes: number[];
   written: boolean;
   withinRate: () => boolean;
 }
@@ -56,7 +60,13 @@ interface Child {
  * Waits for one connect from an allowed parent, answers `ready` over the transferred port, then
  * renders each `render` in a fresh sandboxed child frame and relays what the child may say.
  */
-export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
+export function startShim({
+  window,
+  parentOrigins,
+  now,
+  setTimer,
+  clearTimer,
+}: ShimOptions): Shim {
   const { document } = window;
   let port: MessagePort | null = null;
   let child: Child | null = null;
@@ -66,9 +76,28 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
   }
 
   function removeChild(): void {
+    for (const timer of child?.probes ?? []) {
+      clearTimer(timer);
+    }
     child?.port.close();
     child?.frame.remove();
     child = null;
+  }
+
+  // A load after the first is the write's, which an engine may deliver before or after the
+  // confirmation, or a document that replaced the written one. Only the written document holds the
+  // port to answer on, and a port delivers in order, so each answer settles the oldest question.
+  function probe(rendered: Child): void {
+    rendered.probes.push(
+      setTimer(() => {
+        if (child !== rendered) {
+          return;
+        }
+        removeChild();
+        post({ type: 'navigated-away', sequence: rendered.sequence });
+      }, SANDBOX_PROBE_TIMEOUT_MS)
+    );
+    rendered.port.postMessage(probeMessage());
   }
 
   function render({
@@ -86,6 +115,7 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
       sequence,
       port: channel.port1,
       loads: 0,
+      probes: [],
       written: false,
       withinRate: createRateLimiter(SANDBOX_MESSAGE_RATE_PER_S, now),
     };
@@ -110,12 +140,8 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
       if (rendered.loads === 1) {
         // The child's origin is opaque, so no target origin can name it.
         frame.contentWindow?.postMessage(artifact, ANY_ORIGIN, [channel.port2]);
-      } else if (
-        rendered.written ||
-        rendered.loads > MAX_LOADS_BEFORE_WRITTEN
-      ) {
-        removeChild();
-        post({ type: 'navigated-away', sequence });
+      } else {
+        probe(rendered);
       }
     });
     child = rendered;
@@ -134,6 +160,13 @@ export function startShim({ window, parentOrigins, now }: ShimOptions): Shim {
   }
 
   function onChildMessage(current: Child, data: unknown): void {
+    if (isAliveMessage(data)) {
+      const answered = current.probes.shift();
+      if (answered !== undefined) {
+        clearTimer(answered);
+      }
+      return;
+    }
     if (isWrittenMessage(data)) {
       current.written = true;
       return;
