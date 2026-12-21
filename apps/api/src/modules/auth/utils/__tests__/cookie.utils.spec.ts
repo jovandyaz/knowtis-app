@@ -11,6 +11,7 @@ import {
   resolveRefreshCookieName,
   setRefreshTokenCookie,
 } from '../cookie.utils';
+import { NATIVE_ORIGINS } from '../native-client';
 
 function createMockResponse() {
   return {
@@ -118,13 +119,15 @@ describe('resolveRefreshCookieName', () => {
     );
   });
 
-  // Fails when a frontend is added to CORS without its own REFRESH_COOKIE_NAMES entry.
-  it('should give every allowed production origin a distinct cookie name', () => {
+  // Fails when a frontend is added to CORS without its own REFRESH_COOKIE_NAMES
+  // entry. Native origins are left out: their refresh token travels in the body.
+  it('should give every allowed production web origin a distinct cookie name', () => {
+    const nativeOrigins: readonly string[] = Object.values(NATIVE_ORIGINS);
     const origins = buildAllowedOrigins(
       'production',
       NOTES_ORIGIN,
       BACKOFFICE_URL
-    );
+    ).filter((origin) => !nativeOrigins.includes(origin));
     const names = origins.map((origin) =>
       resolveRefreshCookieName(origin, BACKOFFICE_URL)
     );
