@@ -7,6 +7,7 @@ import { z } from 'zod';
 import {
   artifactFrame,
   childFrameElement,
+  FRAME_STRINGS,
   hostsResolvedDuring,
   relayedErrors,
   renderArtifact,
@@ -98,8 +99,6 @@ const ONE_PIXEL_PNG =
 const REPORTED_HEIGHT_PX = 321;
 const STYLED_COLOR = 'rgb(1, 2, 3)';
 const SCRIPTS_OFF_TITLE = 'Scripts off';
-const NAVIGATED_AWAY_WARNING = /This artifact tried to leave the page/;
-const RUN_COVER_MESSAGE = 'Interactive content may connect to the internet.';
 const NAVIGATION_DELAY_MS = 300;
 const META_REFRESH_DELAY_S = 1;
 const SETTLE_MS = 2_000;
@@ -370,7 +369,7 @@ test.describe('artifact sandbox canary', () => {
       'src',
       SCRIPTLESS_PAGE
     );
-    await expect(page.getByText(RUN_COVER_MESSAGE)).toBeVisible();
+    await expect(page.getByText(FRAME_STRINGS.runCover.message)).toBeVisible();
     await page.waitForTimeout(SETTLE_MS);
     await expect(artifact.locator('#marker')).toHaveText('written');
 
@@ -487,7 +486,7 @@ test.describe('artifact sandbox canary', () => {
 
     if (REPORTS_BLOCKED_NAVIGATION[browserName]) {
       await expect(page.getByRole('alert')).toContainText(
-        NAVIGATED_AWAY_WARNING
+        FRAME_STRINGS.navigatedAway.title
       );
       await expect(shimFrame(page)).toHaveCount(0);
     } else {

@@ -10,10 +10,13 @@ import {
   type BrowserType,
   type FrameLocator,
   type LaunchOptions,
+  type Locator,
   type Page,
   type PlaywrightWorkerOptions,
 } from '@playwright/test';
 import { z } from 'zod';
+
+import { enNotes } from '@knowtis/shared-i18n';
 
 import { E2E, SANDBOX_CANARY_HOST_PATH } from '../../support/environment';
 
@@ -33,7 +36,6 @@ const ARTIFACT_FRAME = 'iframe';
 const SCRIPTED_PAGE = '/v1/child.html';
 /** The path of the child page that a scripts-off render, and every render before its click, loads. */
 export const SCRIPTLESS_PAGE = '/v1/scriptless.html';
-const RUN_BUTTON_NAME = 'Run interactive content';
 const MARKER = '#marker';
 const NET_LOG_RESOLVE_EVENT = 'HOST_RESOLVER_MANAGER_REQUEST';
 const MOZ_LOG_RESOLVE = /Resolving host \[([^\]]+)\]/g;
@@ -160,16 +162,19 @@ export function relayedErrors(page: Page): Promise<string[]> {
   return page.evaluate(() => [...(window.sandboxCanaryErrors ?? [])]);
 }
 
-export function shimFrame(page: Page) {
+/** The strings the frame component shows, as the app's English locale has them. */
+export const FRAME_STRINGS = enNotes.ai.artifacts.html;
+
+export function shimFrame(page: Page): Locator {
   return page.locator(SHIM_FRAME);
 }
 
-export function runButton(page: Page) {
-  return page.getByRole('button', { name: RUN_BUTTON_NAME });
+export function runButton(page: Page): Locator {
+  return page.getByRole('button', { name: FRAME_STRINGS.runCover.run });
 }
 
 /** The child `<iframe>` element inside the shim, whose `src` names the page it loaded. */
-export function childFrameElement(page: Page) {
+export function childFrameElement(page: Page): Locator {
   return page.frameLocator(SHIM_FRAME).locator(ARTIFACT_FRAME);
 }
 
