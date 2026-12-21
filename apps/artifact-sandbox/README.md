@@ -88,16 +88,18 @@ CI builds and tests this app but never deploys it, and agents neither link nor d
    ```
 
 3. Confirm the production URL the deploy reports; it is expected to be `https://knowtis-usercontent.vercel.app`. It must answer without Vercel's Deployment Protection, or no browser can load the frame.
-4. Confirm the production build has the right `VITE_ARTIFACT_PARENT_ORIGINS`. `vercel build` fails without it, but a wrong origin still builds, and that shim would refuse the app. The shim's scripts carry the configured list as a quoted literal; this fetches every script `frame.html` loads, whatever the bundle is named:
+4. Confirm the production build has the right `VITE_ARTIFACT_PARENT_ORIGINS`. `vercel build` fails without it, but a wrong origin still builds, and that shim would refuse the app. The shim's scripts carry the configured list as a quoted literal. This fetches every script `frame.html` loads, whatever the bundle is named, keeps the quoted lists of two or more origins (the shim's own code also holds `"capacitor://localhost"` alone, which a plain search would find in any build) and looks for each origin in them:
 
    ```bash
    SANDBOX=https://knowtis-usercontent.vercel.app
-   for src in $(curl -s "$SANDBOX/v1/frame.html" | grep -o '<script[^>]* src="[^"]*"' | sed 's/.* src="//; s/"$//'); do
+   LIST=$(for src in $(curl -s "$SANDBOX/v1/frame.html" | grep -o '<script[^>]* src="[^"]*"' | sed 's/.* src="//; s/"$//'); do
      curl -s "$SANDBOX$src"
-   done | grep -c '"https://knowtis.app,capacitor://localhost"'
+   done | grep -oE '"( *[a-z]+://[^", ]+ *,)+ *[a-z]+://[^", ]+ *"' | tr -d '" ' | tr ',' '\n')
+   grep -cxF https://knowtis.app <<<"$LIST"
+   grep -cxF capacitor://localhost <<<"$LIST"
    ```
 
-   It must print at least `1`. Once the notes app embeds the sandbox, also check that an artifact renders on `https://knowtis.app` and in the iOS app: the shim answers `ready` only to a listed origin.
+   Each line must print at least `1`: both origins must be in the list, in any order and with any spaces around the commas. Once the notes app embeds the sandbox, also check that an artifact renders on `https://knowtis.app` and in the iOS app: the shim answers `ready` only to a listed origin.
 
 5. Check each page's headers: `curl -sI https://knowtis-usercontent.vercel.app/v1/frame.html`, `…/v1/child.html` and `…/v1/scriptless.html` must each return `200`, exactly one `Content-Security-Policy` (the shim policy, the artifact policy and the scriptless policy with the loader hash) and `Cache-Control: no-store`, and the two child pages `X-DNS-Prefetch-Control: off`.
 6. Point the notes app at it before a screen renders artifacts: set `VITE_ARTIFACT_SANDBOX_ORIGIN` to the confirmed URL on the notes Vercel project. The root `vercel.json` report-only `frame-src` already names `https://knowtis-usercontent.vercel.app`; if the confirmed URL differs, change it there and in `apps/notes/src/security-headers.test.ts` too.
