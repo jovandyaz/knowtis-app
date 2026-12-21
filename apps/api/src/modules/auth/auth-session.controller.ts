@@ -64,6 +64,10 @@ function isNativeClient(
   return resolveNativePlatform(origin, clientHeader) !== null;
 }
 
+function keepOutOfCaches(res: Response): void {
+  res.setHeader('Cache-Control', 'no-store');
+}
+
 @ApiTags('Authentication')
 @Controller('auth')
 @UseGuards(JwtAuthGuard)
@@ -117,6 +121,7 @@ export class AuthSessionController {
         dto.anonymousToken,
         NATIVE_SESSION
       );
+      keepOutOfCaches(res);
       return {
         user: session.user,
         accessToken: session.accessToken,
@@ -237,7 +242,7 @@ export class AuthSessionController {
     @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
     if (isNativeClient(origin, clientHeader)) {
-      return this.refreshNative(dto.refreshToken);
+      return this.refreshNative(res, dto.refreshToken);
     }
 
     const cookieConfig = this.cookieConfigFor(origin);
@@ -285,7 +290,7 @@ export class AuthSessionController {
     clearRefreshTokenCookie(res, cookieConfig);
   }
 
-  private async refreshNative(refreshToken: string | undefined) {
+  private async refreshNative(res: Response, refreshToken: string | undefined) {
     if (!refreshToken) {
       throw new BadRequestException('Refresh token is required');
     }
@@ -293,6 +298,7 @@ export class AuthSessionController {
     const result = await this.refreshHandler.execute(refreshToken);
     const data = unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
 
+    keepOutOfCaches(res);
     return { accessToken: data.accessToken, refreshToken: data.refreshToken };
   }
 
@@ -345,6 +351,7 @@ export class AuthSessionController {
     isNative: boolean
   ) {
     if (isNative) {
+      keepOutOfCaches(res);
       return {
         user: data.user,
         tokens: {

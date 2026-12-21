@@ -169,6 +169,7 @@ describe('auth session transport for native clients', () => {
         tokens: ISSUED,
       });
       expect(response.headers.getSetCookie()).toStrictEqual([]);
+      expect(response.headers.get('cache-control')).toBe('no-store');
     });
 
     it('opens a native session', async () => {
@@ -192,6 +193,7 @@ describe('auth session transport for native clients', () => {
           tokens: { accessToken: ISSUED.accessToken },
         });
         expect(ridCookiesSetTo(response, ISSUED.refreshToken)).toHaveLength(1);
+        expect(response.headers.get('cache-control')).toBeNull();
         expect(loginHandler.login.mock.calls[0]?.[1]).toStrictEqual({
           userAgent: USER_AGENT,
           ipAddress: expect.any(String),
@@ -210,6 +212,7 @@ describe('auth session transport for native clients', () => {
         tokens: ISSUED,
       });
       expect(response.headers.getSetCookie()).toStrictEqual([]);
+      expect(response.headers.get('cache-control')).toBe('no-store');
       expect(registerHandler.execute.mock.calls[0]?.[1]).toStrictEqual({
         userAgent: USER_AGENT,
         ipAddress: expect.any(String),
@@ -227,6 +230,7 @@ describe('auth session transport for native clients', () => {
           tokens: { accessToken: ISSUED.accessToken },
         });
         expect(ridCookiesSetTo(response, ISSUED.refreshToken)).toHaveLength(1);
+        expect(response.headers.get('cache-control')).toBeNull();
         expect(registerHandler.execute.mock.calls[0]?.[1]).toStrictEqual({
           userAgent: USER_AGENT,
           ipAddress: expect.any(String),
@@ -242,6 +246,7 @@ describe('auth session transport for native clients', () => {
       expect(response.status).toBe(201);
       expect(await response.json()).toStrictEqual({ user: USER, ...ISSUED });
       expect(response.headers.getSetCookie()).toStrictEqual([]);
+      expect(response.headers.get('cache-control')).toBe('no-store');
       expect(
         anonymousAuthService.createAnonymousSession.mock.calls
       ).toStrictEqual([[undefined, { client: 'native' }]]);
@@ -257,6 +262,7 @@ describe('auth session transport for native clients', () => {
           accessToken: ISSUED.accessToken,
         });
         expect(ridCookiesSetTo(response, ISSUED.refreshToken)).toHaveLength(1);
+        expect(response.headers.get('cache-control')).toBeNull();
         expect(
           anonymousAuthService.createAnonymousSession.mock.calls
         ).toStrictEqual([[undefined]]);
@@ -275,6 +281,7 @@ describe('auth session transport for native clients', () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toStrictEqual(ROTATED);
       expect(response.headers.getSetCookie()).toStrictEqual([]);
+      expect(response.headers.get('cache-control')).toBe('no-store');
       expect(refreshHandler.execute.mock.calls).toStrictEqual([
         [STORED_REFRESH],
       ]);
@@ -319,6 +326,7 @@ describe('auth session transport for native clients', () => {
         accessToken: ROTATED.accessToken,
       });
       expect(ridCookiesSetTo(response, ROTATED.refreshToken)).toHaveLength(1);
+      expect(response.headers.get('cache-control')).toBeNull();
       expect(refreshHandler.execute.mock.calls).toStrictEqual([
         [COOKIE_REFRESH],
       ]);
