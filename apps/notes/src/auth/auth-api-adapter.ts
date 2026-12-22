@@ -146,7 +146,9 @@ export function createAuthApiAdapter(
     }
   }
 
-  /** `keepalive` lets the request outlive a page that the user closes. */
+  /** Sent without `keepalive`: Chromium and WebKit do not abort such a request,
+   *  and an answer that came after the abort or the page would clear the cookie
+   *  of the next session. */
   async function revoke(refreshToken: string | null): Promise<boolean> {
     try {
       await httpClient.post(
@@ -154,7 +156,6 @@ export function createAuthApiAdapter(
         refreshToken ? { refreshToken } : {},
         {
           skipAuth: true,
-          keepalive: true,
           signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
         }
       );
@@ -182,9 +183,8 @@ export function createAuthApiAdapter(
   }
 
   /** Never rejects. Resolves once the server answered the revoke, or gave no
-   *  answer in 10 seconds, and only then may the page unload: that answer clears
-   *  the cookie, so one that outlived the page would clear the cookie of the
-   *  next session. */
+   *  answer in 10 seconds. Only then may the page unload, because that cuts the
+   *  request and could leave the session open on the server. */
   function logout(): Promise<void> {
     inflightLogout ??= leaveSession().finally(() => {
       inflightLogout = null;

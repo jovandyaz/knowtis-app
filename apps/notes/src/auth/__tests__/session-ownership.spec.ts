@@ -588,11 +588,11 @@ describe('a logout', () => {
     expect(redirect).toHaveBeenCalledOnce();
   });
 
-  it('sends a revoke that outlives a page the user closes', async () => {
+  it('sends a revoke without keepalive, which browsers would not abort', async () => {
     await createAdapter(undefined).logout();
 
     expect(sent).toEqual([
-      expect.objectContaining({ path: '/auth/logout', keepalive: true }),
+      expect.objectContaining({ path: '/auth/logout', keepalive: undefined }),
     ]);
   });
 

@@ -121,7 +121,6 @@ async function rejectRefresh(url: string): Promise<AuthResponse> {
 }
 
 const TIMED_REQUEST = { skipAuth: true, signal: expect.any(AbortSignal) };
-const REVOKE_REQUEST = { ...TIMED_REQUEST, keepalive: true };
 
 describe('createAuthApiAdapter', () => {
   let httpClient: ReturnType<typeof createMockHttpClient>;
@@ -334,7 +333,7 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/logout',
         {},
-        REVOKE_REQUEST
+        TIMED_REQUEST
       );
       expect(tokenStorage.clearTokens).toHaveBeenCalledOnce();
     });
@@ -637,7 +636,7 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/logout',
         { refreshToken: 'stored-rt' },
-        REVOKE_REQUEST
+        TIMED_REQUEST
       );
       expect(refreshTokenVault.clear).toHaveBeenCalledOnce();
       expect(tokenStorage.clearTokens).toHaveBeenCalledOnce();
@@ -708,7 +707,7 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/logout',
         {},
-        REVOKE_REQUEST
+        TIMED_REQUEST
       );
       expect(refreshTokenVault.clear).toHaveBeenCalledOnce();
     });
