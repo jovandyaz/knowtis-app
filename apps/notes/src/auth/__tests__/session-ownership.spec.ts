@@ -15,6 +15,7 @@ import {
   classifyRefreshFailure,
   httpClient,
   isClientError,
+  isSignOutRequested,
   settleSignOut,
   type RefreshTokenVault,
 } from '@knowtis/api-client';
@@ -646,6 +647,26 @@ describe('a logout', () => {
     }
   );
 
+  it.each([
+    ['the server cleared the cookie', undefined, NO_CONTENT, false],
+    ['the server kept the cookie', undefined, UNAVAILABLE, true],
+    ['only the phone deleted its token', 'deletes', UNAVAILABLE, false],
+    ['the phone kept its token', 'refuses', NO_CONTENT, true],
+  ])(
+    'stays requested only while this device holds the credential: %s',
+    async (_label, keychain, answer, isStillRequested) => {
+      const vault = keychain ? createStatefulVault('stored-rt') : undefined;
+      if (keychain === 'refuses') {
+        vault?.clear.mockRejectedValue(new Error('Keychain error -25308'));
+      }
+      replies['/auth/logout'] = () => answer;
+
+      await createAdapter(vault).logout();
+
+      expect(isSignOutRequested()).toBe(isStillRequested);
+    }
+  );
+
   it('is not undone by the running refresh of a tab where nobody is signed in', async () => {
     const gate = createGate();
     replies['/auth/refresh'] = () =>
@@ -666,6 +687,23 @@ describe('a logout', () => {
     expect(authStore.getState().user).toBeNull();
     await logout;
   });
+});
+
+it('gives no token to a guest who was signed out while the refresh ran', async () => {
+  authStore.getState().setUser(GUEST);
+  const gate = createGate();
+  replies['/auth/refresh'] = () =>
+    gate.opened.then(() => rotatedFor('guest-1'));
+  const adapter = createAdapter(undefined);
+
+  const refresh = adapter.refreshToken().catch((error: unknown) => error);
+  await vi.waitFor(() => expect(sentPaths()).toEqual(['/auth/refresh']));
+  await performSessionLogout({ authApi: adapter, authStore });
+  gate.open();
+
+  expect(classifyRefreshFailure(await refresh)).toBe('unavailable');
+  expect(authStore.getState().user).toBeNull();
+  expect(tokenStorage.hasTokens()).toBe(false);
 });
 
 describe('a web logout that did not end the session', () => {
