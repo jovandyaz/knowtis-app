@@ -112,6 +112,10 @@ class InMemorySessionRepository implements SessionRepository {
     );
   }
 
+  deleteExpired(now: Date): Promise<void> {
+    return this.deleteWhere((session) => session.expiresAt < now);
+  }
+
   liveSessions(): SessionEntity[] {
     const now = new Date();
     return [...this.sessions.values()].filter(

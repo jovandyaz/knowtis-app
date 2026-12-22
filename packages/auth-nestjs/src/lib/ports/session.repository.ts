@@ -53,4 +53,5 @@ export interface SessionRepository {
     userId: string,
     familyId: string
   ): Promise<void>;
+  deleteExpired(now: Date): Promise<void>;
 }

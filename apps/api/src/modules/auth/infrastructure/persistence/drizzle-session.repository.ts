@@ -137,6 +137,10 @@ export class DrizzleSessionRepository implements SessionRepository {
     });
   }
 
+  async deleteExpired(now: Date): Promise<void> {
+    await this.db.delete(sessions).where(lt(sessions.expiresAt, now));
+  }
+
   private async rotateIn(
     tx: Transaction,
     data: RotateSessionData

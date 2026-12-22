@@ -158,6 +158,26 @@ describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
     expect(remaining).toEqual([]);
   });
 
+  it('deletes only the sessions that expired before the given instant', async () => {
+    const insertExpiringAt = (refreshTokenHash: string, expiresAt: Date) =>
+      db.insert(sessions).values({
+        userId: DB_USER_ID,
+        familyId: CURRENT_FAMILY_ID,
+        refreshTokenHash,
+        expiresAt,
+      });
+    await insertExpiringAt('expired', new Date('2000-01-01T00:00:00.000Z'));
+    await insertExpiringAt('unexpired', new Date('2000-01-03T00:00:00.000Z'));
+
+    await repo.deleteExpired(new Date('2000-01-02T00:00:00.000Z'));
+
+    const remaining = await db
+      .select({ hash: sessions.refreshTokenHash })
+      .from(sessions)
+      .where(eq(sessions.userId, DB_USER_ID));
+    expect(remaining).toEqual([{ hash: 'unexpired' }]);
+  });
+
   it('stores no successor when the presented session cannot be stamped', async () => {
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     await createSession(DB_USER_ID, CURRENT_FAMILY_ID, 'presented-hash');
