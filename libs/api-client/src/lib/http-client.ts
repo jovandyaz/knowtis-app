@@ -13,7 +13,6 @@ interface RequestOptions {
   headers?: Record<string, string>;
   signal?: AbortSignal;
   skipAuth?: boolean;
-  keepalive?: boolean;
 }
 
 export interface FieldError {
@@ -224,7 +223,6 @@ export class HttpClient implements IHttpClient {
       headers,
       signal: options.signal ?? null,
       credentials: 'include',
-      ...(options.keepalive && { keepalive: true }),
     };
 
     if (data && method !== 'GET') {
