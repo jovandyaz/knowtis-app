@@ -46,8 +46,9 @@ export class LockStage {
 
   /**
    * Releases the lock once `first` waits on it and `second` waits behind them,
-   * and fails when either never waits. Only a `second` whose answer needs no
-   * lock may skip its wait, with `secondMayAnswerFirst`.
+   * and fails when either never waits, with its own error if it rejected. Only
+   * a `second` whose answer needs no lock may skip its wait, with
+   * `secondMayAnswerFirst`. Both requests have settled when this returns.
    */
   async overlap<A, B>(
     take: TakeLock,
@@ -56,22 +57,40 @@ export class LockStage {
     { secondMayAnswerFirst = false } = {}
   ): Promise<[A, B]> {
     const lock = await this.hold(take);
-    try {
-      const firstRequest = first();
-      await lock.untilQueued(1);
-      let answered = false;
-      const secondRequest = second().finally(() => {
-        answered = true;
-      });
+    const requests: Promise<unknown>[] = [];
+    const failures: unknown[] = [];
+
+    const start = <T>(request: () => Promise<T>): Promise<T> => {
+      const started = request();
+      started.catch((error: unknown) => failures.push(error));
+      requests.push(started);
+      return started;
+    };
+    const untilQueued = async (count: number, isMoot = () => false) => {
       await this.untilQueued(
         lock.pid,
-        2,
-        () => secondMayAnswerFirst && answered
+        count,
+        () => failures.length > 0 || isMoot()
       );
+      if (failures.length > 0) {
+        throw failures[0];
+      }
+    };
+
+    try {
+      const firstRequest = start(first);
+      await untilQueued(1);
+      let answered = false;
+      const secondRequest = start(async () => {
+        const answer = await second();
+        answered = true;
+        return answer;
+      });
+      await untilQueued(2, () => secondMayAnswerFirst && answered);
       await lock.release();
       return await Promise.all([firstRequest, secondRequest]);
     } finally {
-      await lock.release();
+      await Promise.allSettled([lock.release(), ...requests]);
     }
   }
 
