@@ -338,13 +338,22 @@ describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
     'gives up a rotation that cannot get its locks, and lets a revocation wait for them',
     async () => {
       vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
       await insertSessionRow('presented-hash');
+      await db.insert(sessions).values({
+        userId: OTHER_USER_ID,
+        familyId: OTHER_USER_FAMILY_ID,
+        refreshTokenHash: 'reused-hash',
+        rotatedAt: new Date(Date.now() - 60_000),
+        expiresAt: SESSION_EXPIRES_AT,
+      });
       const stage = new LockStage(
         moduleRef.get(ConfigService).getOrThrow<string>('DATABASE_URL')
       );
       const lock = await stage.hold(async (tx) => {
         await tx`SELECT id FROM users WHERE id = ${DB_USER_ID} FOR UPDATE`;
         await tx`SELECT pg_advisory_xact_lock(hashtextextended(${CURRENT_FAMILY_ID}, 0))`;
+        await tx`SELECT id FROM sessions WHERE refresh_token_hash = 'reused-hash' FOR UPDATE`;
       });
 
       try {
@@ -353,7 +362,18 @@ describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
           repo.deleteAllByUserId(DB_USER_ID),
           repo.deleteAllByUserIdExceptFamily(DB_USER_ID, STALE_FAMILY_ID),
         ]);
-        await lock.untilQueued(3);
+        const replay = repo.rotate({
+          presentedTokenHash: 'reused-hash',
+          graceMs: 30_000,
+          recoverUnconfirmed: false,
+          successor: {
+            userId: OTHER_USER_ID,
+            familyId: OTHER_USER_FAMILY_ID,
+            refreshTokenHash: 'thief-hash',
+            expiresAt: SESSION_EXPIRES_AT,
+          },
+        });
+        await lock.untilQueued(4);
 
         const rotation = await Promise.race([
           repo.rotate({
@@ -383,6 +403,8 @@ describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
           'fulfilled',
         ]);
         expect(await repo.findByRefreshTokenHash('presented-hash')).toBeNull();
+        expect((await replay).unwrapOr('gave up')).toBe('reused');
+        expect(await repo.findByRefreshTokenHash('reused-hash')).toBeNull();
       } finally {
         await lock.release();
         await stage.close();

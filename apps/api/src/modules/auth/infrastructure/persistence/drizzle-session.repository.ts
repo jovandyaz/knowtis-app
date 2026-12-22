@@ -195,7 +195,7 @@ export class DrizzleSessionRepository implements SessionRepository {
 
     // Queued refreshes would drain the pool. Only a rotation may give up: its
     // token stays live to try again, while a revocation cut short leaves
-    // sessions open.
+    // sessions open, the one a reused token triggers below included.
     await tx.execute(sql`set local lock_timeout = '5s'`);
 
     // Taken before any session is read or locked, the order a revoke-all and a
@@ -220,6 +220,7 @@ export class DrizzleSessionRepository implements SessionRepository {
       this.logger.warn(
         `Refresh token reuse for user ${userId}. Invalidating family ${familyId}.`
       );
+      await tx.execute(sql`set local lock_timeout = 0`);
       await tx.delete(sessions).where(eq(sessions.familyId, familyId));
       return 'reused';
     }
