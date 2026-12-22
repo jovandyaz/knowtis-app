@@ -7,6 +7,7 @@ import {
 } from '@jovandyaz/llm-router';
 import {
   pruneMessages,
+  type LanguageModelUsage,
   type ModelMessage,
   type TelemetryOptions,
   type ToolSet,
@@ -102,11 +103,11 @@ function logRetry(
   });
 }
 
-// Counted by what reached the client, not by parts: a call that fails inside its
-// stream still sends the parts that open and close the step. Thinking does not
-// count, as the client treats it as ephemeral.
-function nothingShown(health: StreamHealth): boolean {
-  return health.textDeltas === 0 && health.toolCalls === 0;
+// Not counted by parts: a call that fails inside its stream still sends the parts
+// that open and close the step, and the SDK never runs the tools it called.
+// Thinking does not count, as the client treats it as ephemeral.
+function safeToRerun(health: StreamHealth): boolean {
+  return health.textDeltas === 0 && health.toolsRan === 0;
 }
 
 function canRetrySilentStep(health: StreamHealth, attempt: number): boolean {
@@ -126,7 +127,7 @@ function canRetryTransientStep(
 ): boolean {
   return (
     byok &&
-    nothingShown(health) &&
+    safeToRerun(health) &&
     attempt + 1 < MAX_STEP_ATTEMPTS &&
     isOverloadedError(cause) &&
     !isAbortError(cause)
@@ -339,6 +340,18 @@ export async function* runAgentStepLoop(
     }
   };
 
+  const warnIfUsageIncomplete = (usage: LanguageModelUsage) => {
+    if (!hasCompleteUsage(usage)) {
+      logger.warn({
+        event: 'agent.turn.usage_incomplete',
+        userId,
+        model: currentModel,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+      });
+    }
+  };
+
   const failOverTo = async (nextModel: string, reason: string) => {
     params.cooldown.recordFailure(cooldownKeyOf(currentModel));
     logger.warn({
@@ -458,6 +471,7 @@ export async function* runAgentStepLoop(
               input.pricingFor(currentModel),
               result.usage
             );
+            warnIfUsageIncomplete(result.usage);
           }
           const keyFailure =
             byokProvider === null
@@ -499,7 +513,7 @@ export async function* runAgentStepLoop(
             !isAbortError(cause) &&
             !params.abortSignal.aborted &&
             eligibleForStepFailover(
-              nothingShown(result.health),
+              safeToRerun(result.health),
               completedSteps,
               byok,
               failoverCandidates
@@ -622,15 +636,7 @@ export async function* runAgentStepLoop(
             input.pricingFor(currentModel),
             result.usage
           );
-          if (!hasCompleteUsage(result.usage)) {
-            logger.warn({
-              event: 'agent.turn.usage_incomplete',
-              userId,
-              model: currentModel,
-              inputTokens: result.usage.inputTokens,
-              outputTokens: result.usage.outputTokens,
-            });
-          }
+          warnIfUsageIncomplete(result.usage);
           const { messages: stepMessages } = await result.response;
           const stepRows = fromResponseMessages(stepMessages);
           yield { type: 'step', messages: stepRows };

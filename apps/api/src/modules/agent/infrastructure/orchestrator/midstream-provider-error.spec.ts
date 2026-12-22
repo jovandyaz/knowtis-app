@@ -1,3 +1,4 @@
+import type { ModelPricing } from '@jovandyaz/llm-router';
 import type { LanguageModel, ToolSet } from 'ai';
 import { simulateReadableStream, tool } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
@@ -31,14 +32,14 @@ const PROVIDER_FAILURE = {
   error: Object.assign(new Error('upstream overloaded'), { statusCode: 503 }),
 } satisfies StreamPart;
 
-function finish(unified: FinishReason): StreamPart {
+function finish(unified: FinishReason, inputTokens = INPUT_TOKENS): StreamPart {
   return {
     type: 'finish',
     finishReason: { unified, raw: undefined },
     usage: {
       inputTokens: {
-        total: INPUT_TOKENS,
-        noCache: INPUT_TOKENS,
+        total: inputTokens,
+        noCache: inputTokens,
         cacheRead: 0,
         cacheWrite: 0,
       },
@@ -62,6 +63,13 @@ const TOOL_CALL: StreamPart = {
   input: '{}',
 };
 const FULL_ANSWER = [...text(ANSWER), finish('stop')];
+
+interface RunOptions {
+  byokApiKey?: string;
+  maxTurnTokens?: number;
+  maxTurnCostUsd?: number;
+  pricing?: ModelPricing;
+}
 
 function setup(calls: Record<string, StreamPart[][]>) {
   const config = createMockConfig({
@@ -93,10 +101,11 @@ function setup(calls: Record<string, StreamPart[][]>) {
         },
       })
   );
+  const searchNotes = vi.fn(async () => []);
   const tools: ToolSet = {
     searchNotes: tool({
       inputSchema: z.object({}),
-      execute: async () => [],
+      execute: searchNotes,
     }),
   };
   const orchestrator = new AiSdkAgentOrchestrator(
@@ -105,16 +114,21 @@ function setup(calls: Record<string, StreamPart[][]>) {
     registry,
     chain
   );
-  const run = async (byokApiKey?: string): Promise<AgentEvent[]> => {
+  const run = async ({
+    byokApiKey,
+    maxTurnTokens = 150_000,
+    maxTurnCostUsd = Number.POSITIVE_INFINITY,
+    pricing,
+  }: RunOptions = {}): Promise<AgentEvent[]> => {
     const events: AgentEvent[] = [];
     for await (const event of orchestrator.run({
       execution: createExecutionContext({ userId: 'u1' }),
       messages: [{ role: 'user', content: 'hola' }],
       model: MODEL,
       maxSteps: 4,
-      maxTurnTokens: 150_000,
-      maxTurnCostUsd: Number.POSITIVE_INFINITY,
-      pricingFor: () => undefined,
+      maxTurnTokens,
+      maxTurnCostUsd,
+      pricingFor: () => pricing,
       ...(byokApiKey ? { byokApiKey } : {}),
     })) {
       events.push(event);
@@ -124,6 +138,7 @@ function setup(calls: Record<string, StreamPart[][]>) {
   return {
     run,
     served,
+    searchNotes,
     recordFailure: vi.spyOn(chain.cooldown, 'recordFailure'),
     recordSuccess: vi.spyOn(chain.cooldown, 'recordSuccess'),
   };
@@ -163,7 +178,7 @@ describe('a provider error sent inside a 200 stream', () => {
           type: 'done',
           usage: { model: FALLBACK },
         });
-        expect(recordFailure).toHaveBeenCalledWith('anthropic');
+        expect(recordFailure).toHaveBeenCalledExactlyOnceWith('anthropic');
       });
 
       it('keeps the partial answer, reports the error and counts the failure', async () => {
@@ -181,7 +196,7 @@ describe('a provider error sent inside a 200 stream', () => {
           usage: { inputTokens: INPUT_TOKENS, outputTokens: OUTPUT_TOKENS },
         });
         expect(events.some((event) => event.type === 'done')).toBe(false);
-        expect(recordFailure).toHaveBeenCalledWith('anthropic');
+        expect(recordFailure).toHaveBeenCalledExactlyOnceWith('anthropic');
         expect(recordSuccess).not.toHaveBeenCalled();
       });
 
@@ -207,13 +222,86 @@ describe('a provider error sent inside a 200 stream', () => {
       it('retries a BYOK turn once on the same model', async () => {
         const { run, served } = setup({ [MODEL]: [failed, FULL_ANSWER] });
 
-        const events = await run('user-key');
+        const events = await run({ byokApiKey: 'user-key' });
 
         expect(served).toEqual([MODEL, MODEL]);
+        expect(events.at(-1)).toMatchObject({
+          type: 'done',
+          usage: {
+            inputTokens: 2 * INPUT_TOKENS,
+            outputTokens: 2 * OUTPUT_TOKENS,
+          },
+        });
+      });
+
+      it('switches models after a tool call the failure kept from running', async () => {
+        const toolCallThenFailed = [TOOL_CALL, ...failed];
+        const { run, served, searchNotes } = setup({
+          [MODEL]: [[TOOL_CALL, finish('tool-calls')], toolCallThenFailed],
+          [FALLBACK]: [FULL_ANSWER],
+        });
+
+        const events = await run();
+
+        expect(served).toEqual([MODEL, MODEL, FALLBACK]);
+        expect(searchNotes).toHaveBeenCalledTimes(1);
         expect(events.at(-1)).toMatchObject({ type: 'done' });
+      });
+
+      it('does not switch models after partial text in a continuation step', async () => {
+        const { run, served } = setup({
+          [MODEL]: [
+            [TOOL_CALL, finish('tool-calls')],
+            [...text(PARTIAL), ...failed],
+          ],
+        });
+
+        const events = await run();
+
+        expect(served).toEqual([MODEL, MODEL]);
+        expect(textOf(events)).toBe(PARTIAL);
+        expect(events.at(-1)).toMatchObject({
+          type: 'error',
+          usage: {
+            inputTokens: 2 * INPUT_TOKENS,
+            outputTokens: 2 * OUTPUT_TOKENS,
+          },
+        });
       });
     }
   );
+
+  it('charges the failed call to the turn budget before a rescue', async () => {
+    const { run, served } = setup({
+      [MODEL]: [
+        [TOOL_CALL, finish('tool-calls')],
+        [PROVIDER_FAILURE, finish('error', 1_000_000)],
+      ],
+      [FALLBACK]: [FULL_ANSWER],
+    });
+
+    const events = await run({
+      maxTurnTokens: 10_000_000,
+      maxTurnCostUsd: 0.5,
+      pricing: { inputCostPerToken: 1e-6, outputCostPerToken: 1e-6 },
+    });
+
+    expect(served).toEqual([MODEL, MODEL]);
+    expect(events.at(-1)).toMatchObject({ type: 'error' });
+  });
+
+  it('does not retry a BYOK turn whose error is not an overload', async () => {
+    const { run, served } = setup({
+      [MODEL]: [
+        [{ type: 'error', error: new Error('bad request') }, finish('error')],
+      ],
+    });
+
+    const events = await run({ byokApiKey: 'user-key' });
+
+    expect(served).toEqual([MODEL]);
+    expect(events.at(-1)).toMatchObject({ type: 'error' });
+  });
 
   it('reports the error when the last candidate fails too', async () => {
     const { run } = setup({
@@ -231,12 +319,27 @@ describe('a provider error sent inside a 200 stream', () => {
     ]);
   });
 
-  it('reports a step the provider closes as failed without an error part', async () => {
-    const { run } = setup({ [MODEL]: [[...text(PARTIAL), finish('error')]] });
+  it.each<FinishReason>(['error', 'interrupted'])(
+    'reports a step that ends as %s without an error part',
+    async (closing) => {
+      const { run, recordFailure } = setup({
+        [MODEL]: [[...text(PARTIAL), finish(closing)]],
+      });
+
+      expect((await run()).at(-1)).toMatchObject({
+        type: 'error',
+        error: { code: 'AI_PROVIDER_ERROR' },
+      });
+      expect(recordFailure).toHaveBeenCalledExactlyOnceWith('anthropic');
+    }
+  );
+
+  it('completes a step that ends as other without an error part', async () => {
+    const { run } = setup({ [MODEL]: [[...text(ANSWER), finish('other')]] });
 
     expect((await run()).at(-1)).toMatchObject({
-      type: 'error',
-      error: { code: 'AI_PROVIDER_ERROR' },
+      type: 'done',
+      stopReason: 'completed',
     });
   });
 

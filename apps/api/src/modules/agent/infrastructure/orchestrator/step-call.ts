@@ -52,8 +52,8 @@ import { bestEffortUsage, type StepUsageAccumulator } from './turn-usage';
 const AGENT_TEMPERATURE = 0.7;
 const TOOL_ERROR_LOG_MAX_CHARS = 300;
 const AGENT_RUN_FAILED = 'Agent run failed';
-const FINISH_REASON_ERROR = 'error';
 const FINISH_REASON_OTHER = 'other';
+const FAILED_FINISH_REASONS = new Set<string | null>(['error', 'interrupted']);
 
 export function errorMessage(error: unknown, redact: boolean): string {
   if (redact) {
@@ -62,15 +62,15 @@ export function errorMessage(error: unknown, redact: boolean): string {
   return error instanceof Error ? reasonOf(error) : AGENT_RUN_FAILED;
 }
 
-// A provider error inside a 200 stream still ends the step normally for the SDK:
-// most providers close it as `error`, Anthropic as `other`. After an error the
-// model got past, the step closes with the reason the model gave.
+// A call that fails inside a 200 stream still ends the step normally for the SDK,
+// and `other` alone is not a failure: a provider uses it for reasons it cannot
+// map. After an error the model got past, the step closes with the model's reason.
 function endedByProviderError(
   finishReason: string | null,
   streamError: unknown
 ): boolean {
   return (
-    finishReason === FINISH_REASON_ERROR ||
+    FAILED_FINISH_REASONS.has(finishReason) ||
     (streamError !== undefined && finishReason === FINISH_REASON_OTHER)
   );
 }
@@ -279,7 +279,7 @@ export async function* runStepCall(
         onError: logStreamErrorRedacted(logger, { userId, model }),
         onStepEnd: ({ toolResults, usage, finishReason }) => {
           const mayHaveFailed =
-            finishReason === FINISH_REASON_ERROR ||
+            FAILED_FINISH_REASONS.has(finishReason) ||
             finishReason === FINISH_REASON_OTHER;
           if (toolResults.length > 0 || !mayHaveFailed) {
             turn.progressed = true;
@@ -370,7 +370,11 @@ export async function* runStepCall(
         case 'tool-call':
           health.toolCalls += 1;
           break;
+        case 'tool-result':
+          health.toolsRan += 1;
+          break;
         case 'tool-error':
+          health.toolsRan += 1;
           health.toolErrors += 1;
           logger.warn({
             event: 'agent.tool.error',
@@ -419,7 +423,7 @@ export async function* runStepCall(
     if (endedByProviderError(health.finishReason, streamError)) {
       return {
         kind: STEP_CALL_KIND.ERRORED,
-        cause: streamError ?? new Error('The provider ended the step in error'),
+        cause: streamError ?? new Error('The provider cut the response short'),
         fromStream: true,
         usage: await result.usage,
         health,
