@@ -4,6 +4,7 @@ import {
   createAuthStore,
   createTokenStorage,
   readPersistedAuth,
+  type AuthApiAdapter,
   type AuthStoreInstance,
   type AuthUserProfile,
   type TokenStorage,
@@ -204,13 +205,16 @@ function bodiesSentTo(path: string): Record<string, unknown>[] {
 }
 
 function createAdapter(refreshTokenVault: RefreshTokenVault | undefined) {
-  return createAuthApiAdapter({
+  const adapter: AuthApiAdapter = createAuthApiAdapter({
     httpClient,
     tokenStorage,
     authStore,
     refreshTokenVault,
-    onSessionLost: () => undefined,
+    onSessionLost: () => {
+      void performSessionLogout({ authApi: adapter, authStore });
+    },
   });
+  return adapter;
 }
 
 beforeEach(() => {

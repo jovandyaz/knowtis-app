@@ -59,6 +59,7 @@ export const authApi = createAuthApiAdapter({
   tokenStorage,
   authStore,
   refreshTokenVault,
+  onSessionLost: handleSessionExpired,
 });
 
 const initAnonymousSessionWithVault: InitAuthDeps['initAnonymousSession'] = (

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { agentClient, aiClient } from '@knowtis/api-client';
+import { agentClient, aiClient, httpClient } from '@knowtis/api-client';
 
 import { AUTH_STORAGE_KEY } from '../constants';
 
@@ -18,6 +18,12 @@ const [[expireAgentSession], [expireAiSession]] = [
   onAgentSessionExpired.mock.calls[0],
   onAiSessionExpired.mock.calls[0],
 ];
+
+function sentPaths(): string[] {
+  return fetchMock.mock.calls.map(([url]) =>
+    new URL(url).pathname.replace('/api/v1', '')
+  );
+}
 
 describe('losing the session of a registered user', () => {
   beforeEach(() => {
@@ -48,9 +54,7 @@ describe('losing the session of a registered user', () => {
       expire?.();
 
       await vi.waitFor(() => expect(redirectToLogin).toHaveBeenCalledOnce());
-      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-        expect.stringMatching(/\/auth\/logout$/),
-      ]);
+      expect(sentPaths()).toEqual(['/auth/logout']);
       expect(authStore.getState().isAuthenticated).toBe(false);
     }
   );
@@ -62,6 +66,20 @@ describe('losing the session of a registered user', () => {
     await vi.waitFor(() => expect(redirectToLogin).toHaveBeenCalled());
     expect(redirectToLogin).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('ends it when a request finds that the API refuses to refresh it', async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      url.endsWith('/auth/logout')
+        ? new Response(null, { status: 204 })
+        : new Response('{}', { status: 401 })
+    );
+
+    await httpClient.get('/notes').catch((error: unknown) => error);
+
+    await vi.waitFor(() => expect(redirectToLogin).toHaveBeenCalledOnce());
+    expect(sentPaths()).toEqual(['/notes', '/auth/refresh', '/auth/logout']);
+    expect(authStore.getState().isAuthenticated).toBe(false);
   });
 
   function hearAnEmptySessionFromAnotherTab() {

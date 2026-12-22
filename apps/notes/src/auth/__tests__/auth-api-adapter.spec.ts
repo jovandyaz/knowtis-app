@@ -140,8 +140,17 @@ describe('createAuthApiAdapter', () => {
     vi.restoreAllMocks();
   });
 
+  function createWebAdapter(onSessionLost = vi.fn()) {
+    return createAuthApiAdapter({
+      httpClient,
+      tokenStorage,
+      authStore,
+      onSessionLost,
+    });
+  }
+
   it('registers a refresh token callback on creation', () => {
-    createAuthApiAdapter({ httpClient, tokenStorage, authStore });
+    createWebAdapter();
     expect(httpClient.setRefreshTokenCallback).toHaveBeenCalledOnce();
     expect(httpClient.setRefreshTokenCallback).toHaveBeenCalledWith(
       expect.any(Function)
@@ -151,11 +160,7 @@ describe('createAuthApiAdapter', () => {
   describe('login', () => {
     it('calls POST /auth/login with skipAuth and stores access token only', async () => {
       httpClient.post.mockResolvedValue(AUTH_RESPONSE);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       const result = await adapter.login({
         email: 'a@b.com',
@@ -174,11 +179,7 @@ describe('createAuthApiAdapter', () => {
     it('forwards anonymousUserId + the in-memory anonymousToken when an anonymous session exists, then clears it', async () => {
       makeAnonymousContext(tokenStorage, authStore);
       httpClient.post.mockResolvedValue(AUTH_RESPONSE);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.login({ email: 'a@b.com', password: 'pass' });
 
@@ -199,11 +200,7 @@ describe('createAuthApiAdapter', () => {
       seedAnonymousSession('{not-json', { stringified: true });
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       httpClient.post.mockResolvedValue(AUTH_RESPONSE);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.login({ email: 'a@b.com', password: 'pass' });
 
@@ -217,11 +214,7 @@ describe('createAuthApiAdapter', () => {
     it('does not forward anonymous fields when the guest has no token and its refresh is rejected', async () => {
       seedAnonymousSession(VALID_ANON_MARKER);
       httpClient.post.mockImplementation(rejectRefresh);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.login({ email: 'a@b.com', password: 'pass' });
 
@@ -238,11 +231,7 @@ describe('createAuthApiAdapter', () => {
         expiresAt: Date.now() - 1_000,
       });
       httpClient.post.mockResolvedValue(AUTH_RESPONSE);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.login({ email: 'a@b.com', password: 'pass' });
 
@@ -257,11 +246,7 @@ describe('createAuthApiAdapter', () => {
   describe('register', () => {
     it('calls POST /auth/register with skipAuth and stores access token only', async () => {
       httpClient.post.mockResolvedValue(AUTH_RESPONSE);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       const result = await adapter.register({
         email: 'a@b.com',
@@ -281,11 +266,7 @@ describe('createAuthApiAdapter', () => {
     it('forwards anonymousUserId + the in-memory anonymousToken when an anonymous session exists, then clears it', async () => {
       makeAnonymousContext(tokenStorage, authStore);
       httpClient.post.mockResolvedValue(AUTH_RESPONSE);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.register({
         email: 'a@b.com',
@@ -310,11 +291,7 @@ describe('createAuthApiAdapter', () => {
     it('does not forward anonymous fields when the marker is malformed, expired, or its guest cannot be refreshed', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       httpClient.post.mockImplementation(rejectRefresh);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
       const baseInput = { email: 'a@b.com', name: 'Test', password: 'pass' };
       const baseExpected = TIMED_REQUEST;
 
@@ -350,11 +327,7 @@ describe('createAuthApiAdapter', () => {
   describe('logout', () => {
     it('sends empty body to /auth/logout then clears tokens', async () => {
       httpClient.post.mockResolvedValue(undefined);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.logout();
 
@@ -368,11 +341,7 @@ describe('createAuthApiAdapter', () => {
 
     it('clears tokens even if the server call fails', async () => {
       httpClient.post.mockRejectedValue(new Error('network'));
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.logout();
 
@@ -387,11 +356,7 @@ describe('createAuthApiAdapter', () => {
 
     it('calls POST /auth/refresh with empty body and stores access token only', async () => {
       httpClient.post.mockResolvedValue(AUTH_TOKENS);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       const result = await adapter.refreshToken();
 
@@ -416,11 +381,7 @@ describe('createAuthApiAdapter', () => {
         avatarUrl: null,
       };
       httpClient.get.mockResolvedValue({ user: profile });
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       const result = await adapter.getProfile();
 
@@ -432,11 +393,7 @@ describe('createAuthApiAdapter', () => {
   describe('forgotPassword', () => {
     it('calls POST /auth/forgot-password with skipAuth', async () => {
       httpClient.post.mockResolvedValue(undefined);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.forgotPassword('a@b.com');
 
@@ -451,11 +408,7 @@ describe('createAuthApiAdapter', () => {
   describe('resetPassword', () => {
     it('calls POST /auth/reset-password with skipAuth', async () => {
       httpClient.post.mockResolvedValue(undefined);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.resetPassword('tok', 'newpass');
 
@@ -470,11 +423,7 @@ describe('createAuthApiAdapter', () => {
   describe('verifyEmail', () => {
     it('calls POST /auth/verify-email with skipAuth', async () => {
       httpClient.post.mockResolvedValue(undefined);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.verifyEmail('tok');
 
@@ -489,11 +438,7 @@ describe('createAuthApiAdapter', () => {
   describe('verifyEmailCode', () => {
     it('calls POST /auth/verify-email/code (authenticated)', async () => {
       httpClient.post.mockResolvedValue(undefined);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.verifyEmailCode('123456');
 
@@ -506,11 +451,7 @@ describe('createAuthApiAdapter', () => {
   describe('resendVerification', () => {
     it('calls POST /auth/resend-verification (authenticated)', async () => {
       httpClient.post.mockResolvedValue(undefined);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.resendVerification();
 
@@ -525,7 +466,7 @@ describe('createAuthApiAdapter', () => {
     it('returns new access token on successful refresh', async () => {
       httpClient.post.mockResolvedValue(AUTH_TOKENS);
       showUser(authStore, { id: '1', isAnonymous: false });
-      createAuthApiAdapter({ httpClient, tokenStorage, authStore });
+      createWebAdapter();
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
       const result = await callback();
@@ -536,7 +477,7 @@ describe('createAuthApiAdapter', () => {
     it('refreshes an anonymous session via the refresh cookie', async () => {
       httpClient.post.mockResolvedValue(AUTH_TOKENS);
       showUser(authStore, { id: '1', isAnonymous: true });
-      createAuthApiAdapter({ httpClient, tokenStorage, authStore });
+      createWebAdapter();
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
       const result = await callback();
@@ -559,7 +500,7 @@ describe('createAuthApiAdapter', () => {
         accessToken: 'replacement-at',
       });
       showUser(authStore, { id: '1', isAnonymous: true });
-      createAuthApiAdapter({ httpClient, tokenStorage, authStore });
+      createWebAdapter();
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
       const result = await callback();
@@ -574,29 +515,21 @@ describe('createAuthApiAdapter', () => {
       expect(authStore.getState().logout).not.toHaveBeenCalled();
     });
 
-    it('clears store, redirects to login and returns null when the credential is rejected for a non-anonymous user', async () => {
+    it('only reports the loss when the credential of a registered user is rejected', async () => {
       const onSessionLost = vi.fn();
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       httpClient.post.mockRejectedValue(
         new ApiClientError('Invalid refresh token', 401)
       );
       showUser(authStore, { id: '1', isAnonymous: false });
-      createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-        onSessionLost,
-      });
+      createWebAdapter(onSessionLost);
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
-      const result = await callback();
 
-      expect(result).toBeNull();
-      await vi.waitFor(() => {
-        expect(tokenStorage.clearTokens).toHaveBeenCalled();
-      });
-      expect(authStore.getState().logout).toHaveBeenCalledTimes(1);
-      expect(onSessionLost).toHaveBeenCalledTimes(1);
+      await expect(callback()).resolves.toBeNull();
+      expect(onSessionLost).toHaveBeenCalledOnce();
+      expect(authStore.getState().logout).not.toHaveBeenCalled();
+      expect(httpClient.post).toHaveBeenCalledOnce();
     });
 
     it.each([
@@ -609,12 +542,7 @@ describe('createAuthApiAdapter', () => {
         const onSessionLost = vi.fn();
         httpClient.post.mockRejectedValue(failure);
         showUser(authStore, { id: '1', isAnonymous: false });
-        createAuthApiAdapter({
-          httpClient,
-          tokenStorage,
-          authStore,
-          onSessionLost,
-        });
+        createWebAdapter(onSessionLost);
 
         const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
 
@@ -631,7 +559,7 @@ describe('createAuthApiAdapter', () => {
       const failure = new ApiClientError('Service Unavailable', 503);
       httpClient.post.mockRejectedValue(failure);
       showUser(authStore, { id: '1', isAnonymous: true });
-      createAuthApiAdapter({ httpClient, tokenStorage, authStore });
+      createWebAdapter();
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
 
@@ -800,7 +728,7 @@ describe('createAuthApiAdapter', () => {
       expect(refreshTokenVault.write).toHaveBeenCalledWith('new-rt');
     });
 
-    it('signs a registered user out of both tokens when the refresh is rejected', async () => {
+    it('forgets the stored token and reports the loss when the refresh is rejected', async () => {
       const onSessionLost = vi.fn();
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       httpClient.post.mockImplementation(async (url: string) => {
@@ -815,10 +743,7 @@ describe('createAuthApiAdapter', () => {
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
 
       await expect(callback()).resolves.toBeNull();
-      await vi.waitFor(() => {
-        expect(tokenStorage.clearTokens).toHaveBeenCalled();
-      });
-      expect(refreshTokenVault.clear).toHaveBeenCalled();
+      expect(refreshTokenVault.clear).toHaveBeenCalledOnce();
       expect(onSessionLost).toHaveBeenCalledOnce();
     });
 
@@ -874,11 +799,7 @@ describe('createAuthApiAdapter', () => {
             resolvePost = resolve;
           })
       );
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       const callA = adapter.refreshToken();
       const callB = adapter.refreshToken();
@@ -899,11 +820,7 @@ describe('createAuthApiAdapter', () => {
 
     it('allows a new refresh after the previous one settles', async () => {
       httpClient.post.mockResolvedValueOnce(AUTH_TOKENS);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.refreshToken();
 
@@ -919,11 +836,7 @@ describe('createAuthApiAdapter', () => {
 
     it('clears the in-flight promise on failure so retries are possible', async () => {
       httpClient.post.mockRejectedValueOnce(new Error('boom'));
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await expect(adapter.refreshToken()).rejects.toThrow('boom');
 

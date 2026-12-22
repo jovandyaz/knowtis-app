@@ -34,7 +34,8 @@ import {
 } from './session-owner';
 
 interface CreateAuthApiAdapterDeps extends SessionContext {
-  onSessionLost?: () => void;
+  /** Told that the API refused the session of a registered user. */
+  onSessionLost: () => void;
 }
 
 interface MigrationFields {
@@ -42,18 +43,7 @@ interface MigrationFields {
   anonymousToken: string;
 }
 
-const DEFAULT_LOGIN_PATH = '/login';
 const REVOKE_TIMEOUT_MS = 10_000;
-
-function defaultOnSessionLost(): void {
-  if (typeof window === 'undefined') {
-    return;
-  }
-  if (window.location.pathname.startsWith(DEFAULT_LOGIN_PATH)) {
-    return;
-  }
-  window.location.href = DEFAULT_LOGIN_PATH;
-}
 
 export function createAuthApiAdapter(
   deps: CreateAuthApiAdapterDeps
@@ -63,7 +53,7 @@ export function createAuthApiAdapter(
     tokenStorage,
     authStore,
     refreshTokenVault,
-    onSessionLost = defaultOnSessionLost,
+    onSessionLost,
   } = deps;
 
   /** Resolves null when the API refuses the stored session. Any other failure
@@ -300,20 +290,8 @@ export function createAuthApiAdapter(
       if (classifyRefreshFailure(error) === 'unavailable') {
         throw error;
       }
-      console.warn(
-        '[AuthApiAdapter] Refresh credential rejected, logging out:',
-        error
-      );
-      authStore.getState().logout();
-      void logout();
-      try {
-        onSessionLost();
-      } catch (sessionLostError) {
-        console.warn(
-          '[AuthApiAdapter] onSessionLost callback failed:',
-          sessionLostError
-        );
-      }
+      console.warn('[AuthApiAdapter] Refresh credential rejected:', error);
+      onSessionLost();
       return null;
     }
   });
