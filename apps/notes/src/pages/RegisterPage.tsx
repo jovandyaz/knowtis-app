@@ -6,6 +6,7 @@ import { Link, useNavigate } from '@tanstack/react-router';
 
 import { applyServerFieldErrors } from '@/auth';
 import { getAnonymousUserId } from '@/auth/anonymous-session';
+import { NotesNotMovedError } from '@/auth/auth-api-adapter';
 import { VerifyCodeStep } from '@/components/auth/VerifyCodeStep';
 import { ROUTES } from '@/config';
 import { useRateLimitState } from '@/hooks/useRateLimitState';
@@ -16,7 +17,7 @@ import type { RegisterFormData } from '@jovandyaz/auth-react';
 import { createRegisterSchema, useRegister } from '@jovandyaz/auth-react';
 import { toast } from 'sonner';
 
-import { ApiClientError } from '@knowtis/api-client';
+import { ApiClientError, isClientError } from '@knowtis/api-client';
 import {
   CardContent,
   CardDescription,
@@ -118,6 +119,7 @@ export function RegisterPage() {
     ? registerMutation.error
     : null;
   const emailAlreadyRegistered = registerError?.status === 409;
+  const notesNotMoved = registerMutation.error instanceof NotesNotMovedError;
   const hasFieldErrors =
     emailAlreadyRegistered || !!registerError?.errors?.length;
 
@@ -143,12 +145,23 @@ export function RegisterPage() {
           />
 
           <MutationErrorAlert
-            error={registerMutation.error}
+            error={isClientError(registerError) ? registerError : null}
             isError={registerMutation.isError}
             rateLimited={rateLimited}
             hasFieldErrors={hasFieldErrors}
-            fallbackMessage={t('register.failedError')}
+            fallbackMessage={t(
+              notesNotMoved ? 'register.notesNotMoved' : 'register.failedError'
+            )}
           />
+          {notesNotMoved && (
+            <Link
+              to={ROUTES.LOGIN}
+              search={{ redirect: undefined }}
+              className="block text-sm font-medium text-(--foreground) hover:underline"
+            >
+              {t('register.signInToMoveNotes')}
+            </Link>
+          )}
 
           <FormField
             id="name"

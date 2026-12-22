@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 
+import { NotesNotMovedError } from '@/auth/auth-api-adapter';
 import i18n from '@/lib/i18n';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -130,5 +131,39 @@ describe('RegisterPage', () => {
       name: 'Is this address yours? Reset the password to reclaim it.',
     });
     expect(reclaim).toHaveAttribute('href', '/forgot-password');
+  });
+
+  it('says the account exists and leads to sign in when the notes could not move', async () => {
+    const api = renderPage(
+      createAuthApiMock({
+        register: vi.fn().mockRejectedValue(new NotesNotMovedError()),
+      })
+    );
+
+    await submitRegistration();
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(
+      "Your account was created, but your notes haven't moved to it yet. Sign in to move them."
+    );
+    expect(
+      screen.getByRole('link', { name: 'Sign in and move my notes' })
+    ).toHaveAttribute('href', '/login');
+    expect(api.register).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a masked server error', new ApiClientError('Internal server error', 503)],
+    ['a Keychain failure', new Error('Keychain error -34018')],
+  ])('claims no account after %s', async (_label, failure) => {
+    renderPage(
+      createAuthApiMock({ register: vi.fn().mockRejectedValue(failure) })
+    );
+
+    await submitRegistration();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /^Registration failed$/
+    );
   });
 });

@@ -13,7 +13,7 @@ import type { LoginFormData } from '@jovandyaz/auth-react';
 import { createLoginSchema, useLogin } from '@jovandyaz/auth-react';
 import { toast } from 'sonner';
 
-import { ApiClientError } from '@knowtis/api-client';
+import { ApiClientError, isClientError } from '@knowtis/api-client';
 import {
   CardContent,
   CardDescription,
@@ -93,11 +93,11 @@ export function LoginPage() {
           />
 
           <MutationErrorAlert
-            error={login.error}
+            error={isClientError(login.error) ? login.error : null}
             isError={login.isError}
             rateLimited={rateLimited}
             hasFieldErrors={hasFieldErrors}
-            fallbackMessage={t('login.invalidCredentials')}
+            fallbackMessage={t('login.unavailable')}
           />
 
           <FormField

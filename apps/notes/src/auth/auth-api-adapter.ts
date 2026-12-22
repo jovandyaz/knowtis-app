@@ -12,6 +12,7 @@ import type {
 } from '@jovandyaz/auth-react';
 
 import {
+  ApiClientError,
   classifyRefreshFailure,
   markSessionOwnerChange,
   refreshSessionTokens,
@@ -39,6 +40,16 @@ interface CreateAuthApiAdapterDeps {
 }
 
 const DEFAULT_LOGIN_PATH = '/login';
+const SERVICE_UNAVAILABLE = 503;
+
+/** The account exists but the guest's notes stayed behind: signing in moves
+ *  them, while signing up again is refused as a taken address. */
+export class NotesNotMovedError extends Error {
+  constructor(options?: ErrorOptions) {
+    super('The account was created without the notes of the guest', options);
+    this.name = 'NotesNotMovedError';
+  }
+}
 
 function defaultOnSessionLost(): void {
   if (typeof window === 'undefined') {
@@ -108,16 +119,36 @@ export function createAuthApiAdapter(
 
   async function openSession(
     path: '/auth/login' | '/auth/register',
-    input: LoginInput | RegisterInput
+    body: Record<string, unknown>
   ): Promise<AuthResponse> {
-    const migrationFields = await anonymousMigrationFields();
     const response = await httpClient.post<AuthResponse>(
       path,
-      { ...input, ...migrationFields },
+      body,
       sessionRequestOptions()
     );
     await startSession(response);
     return response;
+  }
+
+  async function login(input: LoginInput): Promise<AuthResponse> {
+    const guest = await anonymousMigrationFields();
+    return openSession('/auth/login', { ...input, ...guest });
+  }
+
+  async function register(input: RegisterInput): Promise<AuthResponse> {
+    const guest = await anonymousMigrationFields();
+    try {
+      return await openSession('/auth/register', { ...input, ...guest });
+    } catch (error) {
+      if (
+        guest &&
+        ApiClientError.isApiClientError(error) &&
+        error.status === SERVICE_UNAVAILABLE
+      ) {
+        throw new NotesNotMovedError({ cause: error });
+      }
+      throw error;
+    }
   }
 
   async function readTokenToRevoke(): Promise<string | null> {
@@ -154,11 +185,11 @@ export function createAuthApiAdapter(
 
   const adapter: AuthApiAdapter = {
     login(input: LoginInput): Promise<AuthResponse> {
-      return withSessionLock(() => openSession('/auth/login', input));
+      return withSessionLock(() => login(input));
     },
 
     register(input: RegisterInput): Promise<AuthResponse> {
-      return withSessionLock(() => openSession('/auth/register', input));
+      return withSessionLock(() => register(input));
     },
 
     logout(): Promise<void> {

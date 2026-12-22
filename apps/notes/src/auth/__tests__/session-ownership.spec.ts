@@ -516,19 +516,48 @@ describe('a guest whose login the API refuses', () => {
     vault = createStatefulVault('stored-rt');
   });
 
-  it.each(['login', 'register'] as const)(
+  it.each([
+    ['login', { status: 503 }],
+    ['register', { name: 'NotesNotMovedError', cause: { status: 503 } }],
+  ] as const)(
     'keeps its credential after a %s whose notes could not move, and sends it once',
-    async (action) => {
+    async (action, failure) => {
       replies[`/auth/${action}`] = () => UNAVAILABLE;
 
       await expect(
         createAdapter(vault)[action](CREDENTIALS)
-      ).rejects.toMatchObject({ status: 503 });
+      ).rejects.toMatchObject(failure);
 
       expect(sentPaths()).toEqual([`/auth/${action}`]);
       expect(vault.stored()).toBe('stored-rt');
       expect(tokenStorage.getAccessToken()).toBe('guest-1-at');
       expect(getAnonymousUserId()).toBe('guest-1');
+    }
+  );
+
+  it.each([
+    [
+      'the refresh before it failed',
+      () => {
+        tokenStorage.clearTokens();
+        replies['/auth/refresh'] = () => UNAVAILABLE;
+      },
+    ],
+    [
+      'no notes were waiting',
+      () => {
+        localStorage.clear();
+        replies['/auth/register'] = () => UNAVAILABLE;
+      },
+    ],
+  ])(
+    'claims no account for a register refused when %s',
+    async (_l, arrange) => {
+      arrange();
+
+      await expect(
+        createAdapter(vault).register(CREDENTIALS)
+      ).rejects.toMatchObject({ name: 'ApiClientError', status: 503 });
     }
   );
 
