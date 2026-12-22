@@ -44,6 +44,8 @@ const REGISTERED_ID = '00000000-0000-4000-8000-000000000651';
 const REGISTERED_EMAIL = `e-${REGISTERED_ID}@test.local`;
 const NEW_EMAIL = 'e-guest-migration-new@test.local';
 const PASSWORD = 'Passw0rd!';
+const CREDENTIALS = { email: REGISTERED_EMAIL, password: PASSWORD };
+const DAY_MS = 24 * 60 * 60 * 1000;
 const NATIVE_HEADERS = {
   origin: 'capacitor://localhost',
   'knowtis-client': 'ios',
@@ -181,6 +183,7 @@ describe.runIf(DB_AVAILABLE)('auth session routes (database)', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     await db.delete(users).where(inArray(users.id, [REGISTERED_ID, guest.id]));
     await db.delete(users).where(eq(users.email, NEW_EMAIL));
@@ -348,15 +351,33 @@ describe.runIf(DB_AVAILABLE)('auth session routes (database)', () => {
     expect(await sessionCountOf(REGISTERED_ID)).toBe(0);
   });
 
+  const ridCookieOf = (response: Response) =>
+    response.headers
+      .getSetCookie()
+      .map((cookie) => /^rid=([^;]+)/.exec(cookie)?.[1])
+      .find((value) => value !== undefined);
+
+  it('clears the cookies of a web logout whose token expired, and keeps its live successor', async () => {
+    const loggedInAt = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'], now: loggedInAt });
+    const expired = ridCookieOf(await post('login', CREDENTIALS));
+    vi.setSystemTime(loggedInAt + 6 * DAY_MS);
+    const successor = ridCookieOf(
+      await post('refresh', {}, { cookie: `rid=${expired}` })
+    );
+    vi.setSystemTime(loggedInAt + 8 * DAY_MS);
+
+    const logout = await post('logout', {}, { cookie: `rid=${expired}` });
+
+    expect(logout.status).toBe(204);
+    expect(logout.headers.getSetCookie()).toEqual([
+      expect.stringMatching(/^rid=;/),
+    ]);
+    const refresh = await post('refresh', {}, { cookie: `rid=${successor}` });
+    expect(refresh.status).toBe(200);
+  });
+
   describe('a rotated token that comes back over the other transport', () => {
-    const CREDENTIALS = { email: REGISTERED_EMAIL, password: PASSWORD };
-
-    const ridCookieOf = (response: Response) =>
-      response.headers
-        .getSetCookie()
-        .map((cookie) => /^rid=([^;]+)/.exec(cookie)?.[1])
-        .find((value) => value !== undefined);
-
     const passGraceWindow = () =>
       db
         .update(sessions)
