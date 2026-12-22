@@ -158,6 +158,75 @@ describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
     expect(remaining).toEqual([]);
   });
 
+  it('stores no successor when the presented session cannot be stamped', async () => {
+    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    await createSession(DB_USER_ID, CURRENT_FAMILY_ID, 'presented-hash');
+    const failingUpdates = {
+      transaction: (work: Parameters<Database['transaction']>[0]) =>
+        db.transaction((tx) =>
+          work(
+            new Proxy(tx, {
+              get: (target, property) => {
+                if (property === 'update') {
+                  throw new Error('connection lost');
+                }
+                return Reflect.get(target, property);
+              },
+            })
+          )
+        ),
+    } as unknown as Database;
+
+    const rotation = await new DrizzleSessionRepository(failingUpdates).rotate({
+      presentedTokenHash: 'presented-hash',
+      graceMs: 30_000,
+      recoverUnconfirmed: true,
+      successor: {
+        userId: DB_USER_ID,
+        familyId: CURRENT_FAMILY_ID,
+        refreshTokenHash: 'successor-hash',
+        expiresAt: SESSION_EXPIRES_AT,
+      },
+    });
+
+    expect(rotation.isErr()).toBe(true);
+    const stored = await db
+      .select({ hash: sessions.refreshTokenHash })
+      .from(sessions)
+      .where(eq(sessions.familyId, CURRENT_FAMILY_ID));
+    expect(stored).toEqual([{ hash: 'presented-hash' }]);
+  });
+
+  it('leaves the presented session live when its successor cannot be stored', async () => {
+    const log = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+    await createSession(DB_USER_ID, CURRENT_FAMILY_ID, 'presented-hash');
+    await createSession(DB_USER_ID, STALE_FAMILY_ID, COLLIDING_HASH);
+
+    const rotation = await repo.rotate({
+      presentedTokenHash: 'presented-hash',
+      graceMs: 30_000,
+      recoverUnconfirmed: true,
+      successor: {
+        userId: DB_USER_ID,
+        familyId: CURRENT_FAMILY_ID,
+        refreshTokenHash: COLLIDING_HASH,
+        expiresAt: SESSION_EXPIRES_AT,
+      },
+    });
+
+    expect(rotation._unsafeUnwrapErr()).toEqual({
+      code: AuthErrorCodes.INTERNAL_ERROR,
+      message: 'Failed to rotate session',
+    });
+    expect(await repo.findByRefreshTokenHash('presented-hash')).toMatchObject({
+      rotatedAt: null,
+    });
+    expect(JSON.stringify(log.mock.calls)).toContain(REFRESH_TOKEN_HASH_INDEX);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(COLLIDING_HASH);
+  });
+
   describe('a session the database rejects', () => {
     const createForMissingUser = () =>
       repo.create({

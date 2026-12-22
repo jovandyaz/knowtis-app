@@ -22,13 +22,30 @@ export interface CreateSessionData {
   readonly expiresAt: Date;
 }
 
+export type RotationOutcome =
+  | 'rotated'
+  | 'grace'
+  | 'recovered'
+  | 'reused'
+  | 'missing';
+
+export interface RotateSessionData {
+  readonly presentedTokenHash: string;
+  readonly graceMs: number;
+  readonly recoverUnconfirmed: boolean;
+  readonly successor: CreateSessionData;
+}
+
 export interface SessionRepository {
   create(
     data: CreateSessionData
   ): Promise<Result<SessionEntity, AuthDomainError>>;
   findByRefreshTokenHash(hash: string): Promise<SessionEntity | null>;
   hasLiveSessionForFamily(familyId: string): Promise<boolean>;
-  markRotated(id: string): Promise<void>;
+  /** `reused` and `missing` mean the family is already revoked and `successor` was not stored. */
+  rotate(
+    data: RotateSessionData
+  ): Promise<Result<RotationOutcome, AuthDomainError>>;
   deleteById(id: string): Promise<void>;
   deleteByFamilyId(familyId: string): Promise<void>;
   deleteAllByUserId(userId: string): Promise<void>;
@@ -36,5 +53,4 @@ export interface SessionRepository {
     userId: string,
     familyId: string
   ): Promise<void>;
-  deleteRotatedBefore(cutoff: Date): Promise<void>;
 }

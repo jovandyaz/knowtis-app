@@ -3,6 +3,8 @@ import {
   RefreshTokensHandler,
   TokenHasher,
   type CreateSessionData,
+  type RotateSessionData,
+  type RotationOutcome,
   type SessionEntity,
   type SessionRepository,
   type UserEntity,
@@ -75,12 +77,17 @@ class InMemorySessionRepository implements SessionRepository {
     );
   }
 
-  markRotated(id: string): Promise<void> {
-    const session = this.sessions.get(id);
-    if (session) {
-      this.sessions.set(id, { ...session, rotatedAt: new Date() });
+  async rotate({
+    presentedTokenHash,
+    successor,
+  }: RotateSessionData): Promise<Result<RotationOutcome, AuthDomainError>> {
+    const presented = await this.findByRefreshTokenHash(presentedTokenHash);
+    if (!presented || presented.rotatedAt) {
+      throw new Error('This fake only rotates a live token');
     }
-    return Promise.resolve();
+    await this.create(successor);
+    this.sessions.set(presented.id, { ...presented, rotatedAt: new Date() });
+    return ok('rotated');
   }
 
   deleteById(id: string): Promise<void> {
@@ -102,12 +109,6 @@ class InMemorySessionRepository implements SessionRepository {
   ): Promise<void> {
     return this.deleteWhere(
       (session) => session.userId === userId && session.familyId !== familyId
-    );
-  }
-
-  deleteRotatedBefore(cutoff: Date): Promise<void> {
-    return this.deleteWhere(
-      (session) => session.rotatedAt !== null && session.rotatedAt < cutoff
     );
   }
 

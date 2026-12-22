@@ -25,7 +25,7 @@ export class LogoutUserHandler {
       await this.sessionRepository.findByRefreshTokenHash(tokenHash);
 
     if (session) {
-      await this.sessionRepository.deleteById(session.id);
+      await this.sessionRepository.deleteByFamilyId(session.familyId);
       this.eventEmitter.emit(
         AuthEventName.LOGOUT,
         new UserLoggedOutEvent(session.userId, new Date())

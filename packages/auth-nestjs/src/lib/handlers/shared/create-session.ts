@@ -13,16 +13,22 @@ import type {
 } from '@jovandyaz/auth/server';
 import { err, ok, type Result } from 'neverthrow';
 
-import type { SessionRepository } from '../../ports/session.repository';
+import type {
+  CreateSessionData,
+  SessionRepository,
+} from '../../ports/session.repository';
 import type { TokenService } from '../../ports/token.service';
 import { TokenHasher } from '../../services/token-hasher.service';
 
 const MS_PER_SECOND = 1000;
 
-interface CreateSessionDeps {
+interface SignSessionDeps {
   tokenService: TokenService;
-  sessionRepository: SessionRepository;
   tokenHasher: TokenHasher;
+}
+
+interface CreateSessionDeps extends SignSessionDeps {
+  sessionRepository: SessionRepository;
 }
 
 interface CreateSessionParams {
@@ -34,6 +40,11 @@ interface CreateSessionParams {
   familyId?: string | undefined;
   client?: SessionClient | undefined;
   familyIssuedAt?: number | undefined;
+}
+
+interface SignedSession {
+  readonly tokens: AuthTokens;
+  readonly session: CreateSessionData;
 }
 
 export function resolveSessionExpiry(params: {
@@ -57,10 +68,10 @@ export function resolveSessionExpiry(params: {
   );
 }
 
-export async function createSessionWithTokens(
-  deps: CreateSessionDeps,
+export async function signSession(
+  deps: SignSessionDeps,
   params: CreateSessionParams
-): Promise<Result<AuthTokens, AuthDomainError>> {
+): Promise<Result<SignedSession, AuthDomainError>> {
   const now = Date.now();
   const familyId = params.familyId ?? randomUUID();
   const client = params.client ?? 'web';
@@ -92,17 +103,32 @@ export async function createSessionWithTokens(
 
   const tokens = tokensResult.value;
 
-  const sessionResult = await deps.sessionRepository.create({
-    userId: params.userId,
-    familyId,
-    refreshTokenHash: deps.tokenHasher.hash(tokens.refreshToken),
-    userAgent: params.userAgent,
-    ipAddress: params.ipAddress,
-    expiresAt,
+  return ok({
+    tokens,
+    session: {
+      userId: params.userId,
+      familyId,
+      refreshTokenHash: deps.tokenHasher.hash(tokens.refreshToken),
+      userAgent: params.userAgent,
+      ipAddress: params.ipAddress,
+      expiresAt,
+    },
   });
-  if (sessionResult.isErr()) {
-    return err(sessionResult.error);
+}
+
+export async function createSessionWithTokens(
+  deps: CreateSessionDeps,
+  params: CreateSessionParams
+): Promise<Result<AuthTokens, AuthDomainError>> {
+  const signed = await signSession(deps, params);
+  if (signed.isErr()) {
+    return err(signed.error);
   }
 
-  return ok(tokens);
+  const stored = await deps.sessionRepository.create(signed.value.session);
+  if (stored.isErr()) {
+    return err(stored.error);
+  }
+
+  return ok(signed.value.tokens);
 }

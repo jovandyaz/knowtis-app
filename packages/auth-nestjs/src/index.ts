@@ -51,6 +51,8 @@ export type {
   SessionRepository,
   SessionEntity,
   CreateSessionData,
+  RotateSessionData,
+  RotationOutcome,
 } from './lib/ports/session.repository';
 export type {
   TokenService,

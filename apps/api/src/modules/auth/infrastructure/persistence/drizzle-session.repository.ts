@@ -1,20 +1,34 @@
 import type {
   CreateSessionData,
+  RotateSessionData,
+  RotationOutcome,
   SessionEntity,
   SessionRepository,
 } from '@jovandyaz/auth-nestjs';
 import { AuthErrors } from '@jovandyaz/auth/server';
 import type { AuthDomainError } from '@jovandyaz/auth/server';
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { and, eq, gt, isNotNull, isNull, lt, ne } from 'drizzle-orm';
+import { and, eq, exists, gt, gte, isNull, lt, ne, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { err, ok, type Result } from 'neverthrow';
 
 import { databaseDiagnostics } from '../../../../core/errors/database-diagnostics';
 import {
   DATABASE_CONNECTION,
   sessions,
+  users,
   type Database,
 } from '../../../../database';
+
+type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
+
+interface PresentedSession {
+  readonly id: string;
+  readonly outcome: Exclude<RotationOutcome, 'missing'>;
+}
+
+const graceStart = (graceMs: number) =>
+  sql`clock_timestamp() - ${graceMs} * interval '1 millisecond'`;
 
 @Injectable()
 export class DrizzleSessionRepository implements SessionRepository {
@@ -31,14 +45,7 @@ export class DrizzleSessionRepository implements SessionRepository {
     try {
       const result = await this.db
         .insert(sessions)
-        .values({
-          userId: data.userId,
-          familyId: data.familyId,
-          refreshTokenHash: data.refreshTokenHash,
-          userAgent: data.userAgent ?? null,
-          ipAddress: data.ipAddress ?? null,
-          expiresAt: data.expiresAt,
-        })
+        .values(this.mapToRow(data))
         .returning();
 
       const session = result[0];
@@ -83,11 +90,19 @@ export class DrizzleSessionRepository implements SessionRepository {
     return result.length > 0;
   }
 
-  async markRotated(id: string): Promise<void> {
-    await this.db
-      .update(sessions)
-      .set({ rotatedAt: new Date() })
-      .where(eq(sessions.id, id));
+  async rotate(
+    data: RotateSessionData
+  ): Promise<Result<RotationOutcome, AuthDomainError>> {
+    try {
+      return ok(await this.db.transaction((tx) => this.rotateIn(tx, data)));
+    } catch (error) {
+      this.logger.error({
+        operation: 'rotateSession',
+        userId: data.successor.userId,
+        ...databaseDiagnostics(error),
+      });
+      return err(AuthErrors.internalError('Failed to rotate session'));
+    }
   }
 
   async deleteById(id: string): Promise<void> {
@@ -95,28 +110,155 @@ export class DrizzleSessionRepository implements SessionRepository {
   }
 
   async deleteByFamilyId(familyId: string): Promise<void> {
-    await this.db.delete(sessions).where(eq(sessions.familyId, familyId));
+    await this.db.transaction(async (tx) => {
+      await this.lockFamily(tx, familyId);
+      await tx.delete(sessions).where(eq(sessions.familyId, familyId));
+    });
   }
 
   async deleteAllByUserId(userId: string): Promise<void> {
-    await this.db.delete(sessions).where(eq(sessions.userId, userId));
+    await this.db.transaction(async (tx) => {
+      await this.lockOutRotations(tx, userId);
+      await tx.delete(sessions).where(eq(sessions.userId, userId));
+    });
   }
 
   async deleteAllByUserIdExceptFamily(
     userId: string,
     familyId: string
   ): Promise<void> {
-    await this.db
-      .delete(sessions)
-      .where(and(eq(sessions.userId, userId), ne(sessions.familyId, familyId)));
+    await this.db.transaction(async (tx) => {
+      await this.lockOutRotations(tx, userId);
+      await tx
+        .delete(sessions)
+        .where(
+          and(eq(sessions.userId, userId), ne(sessions.familyId, familyId))
+        );
+    });
   }
 
-  async deleteRotatedBefore(cutoff: Date): Promise<void> {
-    await this.db
+  private async rotateIn(
+    tx: Transaction,
+    data: RotateSessionData
+  ): Promise<RotationOutcome> {
+    const { userId, familyId } = data.successor;
+
+    // Taken before any session is read or locked, the order a revoke-all and a
+    // guest merge use: one already in flight is waited out here, so the reads
+    // below see its deletes instead of outliving them.
+    const [owner] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, userId))
+      .for('key share');
+    if (!owner) {
+      return 'missing';
+    }
+
+    await this.lockFamily(tx, familyId);
+
+    const presented = await this.findPresented(tx, data);
+    if (!presented || presented.outcome === 'reused') {
+      await tx.delete(sessions).where(eq(sessions.familyId, familyId));
+      return presented?.outcome ?? 'missing';
+    }
+
+    const [successor] = await tx
+      .insert(sessions)
+      .values(this.mapToRow(data.successor))
+      .returning({ id: sessions.id });
+
+    if (presented.outcome !== 'grace') {
+      await tx
+        .update(sessions)
+        .set({ rotatedAt: sql`clock_timestamp()` })
+        .where(eq(sessions.id, presented.id));
+    }
+    if (presented.outcome === 'recovered') {
+      await tx
+        .delete(sessions)
+        .where(
+          and(
+            eq(sessions.familyId, familyId),
+            isNull(sessions.rotatedAt),
+            ne(sessions.id, successor.id)
+          )
+        );
+    }
+    await tx
       .delete(sessions)
       .where(
-        and(isNotNull(sessions.rotatedAt), lt(sessions.rotatedAt, cutoff))
+        and(
+          eq(sessions.familyId, familyId),
+          ne(sessions.id, presented.id),
+          lt(sessions.rotatedAt, graceStart(data.graceMs))
+        )
       );
+
+    return presented.outcome;
+  }
+
+  private async findPresented(
+    tx: Transaction,
+    { presentedTokenHash, graceMs, recoverUnconfirmed }: RotateSessionData
+  ): Promise<PresentedSession | undefined> {
+    const rotatedSince = alias(sessions, 'rotated_since');
+    const isSuperseded = exists(
+      tx
+        .select({ id: rotatedSince.id })
+        .from(rotatedSince)
+        .where(
+          and(
+            eq(rotatedSince.familyId, sessions.familyId),
+            ne(rotatedSince.id, sessions.id),
+            gte(rotatedSince.rotatedAt, sessions.rotatedAt)
+          )
+        )
+    );
+
+    const [presented] = await tx
+      .select({
+        id: sessions.id,
+        outcome: sql<PresentedSession['outcome']>`case
+          when ${sessions.rotatedAt} is null then 'rotated'
+          when ${sessions.rotatedAt} >= ${graceStart(graceMs)} then 'grace'
+          when ${recoverUnconfirmed}::boolean and not ${isSuperseded} then 'recovered'
+          else 'reused'
+        end`,
+      })
+      .from(sessions)
+      .where(eq(sessions.refreshTokenHash, presentedTokenHash));
+
+    return presented;
+  }
+
+  private async lockFamily(tx: Transaction, familyId: string): Promise<void> {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${familyId}, 0))`
+    );
+  }
+
+  /** Conflicts with the key share `rotateIn` takes: rotations in flight finish first, new ones wait. */
+  private async lockOutRotations(
+    tx: Transaction,
+    userId: string
+  ): Promise<void> {
+    await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, userId))
+      .for('update');
+  }
+
+  private mapToRow(data: CreateSessionData): typeof sessions.$inferInsert {
+    return {
+      userId: data.userId,
+      familyId: data.familyId,
+      refreshTokenHash: data.refreshTokenHash,
+      userAgent: data.userAgent ?? null,
+      ipAddress: data.ipAddress ?? null,
+      expiresAt: data.expiresAt,
+    };
   }
 
   private mapToEntity(session: typeof sessions.$inferSelect): SessionEntity {

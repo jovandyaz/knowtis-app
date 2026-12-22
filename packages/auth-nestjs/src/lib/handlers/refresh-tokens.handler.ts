@@ -23,10 +23,7 @@ import type {
 import type { JwtPayload, TokenService } from '../ports/token.service';
 import type { UserRepository } from '../ports/user.repository';
 import { TokenHasher } from '../services/token-hasher.service';
-import {
-  createSessionWithTokens,
-  resolveSessionExpiry,
-} from './shared/create-session';
+import { resolveSessionExpiry, signSession } from './shared/create-session';
 
 function hasOutlivedAbsoluteLifetime(payload: JwtPayload): boolean {
   if (payload.client !== 'native') {
@@ -87,28 +84,13 @@ export class RefreshTokensHandler {
       return err(AuthErrors.sessionExpired());
     }
 
-    if (session.rotatedAt) {
-      return this.handleRotatedSession(payload, session, session.rotatedAt);
-    }
-
     const user = await this.userRepository.findById(userId);
     if (!user) {
       await this.sessionRepository.deleteById(session.id);
       return err(AuthErrors.userNotFound(payload.sub));
     }
 
-    const rotatedResult = await this.issueRotatedTokens(payload, session);
-    if (rotatedResult.isOk()) {
-      try {
-        await this.sessionRepository.markRotated(session.id);
-      } catch (error) {
-        this.logger.warn(
-          `Failed to mark session ${session.id} rotated after refresh`,
-          error
-        );
-      }
-    }
-    return rotatedResult;
+    return this.rotateSession(payload, session);
   }
 
   private async handleMissingSession(
@@ -119,42 +101,16 @@ export class RefreshTokensHandler {
     if (!payload.familyId) {
       return err(AuthErrors.invalidRefreshToken());
     }
-    this.logger.warn(
-      `Refresh token reuse (no session) for user ${payload.sub}. Invalidating family ${payload.familyId}.`
-    );
     await this.sessionRepository.deleteByFamilyId(payload.familyId);
-    return err(AuthErrors.tokenReuseDetected(payload.sub));
+    return this.refuseMissingSession(payload.sub, payload.familyId);
   }
 
-  private async handleRotatedSession(
-    payload: JwtPayload,
-    session: SessionEntity,
-    rotatedAt: Date
-  ): Promise<Result<AuthTokens, AuthDomainError>> {
-    const withinGrace =
-      Date.now() - rotatedAt.getTime() <= REFRESH_TOKEN_GRACE_MS;
-
-    if (withinGrace) {
-      return this.issueRotatedTokens(payload, session);
-    }
-
-    this.logger.warn(
-      `Refresh token reuse for user ${payload.sub}. Invalidating family ${session.familyId}.`
-    );
-    await this.sessionRepository.deleteByFamilyId(session.familyId);
-    return err(AuthErrors.tokenReuseDetected(payload.sub));
-  }
-
-  private async issueRotatedTokens(
+  private async rotateSession(
     payload: JwtPayload,
     session: SessionEntity
   ): Promise<Result<AuthTokens, AuthDomainError>> {
-    const tokensResult = await createSessionWithTokens(
-      {
-        tokenService: this.tokenService,
-        sessionRepository: this.sessionRepository,
-        tokenHasher: this.tokenHasher,
-      },
+    const signed = await signSession(
+      { tokenService: this.tokenService, tokenHasher: this.tokenHasher },
       {
         userId: payload.sub,
         email: payload.email,
@@ -166,16 +122,36 @@ export class RefreshTokensHandler {
         familyIssuedAt: payload.familyIssuedAt,
       }
     );
-    if (tokensResult.isErr()) {
-      return err(tokensResult.error);
+    if (signed.isErr()) {
+      return err(signed.error);
     }
 
-    try {
-      await this.sessionRepository.deleteRotatedBefore(
-        new Date(Date.now() - REFRESH_TOKEN_GRACE_MS)
-      );
-    } catch (error) {
-      this.logger.warn('Failed to prune rotated sessions after refresh', error);
+    const rotation = await this.sessionRepository.rotate({
+      presentedTokenHash: session.refreshTokenHash,
+      graceMs: REFRESH_TOKEN_GRACE_MS,
+      recoverUnconfirmed: payload.client === 'native',
+      successor: signed.value.session,
+    });
+    if (rotation.isErr()) {
+      return err(rotation.error);
+    }
+
+    switch (rotation.value) {
+      case 'missing':
+        return this.refuseMissingSession(payload.sub, session.familyId);
+      case 'reused':
+        this.logger.warn(
+          `Refresh token reuse for user ${payload.sub}. Invalidating family ${session.familyId}.`
+        );
+        return err(AuthErrors.tokenReuseDetected(payload.sub));
+      case 'recovered':
+        this.logger.warn(
+          `Recovered family ${session.familyId}: a rotated refresh token came back and its successor was never used.`
+        );
+        break;
+      case 'rotated':
+      case 'grace':
+        break;
     }
 
     this.eventEmitter.emit(
@@ -183,6 +159,16 @@ export class RefreshTokensHandler {
       new TokenRefreshedEvent(payload.sub, new Date())
     );
 
-    return ok(tokensResult.value);
+    return ok(signed.value.tokens);
+  }
+
+  private refuseMissingSession(
+    userId: string,
+    familyId: string
+  ): Result<AuthTokens, AuthDomainError> {
+    this.logger.warn(
+      `Refresh token reuse (no session) for user ${userId}. Invalidating family ${familyId}.`
+    );
+    return err(AuthErrors.tokenReuseDetected(userId));
   }
 }
