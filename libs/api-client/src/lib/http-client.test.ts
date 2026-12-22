@@ -107,6 +107,18 @@ describe('HttpClient', () => {
     });
   });
 
+  it('lets a request outlive the page only when asked to', async () => {
+    mockFetch.mockResolvedValue({ ok: true, status: 204 });
+
+    await client.post('/auth/logout', {}, { keepalive: true });
+    await client.post('/notes', {});
+
+    expect(mockFetch.mock.calls.map(([, init]) => init.keepalive)).toEqual([
+      true,
+      undefined,
+    ]);
+  });
+
   describe('post', () => {
     it('should make POST request with body', async () => {
       tokenProvider.getAccessToken.mockReturnValue('test-token');
