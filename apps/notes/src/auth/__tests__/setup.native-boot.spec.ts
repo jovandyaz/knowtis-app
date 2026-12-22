@@ -588,7 +588,12 @@ describe('an app that dies while it signs an account out', () => {
     }
   );
 
-  it.each(['before /auth/login', 'after /auth/login', 'before token write'])(
+  it.each([
+    'before /auth/login',
+    'after /auth/login',
+    'before token write',
+    'after token write',
+  ])(
     'never opens as that account again, behind a login: %s',
     async (moment) => {
       const app = await openSignedIn();
