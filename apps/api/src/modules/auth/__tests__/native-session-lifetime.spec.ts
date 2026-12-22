@@ -95,8 +95,10 @@ class InMemorySessionRepository implements SessionRepository {
     return Promise.resolve();
   }
 
-  deleteByFamilyId(familyId: string): Promise<void> {
-    return this.deleteWhere((session) => session.familyId === familyId);
+  async deleteByFamilyId(familyId: string): Promise<boolean> {
+    const before = this.sessions.size;
+    await this.deleteWhere((session) => session.familyId === familyId);
+    return this.sessions.size < before;
   }
 
   deleteAllByUserId(userId: string): Promise<void> {

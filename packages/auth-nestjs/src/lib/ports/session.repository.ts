@@ -47,7 +47,8 @@ export interface SessionRepository {
     data: RotateSessionData
   ): Promise<Result<RotationOutcome, AuthDomainError>>;
   deleteById(id: string): Promise<void>;
-  deleteByFamilyId(familyId: string): Promise<void>;
+  /** Whether the family still had a session to delete. */
+  deleteByFamilyId(familyId: string): Promise<boolean>;
   deleteAllByUserId(userId: string): Promise<void>;
   deleteAllByUserIdExceptFamily(
     userId: string,

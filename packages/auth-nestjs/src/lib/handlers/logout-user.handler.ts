@@ -25,16 +25,12 @@ export class LogoutUserHandler {
   ) {}
 
   async execute(refreshToken: string): Promise<Result<void, AuthDomainError>> {
-    const tokenHash = this.tokenHasher.hash(refreshToken);
-    const login =
-      (await this.sessionRepository.findByRefreshTokenHash(tokenHash)) ??
-      (await this.readSignedLogin(refreshToken));
+    const userId = await this.endSession(refreshToken);
 
-    if (login) {
-      await this.sessionRepository.deleteByFamilyId(login.familyId);
+    if (userId) {
       this.eventEmitter.emit(
         AuthEventName.LOGOUT,
-        new UserLoggedOutEvent(login.userId, new Date())
+        new UserLoggedOutEvent(userId, new Date())
       );
     } else {
       this.logger.warn(
@@ -43,6 +39,24 @@ export class LogoutUserHandler {
     }
 
     return ok(undefined);
+  }
+
+  /** Ends a session whose tokens were never handed out: nobody logged out. */
+  async discard(refreshToken: string): Promise<void> {
+    await this.endSession(refreshToken);
+  }
+
+  private async endSession(refreshToken: string): Promise<string | null> {
+    const tokenHash = this.tokenHasher.hash(refreshToken);
+    const login =
+      (await this.sessionRepository.findByRefreshTokenHash(tokenHash)) ??
+      (await this.readSignedLogin(refreshToken));
+
+    if (!login) {
+      return null;
+    }
+    const ended = await this.sessionRepository.deleteByFamilyId(login.familyId);
+    return ended ? login.userId : null;
   }
 
   /** A recovery deletes the successor its owner may still hold, so a missing row does not mean the family is over. */

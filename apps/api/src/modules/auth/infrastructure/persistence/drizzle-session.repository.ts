@@ -109,10 +109,14 @@ export class DrizzleSessionRepository implements SessionRepository {
     await this.db.delete(sessions).where(eq(sessions.id, id));
   }
 
-  async deleteByFamilyId(familyId: string): Promise<void> {
-    await this.db.transaction(async (tx) => {
+  async deleteByFamilyId(familyId: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
       await this.lockFamily(tx, familyId);
-      await tx.delete(sessions).where(eq(sessions.familyId, familyId));
+      const deleted = await tx
+        .delete(sessions)
+        .where(eq(sessions.familyId, familyId))
+        .returning({ id: sessions.id });
+      return deleted.length > 0;
     });
   }
 

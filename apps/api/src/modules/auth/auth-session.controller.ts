@@ -296,7 +296,7 @@ export class AuthSessionController {
 
   private async discardSession(refreshToken: string): Promise<void> {
     try {
-      await this.revokeSession(refreshToken);
+      await this.logoutHandler.discard(refreshToken);
     } catch (error) {
       this.logger.error('Unissued session not revoked', stackOf(error));
     }

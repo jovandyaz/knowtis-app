@@ -49,7 +49,7 @@ function createDeps(
     findByRefreshTokenHash: vi.fn().mockResolvedValue(session),
     rotate: vi.fn().mockResolvedValue(ok('rotated')),
     deleteById: vi.fn().mockResolvedValue(undefined),
-    deleteByFamilyId: vi.fn().mockResolvedValue(undefined),
+    deleteByFamilyId: vi.fn().mockResolvedValue(true),
     deleteAllByUserId: vi.fn().mockResolvedValue(undefined),
   } as unknown as SessionRepository;
 

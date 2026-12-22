@@ -158,6 +158,13 @@ describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
     expect(remaining).toEqual([]);
   });
 
+  it('tells whether the family still had a session to delete', async () => {
+    await createSession(DB_USER_ID, CURRENT_FAMILY_ID, 'family-hash');
+
+    expect(await repo.deleteByFamilyId(CURRENT_FAMILY_ID)).toBe(true);
+    expect(await repo.deleteByFamilyId(CURRENT_FAMILY_ID)).toBe(false);
+  });
+
   it('deletes only the sessions that expired before the given instant', async () => {
     const insertExpiringAt = (refreshTokenHash: string, expiresAt: Date) =>
       db.insert(sessions).values({

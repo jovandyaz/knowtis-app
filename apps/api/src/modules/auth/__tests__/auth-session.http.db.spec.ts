@@ -1,8 +1,9 @@
 import { LogoutUserHandler } from '@jovandyaz/auth-nestjs';
+import { AuthEventName } from '@jovandyaz/auth/server';
 import { AuthEmailService } from '@jovandyaz/email-nestjs';
 import { BadRequestException, Global, Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { EventEmitterModule } from '@nestjs/event-emitter';
+import { EventEmitter2, EventEmitterModule } from '@nestjs/event-emitter';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { hash } from 'bcryptjs';
@@ -214,6 +215,7 @@ describe.runIf(DB_AVAILABLE)('auth session routes (database)', () => {
 
     it('refuses the registration when the notes could not be moved, and moves them on the login that follows', async () => {
       failMoveOnce(new Error('connection lost'));
+      const emit = vi.spyOn(app.get(EventEmitter2), 'emit');
 
       await expectNothingIssued(
         await post(
@@ -230,6 +232,9 @@ describe.runIf(DB_AVAILABLE)('auth session routes (database)', () => {
       const newUserId = await registeredUserId();
       expect(newUserId).not.toBe('');
       expect(await sessionCountOf(newUserId)).toBe(0);
+      expect(emit.mock.calls.map(([name]) => name)).toEqual([
+        AuthEventName.REGISTER,
+      ]);
       expect(await noteOwner()).toBe(guest.id);
 
       const login = await post(
@@ -254,7 +259,7 @@ describe.runIf(DB_AVAILABLE)('auth session routes (database)', () => {
 
   it('answers 503 even when the session of the new account cannot be revoked', async () => {
     failMoveOnce(new Error('connection lost'));
-    vi.spyOn(app.get(LogoutUserHandler), 'execute').mockRejectedValueOnce(
+    vi.spyOn(app.get(LogoutUserHandler), 'discard').mockRejectedValueOnce(
       new Error('connection lost')
     );
 
