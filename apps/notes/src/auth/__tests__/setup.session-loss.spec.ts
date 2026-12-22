@@ -64,7 +64,7 @@ describe('losing the session of a registered user', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
-  it('asks nothing of the server when another tab logged out', async () => {
+  function hearAnEmptySessionFromAnotherTab() {
     window.dispatchEvent(
       new StorageEvent('storage', {
         key: AUTH_STORAGE_KEY,
@@ -73,9 +73,22 @@ describe('losing the session of a registered user', () => {
         }),
       })
     );
+  }
+
+  it('asks nothing of the server when another tab logged out', async () => {
+    hearAnEmptySessionFromAnotherTab();
 
     await vi.waitFor(() => expect(redirectToLogin).toHaveBeenCalledOnce());
     expect(authStore.getState().isAuthenticated).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('stays where it is when another tab opens the app and nobody is signed in', async () => {
+    authStore.getState().logout();
+
+    hearAnEmptySessionFromAnotherTab();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(redirectToLogin).not.toHaveBeenCalled();
   });
 });

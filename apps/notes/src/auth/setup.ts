@@ -79,7 +79,12 @@ function handleSessionExpired(): void {
   });
 }
 
+// A tab that opens the app for the first time persists an empty session, which
+// reads as a logout here.
 function handleLogoutInAnotherTab(): void {
+  if (!authStore.getState().user) {
+    return;
+  }
   void performSessionLogout({
     authApi: null,
     authStore,
