@@ -116,15 +116,14 @@ describe('LoginUserHandler.validateCredentials', () => {
 });
 
 describe('LoginUserHandler.login', () => {
-  const USER = {
+  const PROFILE = {
     id: 'user-1',
     email: 'u@example.com',
     name: 'U',
     avatarUrl: null,
-    passwordHash: 'verified-hash',
   };
 
-  function createLogin(
+  async function createLogin(
     results: {
       tokens?: Result<AuthTokens, AuthDomainError>;
       session?: Result<{ id: string }, AuthDomainError>;
@@ -143,20 +142,36 @@ describe('LoginUserHandler.login', () => {
       .fn()
       .mockResolvedValue(results.session ?? ok({ id: 's1' }));
     const handler = new LoginUserHandler(
-      {} as UserRepository,
-      {} as PasswordHasher,
+      {
+        findByEmail: vi
+          .fn()
+          .mockResolvedValue({ ...PROFILE, passwordHash: 'verified-hash' }),
+      } as unknown as UserRepository,
+      {
+        verify: vi.fn().mockResolvedValue(ok(true)),
+      } as unknown as PasswordHasher,
       tokenService,
       { createIfPasswordUnchanged } as unknown as SessionRepository,
       tokenHasher,
       eventEmitter
     );
-    return { handler, tokenService, createIfPasswordUnchanged, emit };
+    const verified = await handler.validateCredentials({
+      email: PROFILE.email,
+      password: 'the-password',
+    });
+    return {
+      handler,
+      user: verified._unsafeUnwrap(),
+      tokenService,
+      createIfPasswordUnchanged,
+      emit,
+    };
   }
 
   it('forwards a native client to the session it opens', async () => {
-    const { handler, tokenService, emit } = createLogin();
+    const { handler, user, tokenService, emit } = await createLogin();
 
-    const result = await handler.login(USER, { client: 'native' });
+    const result = await handler.login(user, { client: 'native' });
 
     expect(result.isOk()).toBe(true);
     expect(tokenService.generateTokens).toHaveBeenCalledWith(
@@ -171,9 +186,9 @@ describe('LoginUserHandler.login', () => {
   });
 
   it('binds the session to the verified hash and keeps the hash to itself', async () => {
-    const { handler, createIfPasswordUnchanged } = createLogin();
+    const { handler, user, createIfPasswordUnchanged } = await createLogin();
 
-    const result = await handler.login(USER);
+    const result = await handler.login(user);
 
     expect(createIfPasswordUnchanged).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
@@ -182,23 +197,19 @@ describe('LoginUserHandler.login', () => {
       }),
       'verified-hash'
     );
+    expect(user).toStrictEqual(PROFILE);
     expect(result._unsafeUnwrap()).toStrictEqual({
-      user: {
-        id: 'user-1',
-        email: 'u@example.com',
-        name: 'U',
-        avatarUrl: null,
-      },
+      user: PROFILE,
       tokens: { accessToken: 'at', refreshToken: 'rt' },
     });
   });
 
   it('announces a failed login when the password changed meanwhile', async () => {
-    const { handler, emit } = createLogin({
+    const { handler, user, emit } = await createLogin({
       session: err(AuthErrors.invalidCredentials()),
     });
 
-    const result = await handler.login(USER, { ipAddress: '203.0.113.7' });
+    const result = await handler.login(user, { ipAddress: '203.0.113.7' });
 
     expect(result._unsafeUnwrapErr().code).toBe('INVALID_CREDENTIALS');
     expect(emit).toHaveBeenCalledExactlyOnceWith(
@@ -210,11 +221,25 @@ describe('LoginUserHandler.login', () => {
     );
   });
 
+  it('refuses a user object whose password it did not verify', async () => {
+    const { handler, user, createIfPasswordUnchanged, emit } =
+      await createLogin();
+
+    const result = await handler.login({ ...user });
+
+    expect(result._unsafeUnwrapErr().code).toBe('INVALID_CREDENTIALS');
+    expect(createIfPasswordUnchanged).not.toHaveBeenCalled();
+    expect(emit).toHaveBeenCalledExactlyOnceWith(
+      AuthEventName.LOGIN_FAILED,
+      expect.objectContaining({ email: 'u@example.com' })
+    );
+  });
+
   it('returns the token error and announces no login', async () => {
     const failure = AuthErrors.internalError('signing key unavailable');
-    const { handler, emit } = createLogin({ tokens: err(failure) });
+    const { handler, user, emit } = await createLogin({ tokens: err(failure) });
 
-    const result = await handler.login(USER);
+    const result = await handler.login(user);
 
     expect(result.isErr()).toBe(true);
     expect(result._unsafeUnwrapErr()).toBe(failure);
@@ -223,9 +248,11 @@ describe('LoginUserHandler.login', () => {
 
   it('returns the persistence error and announces no login', async () => {
     const failure = AuthErrors.internalError('db unavailable');
-    const { handler, emit } = createLogin({ session: err(failure) });
+    const { handler, user, emit } = await createLogin({
+      session: err(failure),
+    });
 
-    const result = await handler.login(USER);
+    const result = await handler.login(user);
 
     expect(result.isErr()).toBe(true);
     expect(result._unsafeUnwrapErr()).toBe(failure);

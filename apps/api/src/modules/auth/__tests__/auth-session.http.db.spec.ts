@@ -1,4 +1,4 @@
-import { LogoutUserHandler } from '@jovandyaz/auth-nestjs';
+import { LoginUserHandler, LogoutUserHandler } from '@jovandyaz/auth-nestjs';
 import { AuthEventName } from '@jovandyaz/auth/server';
 import { AuthEmailService } from '@jovandyaz/email-nestjs';
 import { BadRequestException, Global, Module } from '@nestjs/common';
@@ -296,16 +296,20 @@ describe.runIf(DB_AVAILABLE)('auth session routes (database)', () => {
     );
   };
 
-  it('answers with the public profile only', async () => {
+  it('puts the public profile alone on the request and in the answer', async () => {
+    const login = vi.spyOn(app.get(LoginUserHandler), 'login');
+    const profile = {
+      id: REGISTERED_ID,
+      email: REGISTERED_EMAIL,
+      name: 'Registered',
+      avatarUrl: null,
+    };
+
     const response = await logIn();
 
+    expect(login.mock.calls.map(([user]) => user)).toStrictEqual([profile]);
     expect((await response.json()) as unknown).toStrictEqual({
-      user: {
-        id: REGISTERED_ID,
-        email: REGISTERED_EMAIL,
-        name: 'Registered',
-        avatarUrl: null,
-      },
+      user: profile,
       tokens: { accessToken: expect.any(String) },
     });
   });

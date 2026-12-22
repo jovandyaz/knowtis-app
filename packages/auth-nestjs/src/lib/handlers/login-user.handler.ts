@@ -36,23 +36,23 @@ export interface ValidateUserInput {
   readonly userAgent?: string | undefined;
 }
 
-/** Carries the hash the password was checked against, so it never goes out in a response. */
 export interface ValidatedUser {
   readonly id: string;
   readonly email: string;
   readonly name: string;
   readonly avatarUrl: string | null;
-  readonly passwordHash: string;
 }
 
 export interface LoginUserOutput {
-  readonly user: Omit<ValidatedUser, 'passwordHash'>;
+  readonly user: ValidatedUser;
   readonly tokens: AuthTokens;
 }
 
 @Injectable()
 export class LoginUserHandler {
   private dummyHashPromise: Promise<string | null> | null = null;
+  /** The hash each validated user was checked against, kept off an object that ends up on the request. */
+  private readonly verifiedHashes = new WeakMap<ValidatedUser, string>();
 
   constructor(
     @Inject(USER_REPOSITORY) private readonly userRepository: UserRepository,
@@ -120,19 +120,27 @@ export class LoginUserHandler {
       return err(AuthErrors.invalidCredentials());
     }
 
-    return ok({
+    const validated: ValidatedUser = {
       id: user.id,
       email: user.email,
       name: user.name,
       avatarUrl: user.avatarUrl,
-      passwordHash: user.passwordHash,
-    });
+    };
+    this.verifiedHashes.set(validated, user.passwordHash);
+    return ok(validated);
   }
 
+  /** Takes the very object `validateCredentials` returned: a copy has no verified password and is refused. */
   async login(
     user: ValidatedUser,
     context: SessionContext = {}
   ): Promise<Result<LoginUserOutput, AuthDomainError>> {
+    const passwordHash = this.verifiedHashes.get(user);
+    if (passwordHash === undefined) {
+      this.emitLoginFailed(user.email, context);
+      return err(AuthErrors.invalidCredentials());
+    }
+
     const signed = await signSession(
       { tokenService: this.tokenService, tokenHasher: this.tokenHasher },
       {
@@ -149,7 +157,7 @@ export class LoginUserHandler {
 
     const stored = await this.sessionRepository.createIfPasswordUnchanged(
       signed.value.session,
-      user.passwordHash
+      passwordHash
     );
     if (stored.isErr()) {
       if (stored.error.code === AuthErrorCodes.INVALID_CREDENTIALS) {
@@ -170,12 +178,7 @@ export class LoginUserHandler {
     );
 
     return ok({
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        avatarUrl: user.avatarUrl,
-      },
+      user,
       tokens: signed.value.tokens,
     });
   }
