@@ -79,8 +79,8 @@ function handleSessionExpired(): void {
   });
 }
 
-// A tab that opens the app for the first time persists an empty session, which
-// reads as a logout here.
+// The sync also reports a tab that opens the app for the first time, because the
+// empty state it persists looks like a logout.
 function handleLogoutInAnotherTab(): void {
   if (!authStore.getState().user) {
     return;
