@@ -154,6 +154,7 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
   const logOut = (token: string) =>
     new LogoutUserHandler(
       sessionRepository,
+      tokenService,
       tokenHasher,
       new EventEmitter2()
     ).execute(token);
@@ -404,6 +405,24 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
       await logOut(predecessor);
 
       expect(await familySessionCount()).toBe(0);
+    });
+
+    it('ends the family when the owner logs out with the successor a recovery replaced', async () => {
+      const { predecessor, lost } = await rotateLosingResponse();
+      expect(outcome(await handler.execute(predecessor))).toBe(REFRESHED);
+
+      await logOut(lost);
+
+      expect(await familySessionCount()).toBe(0);
+    });
+
+    it('ignores a logout whose token was not signed by this API', async () => {
+      const { predecessor } = await rotateLosingResponse();
+      const [header, payload] = predecessor.split('.');
+
+      await logOut(`${header}.${payload}.forged`);
+
+      expect(await familySessionCount()).toBe(2);
     });
 
     it('does not recover a token past its own expiry', async () => {

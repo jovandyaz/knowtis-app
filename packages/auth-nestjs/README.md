@@ -34,7 +34,7 @@ From `src/index.ts`:
 
 - `rotate(data)` must decide and write atomically, serialized with every other `rotate` and `deleteByFamilyId` of the same family. It returns `rotated` (the presented session was live), `grace` (rotated less than `graceMs` ago), `recovered` (rotated earlier, `recoverUnconfirmed` is set and no other session of the family was rotated since), `reused` or `missing`. On the last two it has already deleted the family and stored nothing.
 - `deleteAllByUserId` and `deleteAllByUserIdExceptFamily` must not miss the successor of a rotation in flight.
-- `RefreshTokensHandler` sets `recoverUnconfirmed` only for tokens whose signed claims say `client: 'native'`. `LogoutUserHandler` deletes the whole family.
+- `RefreshTokensHandler` sets `recoverUnconfirmed` only for tokens whose signed claims say `client: 'native'`. `LogoutUserHandler` deletes the whole family, named by the session or, when that is gone, by the token's signed `familyId`.
 - `deleteExpired(now)` is housekeeping for the app to schedule; no handler calls it.
 
 ### JwtStrategy behaviour

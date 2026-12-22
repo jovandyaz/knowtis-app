@@ -4,8 +4,12 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ok, type Result } from 'neverthrow';
 
-import { SESSION_REPOSITORY, TOKEN_HASHER } from '../constants';
-import type { SessionRepository } from '../ports/session.repository';
+import { SESSION_REPOSITORY, TOKEN_HASHER, TOKEN_SERVICE } from '../constants';
+import type {
+  SessionEntity,
+  SessionRepository,
+} from '../ports/session.repository';
+import type { TokenService } from '../ports/token.service';
 import { TokenHasher } from '../services/token-hasher.service';
 
 @Injectable()
@@ -15,20 +19,22 @@ export class LogoutUserHandler {
   constructor(
     @Inject(SESSION_REPOSITORY)
     private readonly sessionRepository: SessionRepository,
+    @Inject(TOKEN_SERVICE) private readonly tokenService: TokenService,
     @Inject(TOKEN_HASHER) private readonly tokenHasher: TokenHasher,
     private readonly eventEmitter: EventEmitter2
   ) {}
 
   async execute(refreshToken: string): Promise<Result<void, AuthDomainError>> {
     const tokenHash = this.tokenHasher.hash(refreshToken);
-    const session =
-      await this.sessionRepository.findByRefreshTokenHash(tokenHash);
+    const login =
+      (await this.sessionRepository.findByRefreshTokenHash(tokenHash)) ??
+      (await this.readSignedLogin(refreshToken));
 
-    if (session) {
-      await this.sessionRepository.deleteByFamilyId(session.familyId);
+    if (login) {
+      await this.sessionRepository.deleteByFamilyId(login.familyId);
       this.eventEmitter.emit(
         AuthEventName.LOGOUT,
-        new UserLoggedOutEvent(session.userId, new Date())
+        new UserLoggedOutEvent(login.userId, new Date())
       );
     } else {
       this.logger.warn(
@@ -37,5 +43,16 @@ export class LogoutUserHandler {
     }
 
     return ok(undefined);
+  }
+
+  /** A recovery deletes the successor its owner may still hold, so a missing row does not mean the family is over. */
+  private async readSignedLogin(
+    refreshToken: string
+  ): Promise<Pick<SessionEntity, 'userId' | 'familyId'> | null> {
+    const verified = await this.tokenService.verifyRefreshToken(refreshToken);
+    if (verified.isErr() || !verified.value.familyId) {
+      return null;
+    }
+    return { userId: verified.value.sub, familyId: verified.value.familyId };
   }
 }
