@@ -23,6 +23,7 @@ const device = vi.hoisted(() => {
     preferences: new Map<string, string>(),
     keychainRefusesDeletes: false,
     preferencesRefuseDeletes: false,
+    preferencesRefuseWrites: false,
     diesAt: '',
     isDead: false,
   };
@@ -57,6 +58,9 @@ vi.mock('@capacitor/preferences', () => ({
       })),
     set: ({ key, value }: { key: string; value: string }) =>
       device.step('marker write', () => {
+        if (device.preferencesRefuseWrites) {
+          throw new Error('UserDefaults unavailable');
+        }
         device.preferences.set(key, value);
       }),
     remove: ({ key }: { key: string }) =>
@@ -167,6 +171,7 @@ beforeEach(() => {
   device.preferences.clear();
   device.keychainRefusesDeletes = false;
   device.preferencesRefuseDeletes = false;
+  device.preferencesRefuseWrites = false;
   device.diesAt = '';
   device.isDead = false;
   sent = [];
@@ -453,6 +458,52 @@ describe('after a logout that neither the Keychain nor the server completed', ()
         expect(authStore.getState().user?.id).toBe(userId);
       }
     );
+  });
+
+  describe('when the phone stores the next token but not the marker', () => {
+    async function failToOpen(next: 'login' | 'guest') {
+      const app = await signOutInVain();
+      device.preferencesRefuseWrites = true;
+      await (next === 'login'
+        ? expect(app.authApi.login(CREDENTIALS)).rejects.toThrow()
+        : app.initAuth());
+      device.preferencesRefuseWrites = false;
+      sent = [];
+      return app;
+    }
+
+    it.each(['login', 'guest'] as const)(
+      'opens no %s, and a new guest after a relaunch',
+      async (next) => {
+        const { authStore, tokenStorage } = await failToOpen(next);
+        expect(authStore.getState().user).toBeNull();
+        expect(tokenStorage.hasTokens()).toBe(false);
+        const relaunched = await launchApp();
+
+        await relaunched.initAuth();
+
+        expect(sentPaths()).toEqual(['/auth/anonymous']);
+        expect(relaunched.authStore.getState().user?.id).toBe('guest-2');
+        expect(device.keychain.get(KEYCHAIN_KEY)).toBe('guest-rt');
+      }
+    );
+
+    it('keeps the session of the login that works afterwards', async () => {
+      const { authApi } = await failToOpen('login');
+      await authApi.login(CREDENTIALS);
+      sent = [];
+      const { authStore, initAuth } = await launchApp();
+
+      await initAuth();
+
+      expect(sent).toEqual([
+        expect.objectContaining({
+          path: '/auth/refresh',
+          body: { refreshToken: 'login-rt' },
+        }),
+      ]);
+      expect(authStore.getState().user?.id).toBe(REGISTERED.id);
+    });
   });
 });
 
