@@ -404,6 +404,9 @@ describe('initAnonymousSession — demotion guard', () => {
 
     const first = initAnonymousSession(tokenStorage, store);
     const second = initAnonymousSession(tokenStorage, store);
+    await vi.waitFor(() => {
+      expect(vi.mocked(httpClient.post)).toHaveBeenCalled();
+    });
     resolvePost({ accessToken: 'refreshed-at' });
     await Promise.all([first, second]);
 

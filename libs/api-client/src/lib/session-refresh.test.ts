@@ -1,10 +1,13 @@
 import type { TokenStorage } from '@jovandyaz/auth-react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiClientError, type IHttpClient } from './http-client';
 import { classifyRefreshFailure } from './refresh-failure';
 import {
+  markSessionOwnerChange,
   refreshSessionTokens,
+  withSameSessionOwner,
+  withSessionLock,
   type RefreshTokenVault,
 } from './session-refresh';
 
@@ -39,8 +42,86 @@ function createTokenStorage() {
   } as unknown as TokenStorage;
 }
 
+function createLockManager() {
+  let queue: Promise<unknown> = Promise.resolve();
+  return {
+    request: vi.fn((_name: string, task: () => Promise<unknown>) => {
+      const run = queue.then(task);
+      queue = run.catch(() => undefined);
+      return run;
+    }),
+  };
+}
+
+function createGate() {
+  let open: () => void = () => undefined;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { opened, open: () => open() };
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe.each([
+  ['with the Web Locks API', () => ({ locks: createLockManager() })],
+  ['without the Web Locks API', () => ({})],
+])('withSessionLock %s', (_label, createNavigator) => {
+  beforeEach(() => {
+    vi.stubGlobal('navigator', createNavigator());
+  });
+
+  it('starts a task only after the one before it settles', async () => {
+    const gate = createGate();
+    const events: string[] = [];
+
+    const first = withSessionLock(async () => {
+      events.push('first starts');
+      await gate.opened;
+      events.push('first ends');
+    });
+    const second = withSessionLock(async () => {
+      events.push('second starts');
+    });
+    await vi.waitFor(() => {
+      expect(events).toEqual(['first starts']);
+    });
+    gate.open();
+    await Promise.all([first, second]);
+
+    expect(events).toEqual(['first starts', 'first ends', 'second starts']);
+  });
+
+  it('releases the queue when a task rejects', async () => {
+    const failure = new Error('boom');
+
+    const first = withSessionLock(() => Promise.reject(failure));
+    const second = withSessionLock(() => Promise.resolve('ran'));
+
+    await expect(first).rejects.toBe(failure);
+    await expect(second).resolves.toBe('ran');
+  });
+
+  it('gives up a task whose session changed hands while it waited', async () => {
+    const task = vi.fn().mockResolvedValue(undefined);
+
+    const login = withSessionLock(async () => markSessionOwnerChange());
+    const queued = withSameSessionOwner(task).catch((error: unknown) => error);
+    await login;
+
+    expect(classifyRefreshFailure(await queued)).toBe('unavailable');
+    expect(task).not.toHaveBeenCalled();
+  });
+
+  it('runs a task queued after the session changed hands', async () => {
+    await withSessionLock(async () => markSessionOwnerChange());
+
+    await expect(
+      withSameSessionOwner(() => Promise.resolve('ran'))
+    ).resolves.toBe('ran');
+  });
 });
 
 describe('refreshSessionTokens', () => {
@@ -92,6 +173,22 @@ describe('refreshSessionTokens', () => {
 
     expect(httpClient.post).toHaveBeenCalledTimes(1);
     expect(first).toBe(second);
+  });
+
+  it('sends nothing when a login finished while the refresh waited', async () => {
+    vi.stubGlobal('navigator', {});
+    const httpClient = createHttpClient();
+    const tokenStorage = createTokenStorage();
+
+    const login = withSessionLock(async () => markSessionOwnerChange());
+    const refresh = refreshSessionTokens(httpClient, tokenStorage).catch(
+      (error: unknown) => error
+    );
+    await login;
+
+    expect(classifyRefreshFailure(await refresh)).toBe('unavailable');
+    expect(httpClient.post).not.toHaveBeenCalled();
+    expect(tokenStorage.setAccessToken).not.toHaveBeenCalled();
   });
 });
 

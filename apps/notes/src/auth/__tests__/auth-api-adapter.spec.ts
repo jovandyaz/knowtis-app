@@ -814,12 +814,14 @@ describe('createAuthApiAdapter', () => {
       const callA = adapter.refreshToken();
       const callB = adapter.refreshToken();
       const callC = adapter.refreshToken();
-
-      expect(httpClient.post).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(httpClient.post).toHaveBeenCalledTimes(1);
+      });
 
       resolvePost(AUTH_TOKENS);
       const [resA, resB, resC] = await Promise.all([callA, callB, callC]);
 
+      expect(httpClient.post).toHaveBeenCalledTimes(1);
       expect(resA).toBe(AUTH_TOKENS);
       expect(resB).toBe(AUTH_TOKENS);
       expect(resC).toBe(AUTH_TOKENS);

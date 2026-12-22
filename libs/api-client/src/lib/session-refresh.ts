@@ -4,11 +4,13 @@ import type { TokenStorage } from '@jovandyaz/auth-react';
 import { ApiClientError, type IHttpClient } from './http-client';
 import { classifyRefreshFailure } from './refresh-failure';
 
-/** Web Lock name shared by every refresh path so refreshes serialize across
- *  tabs of the same browser. */
-export const AUTH_REFRESH_LOCK = 'knowtis-auth-refresh';
+/** Web Lock name shared by every operation on the session credential so they
+ *  serialize across tabs of the same browser. */
+const SESSION_LOCK_NAME = 'knowtis-auth-refresh';
 
 let inflightRefresh: Promise<AuthTokens> | null = null;
+let sessionQueue: Promise<unknown> = Promise.resolve();
+let sessionOwner = 0;
 
 export interface RefreshTokenVault {
   read(): Promise<string | null>;
@@ -29,16 +31,41 @@ export async function writeRefreshToken(
   await vault.write(refreshToken);
 }
 
-/** Runs `task` while holding the cross-tab refresh lock; falls back to a direct
- *  call where the Web Locks API is unavailable. */
-export function withAuthRefreshLock<T>(task: () => Promise<T>): Promise<T> {
+function withCrossTabLock<T>(task: () => Promise<T>): Promise<T> {
   if (typeof navigator !== 'undefined' && navigator.locks) {
-    return navigator.locks.request(AUTH_REFRESH_LOCK, task) as Promise<T>;
+    return navigator.locks.request(SESSION_LOCK_NAME, task) as Promise<T>;
   }
   return task();
 }
 
-/** In-tab single-flight plus the cross-tab lock, so concurrent callers and
+/** Runs `task` once every operation queued before it has settled: in this tab
+ *  always, and across tabs where the Web Locks API exists. Not re-entrant, so a
+ *  task that awaits another locked operation never finishes. */
+export function withSessionLock<T>(task: () => Promise<T>): Promise<T> {
+  const run = sessionQueue.then(() => withCrossTabLock(task));
+  sessionQueue = run.catch(() => undefined);
+  return run;
+}
+
+/** Call it under the session lock once a login, a register, a logout or a new
+ *  guest has replaced the session. */
+export function markSessionOwnerChange(): void {
+  sessionOwner += 1;
+}
+
+/** `withSessionLock` for work that belongs to the current session: it gives up,
+ *  as `unavailable`, when another one took its place while it waited. */
+export function withSameSessionOwner<T>(task: () => Promise<T>): Promise<T> {
+  const owner = sessionOwner;
+  return withSessionLock(async () => {
+    if (sessionOwner !== owner) {
+      throw new Error('The session changed hands while the operation waited');
+    }
+    return task();
+  });
+}
+
+/** In-tab single-flight plus the session lock, so concurrent callers and
  *  sibling tabs never consume the rotating refresh token twice. */
 export function refreshSessionTokens(
   httpClient: IHttpClient,
@@ -48,7 +75,7 @@ export function refreshSessionTokens(
   if (inflightRefresh) {
     return inflightRefresh;
   }
-  inflightRefresh = withAuthRefreshLock(() =>
+  inflightRefresh = withSameSessionOwner(() =>
     vault
       ? rotateVaultTokens(httpClient, tokenStorage, vault)
       : rotateCookieTokens(httpClient, tokenStorage)

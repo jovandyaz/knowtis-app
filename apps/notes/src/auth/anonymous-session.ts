@@ -7,8 +7,9 @@ import {
 import {
   classifyRefreshFailure,
   httpClient,
+  markSessionOwnerChange,
   refreshSessionTokens,
-  withAuthRefreshLock,
+  withSameSessionOwner,
   writeRefreshToken,
   type RefreshFailure,
   type RefreshTokenVault,
@@ -54,6 +55,7 @@ function setAnonymousUser(
 }
 
 /** Single source of truth for creating a fresh anonymous session via the server.
+ *  Takes no session lock, so every caller holds it.
  *  Only a non-sensitive continuity marker is persisted — the access token stays
  *  in memory and the refresh token lives in the HttpOnly cookie, or in the
  *  vault when the native app gets it in the body. */
@@ -71,6 +73,7 @@ export async function createAnonymousSession(
   if (refreshTokenVault) {
     await writeRefreshToken(refreshTokenVault, response.refreshToken);
   }
+  markSessionOwnerChange();
   tokenStorage.setAccessToken(response.accessToken);
   setAnonymousUser(authStore, response.user.id, response.user.name);
   persistAnonymousMarker(response.user.id);
@@ -94,13 +97,11 @@ export async function initAnonymousSession(
   if (stored) {
     const legacyToken = stored.legacyAccessToken;
     const outcome = legacyToken
-      ? await withAuthRefreshLock(() =>
-          migrateLegacySession(
-            legacyToken,
-            tokenStorage,
-            authStore,
-            refreshTokenVault
-          )
+      ? await migrateLegacySession(
+          legacyToken,
+          tokenStorage,
+          authStore,
+          refreshTokenVault
         )
       : await restoreSessionViaRefresh(
           stored,
@@ -128,7 +129,9 @@ export async function initAnonymousSession(
   }
 
   try {
-    await createAnonymousSession(tokenStorage, authStore, refreshTokenVault);
+    await withSameSessionOwner(() =>
+      createAnonymousSession(tokenStorage, authStore, refreshTokenVault)
+    );
   } catch (error) {
     console.warn('[AnonymousSession] Failed to create session:', error);
     authStore.getState().setLoading(false);
@@ -142,11 +145,13 @@ async function migrateLegacySession(
   refreshTokenVault: RefreshTokenVault | undefined
 ): Promise<RestoreOutcome> {
   try {
-    await createAnonymousSession(
-      tokenStorage,
-      authStore,
-      refreshTokenVault,
-      legacyToken
+    await withSameSessionOwner(() =>
+      createAnonymousSession(
+        tokenStorage,
+        authStore,
+        refreshTokenVault,
+        legacyToken
+      )
     );
     return 'restored';
   } catch (error) {

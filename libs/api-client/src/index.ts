@@ -53,9 +53,10 @@ export type {
 export { resolveWsBaseUrl } from './lib/ws-url';
 
 export {
-  AUTH_REFRESH_LOCK,
+  markSessionOwnerChange,
   refreshSessionTokens,
-  withAuthRefreshLock,
+  withSameSessionOwner,
+  withSessionLock,
   writeRefreshToken,
   type RefreshTokenVault,
 } from './lib/session-refresh';

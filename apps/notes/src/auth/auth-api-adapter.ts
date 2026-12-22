@@ -13,7 +13,10 @@ import type {
 
 import {
   classifyRefreshFailure,
+  markSessionOwnerChange,
   refreshSessionTokens,
+  withSameSessionOwner,
+  withSessionLock,
   writeRefreshToken,
   type IHttpClient,
   type RefreshTokenVault,
@@ -74,8 +77,22 @@ export function createAuthApiAdapter(
     if (refreshTokenVault) {
       await writeRefreshToken(refreshTokenVault, response.tokens.refreshToken);
     }
+    markSessionOwnerChange();
     clearAnonymousSession();
     tokenStorage.setAccessToken(response.tokens.accessToken);
+  }
+
+  async function openSession(
+    path: '/auth/login' | '/auth/register',
+    input: LoginInput | RegisterInput
+  ): Promise<AuthResponse> {
+    const response = await httpClient.post<AuthResponse>(
+      path,
+      { ...input, ...anonymousMigrationFields() },
+      { skipAuth: true }
+    );
+    await startSession(response);
+    return response;
   }
 
   async function logoutBody(): Promise<{ refreshToken?: string }> {
@@ -83,42 +100,31 @@ export function createAuthApiAdapter(
     return refreshToken ? { refreshToken } : {};
   }
 
+  async function endSession(): Promise<void> {
+    try {
+      await httpClient.post('/auth/logout', await logoutBody());
+    } catch (error) {
+      console.warn(
+        '[AuthApiAdapter] Server logout call failed (ignored):',
+        error
+      );
+    }
+    tokenStorage.clearTokens();
+    await refreshTokenVault?.clear();
+    markSessionOwnerChange();
+  }
+
   const adapter: AuthApiAdapter = {
-    async login(input: LoginInput): Promise<AuthResponse> {
-      const response = await httpClient.post<AuthResponse>(
-        '/auth/login',
-        { ...input, ...anonymousMigrationFields() },
-        { skipAuth: true }
-      );
-
-      await startSession(response);
-
-      return response;
+    login(input: LoginInput): Promise<AuthResponse> {
+      return withSessionLock(() => openSession('/auth/login', input));
     },
 
-    async register(input: RegisterInput): Promise<AuthResponse> {
-      const response = await httpClient.post<AuthResponse>(
-        '/auth/register',
-        { ...input, ...anonymousMigrationFields() },
-        { skipAuth: true }
-      );
-
-      await startSession(response);
-
-      return response;
+    register(input: RegisterInput): Promise<AuthResponse> {
+      return withSessionLock(() => openSession('/auth/register', input));
     },
 
-    async logout(): Promise<void> {
-      try {
-        await httpClient.post('/auth/logout', await logoutBody());
-      } catch (error) {
-        console.warn(
-          '[AuthApiAdapter] Server logout call failed (ignored):',
-          error
-        );
-      }
-      tokenStorage.clearTokens();
-      await refreshTokenVault?.clear();
+    logout(): Promise<void> {
+      return withSessionLock(endSession);
     },
 
     async refreshToken(): Promise<AuthTokens> {
@@ -186,10 +192,8 @@ export function createAuthApiAdapter(
           '[AuthApiAdapter] Anonymous session rejected, creating a new one:',
           refreshError
         );
-        const response = await createAnonymousSession(
-          tokenStorage,
-          authStore,
-          refreshTokenVault
+        const response = await withSameSessionOwner(() =>
+          createAnonymousSession(tokenStorage, authStore, refreshTokenVault)
         );
         return response.accessToken;
       }
@@ -206,7 +210,9 @@ export function createAuthApiAdapter(
         '[AuthApiAdapter] Refresh credential rejected, logging out:',
         error
       );
-      void adapter.logout();
+      withSameSessionOwner(endSession).catch((endError: unknown) => {
+        console.warn('[AuthApiAdapter] Refused session not ended:', endError);
+      });
       authStore.getState().logout();
       try {
         onSessionLost();
