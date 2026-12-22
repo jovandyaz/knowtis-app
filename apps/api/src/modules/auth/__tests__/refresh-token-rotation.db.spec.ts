@@ -162,7 +162,6 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
     new LogoutUserHandler(
       sessionRepository,
       tokenService,
-      tokenHasher,
       new EventEmitter2()
     ).execute(token);
 
@@ -446,6 +445,19 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
       await logOut(`${header}.${payload}.forged`);
 
       expect(await familySessionCount()).toBe(2);
+    });
+
+    it('leaves the family alone when an expired predecessor logs out before the cleanup deletes its row', async () => {
+      freezeClock(FAMILY_START);
+      const predecessor = refreshToken(await logIn({ client: 'native' }));
+      vi.setSystemTime(FAMILY_START + 29 * DAY_MS);
+      const live = refreshToken(await handler.execute(predecessor));
+      vi.setSystemTime(FAMILY_START + 31 * DAY_MS);
+      expect(await sessionsHoldingToken(predecessor)).toBe(1);
+
+      await logOut(predecessor);
+
+      expect(await liveTokenHashes()).toEqual([tokenHasher.hash(live)]);
     });
 
     it('does not recover a token past its own expiry', async () => {

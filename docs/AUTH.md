@@ -100,7 +100,7 @@ For a web client the wire `tokens` object carries **only `accessToken`** (`AuthS
 
 ### Logout
 
-`POST /auth/logout` → read refresh token from the HttpOnly cookie (or `refreshToken` in the JSON body) → hash token → delete every session of its **family** → clear cookie → `204`. When the token has no session left, its signed `familyId` names the family instead: a [recovery](#token-refresh) may have deleted the successor the client still holds. Best-effort (returns 204 even if cookie/session not found; `auth.logout` is emitted only when a session was deleted). Ending the family, on the web too, means a token issued by a concurrent refresh does not outlive the logout. Because `JwtStrategy` requires a live session for every session-bound access token, this also invalidates the still-unexpired access token immediately (see [Security](#security)).
+`POST /auth/logout` → read refresh token from the HttpOnly cookie (or `refreshToken` in the JSON body) → verify it → delete every session of the **family** its signed `familyId` names → clear cookie → `204`. A valid token ends its family even when its own session was replaced, or deleted by a [recovery](#token-refresh). An invalid or expired token ends nothing: its row can outlive it until the nightly cleanup, and must not end a live successor. Best-effort (returns `204` and clears the cookie in every case; `auth.logout` is emitted only when a session was deleted). Ending the family, on the web too, means a token issued by a concurrent refresh does not outlive the logout. Because `JwtStrategy` requires a live session for every session-bound access token, this also invalidates the still-unexpired access token immediately (see [Security](#security)).
 
 ### Email Verification
 
