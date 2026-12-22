@@ -12,32 +12,60 @@ import {
 } from 'vitest';
 
 import { ANON_STORAGE_KEY } from '../constants';
-import { performSessionLogout } from '../perform-session-logout';
 
 const KEYCHAIN_KEY = 'knowtis.refresh_token';
 const LAUNCH_KEY = 'knowtis-launched';
 const WARM_UP_TIMEOUT_MS = 60_000;
 
-const device = vi.hoisted(() => ({
-  keychain: new Map<string, string>(),
-  preferences: new Map<string, string>(),
-  keychainRefusesDeletes: false,
-}));
+const device = vi.hoisted(() => {
+  const state = {
+    keychain: new Map<string, string>(),
+    preferences: new Map<string, string>(),
+    keychainRefusesDeletes: false,
+    preferencesRefuseDeletes: false,
+    diesAt: '',
+    isDead: false,
+  };
+
+  async function dieIfAt(moment: string): Promise<void> {
+    if (state.diesAt === moment) {
+      state.isDead = true;
+      await new Promise(() => undefined);
+    }
+  }
+
+  /** Whatever the app asks of the phone or the API. When the process dies at
+   *  it, nobody gets the result, and nothing after it runs. */
+  async function step<T>(name: string, run: () => T): Promise<T> {
+    await dieIfAt(`before ${name}`);
+    const result = run();
+    await dieIfAt(`after ${name}`);
+    return result;
+  }
+
+  return Object.assign(state, { step });
+});
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: { isNativePlatform: () => true, getPlatform: () => 'ios' },
 }));
 vi.mock('@capacitor/preferences', () => ({
   Preferences: {
-    get: async ({ key }: { key: string }) => ({
-      value: device.preferences.get(key) ?? null,
-    }),
-    set: async ({ key, value }: { key: string; value: string }) => {
-      device.preferences.set(key, value);
-    },
-    remove: async ({ key }: { key: string }) => {
-      device.preferences.delete(key);
-    },
+    get: ({ key }: { key: string }) =>
+      device.step('marker read', () => ({
+        value: device.preferences.get(key) ?? null,
+      })),
+    set: ({ key, value }: { key: string; value: string }) =>
+      device.step('marker write', () => {
+        device.preferences.set(key, value);
+      }),
+    remove: ({ key }: { key: string }) =>
+      device.step('marker removal', () => {
+        if (device.preferencesRefuseDeletes) {
+          throw new Error('UserDefaults unavailable');
+        }
+        device.preferences.delete(key);
+      }),
   },
 }));
 vi.mock('capacitor-secure-storage-plugin', () => {
@@ -50,17 +78,20 @@ vi.mock('capacitor-secure-storage-plugin', () => {
   }
   return {
     SecureStoragePlugin: {
-      get: async ({ key }: { key: string }) => ({ value: existing(key) }),
-      set: async ({ key, value }: { key: string; value: string }) => {
-        device.keychain.set(key, value);
-      },
-      remove: async ({ key }: { key: string }) => {
-        existing(key);
-        if (device.keychainRefusesDeletes) {
-          throw new Error('Keychain error -25308');
-        }
-        device.keychain.delete(key);
-      },
+      get: ({ key }: { key: string }) =>
+        device.step('token read', () => ({ value: existing(key) })),
+      set: ({ key, value }: { key: string; value: string }) =>
+        device.step('token write', () => {
+          device.keychain.set(key, value);
+        }),
+      remove: ({ key }: { key: string }) =>
+        device.step('token removal', () => {
+          existing(key);
+          if (device.keychainRefusesDeletes) {
+            throw new Error('Keychain error -25308');
+          }
+          device.keychain.delete(key);
+        }),
     },
   };
 });
@@ -109,10 +140,15 @@ async function launchApp() {
   runningTest.enterWith(launchedBy);
   vi.resetModules();
   const app = await import('../setup');
+  const { performSessionLogout } = await import('../perform-session-logout');
   if (launchedBy !== currentTest) {
     throw new Error('The test that launched the app is over');
   }
-  return app;
+  const { authApi, authStore } = app;
+  return {
+    ...app,
+    signOut: () => performSessionLogout({ authApi, authStore }),
+  };
 }
 
 function markedGuest(): string | undefined {
@@ -130,6 +166,9 @@ beforeEach(() => {
   device.keychain.clear();
   device.preferences.clear();
   device.keychainRefusesDeletes = false;
+  device.preferencesRefuseDeletes = false;
+  device.diesAt = '';
+  device.isDead = false;
   sent = [];
   replies = {
     '/auth/refresh': refreshedAs(GUEST.id),
@@ -166,7 +205,7 @@ beforeEach(() => {
       body: init.body ? JSON.parse(init.body as string) : undefined,
       authorization: headers['Authorization'],
     });
-    const { status, body } = replies[path];
+    const { status, body } = await device.step(path, () => replies[path]);
     return new Response(JSON.stringify(body), { status });
   });
 });
@@ -334,10 +373,7 @@ describe('after a logout that neither the Keychain nor the server completed', ()
     await app.initAuth();
     expect(app.authStore.getState().user).toEqual(REGISTERED);
     device.keychainRefusesDeletes = true;
-    await performSessionLogout({
-      authApi: app.authApi,
-      authStore: app.authStore,
-    });
+    await app.signOut();
     expect(sentPaths().at(-1)).toBe('/auth/logout');
     expect(device.keychain.get(KEYCHAIN_KEY)).toBe('rotated-rt');
     sent = [];
@@ -417,5 +453,163 @@ describe('after a logout that neither the Keychain nor the server completed', ()
         expect(authStore.getState().user?.id).toBe(userId);
       }
     );
+  });
+});
+
+describe('an app that dies while it signs an account out', () => {
+  async function openSignedIn() {
+    device.preferences.set(LAUNCH_KEY, '1');
+    device.keychain.set(KEYCHAIN_KEY, 'stored-rt');
+    replies['/auth/refresh'] = refreshedAs(REGISTERED.id);
+    replies['/auth/me'].body = { user: REGISTERED };
+    const app = await launchApp();
+    await app.initAuth();
+    expect(app.authStore.getState().user).toEqual(REGISTERED);
+    return app;
+  }
+
+  async function untilDead(): Promise<void> {
+    await vi.waitFor(() => expect(device.isDead).toBe(true));
+  }
+
+  async function relaunch() {
+    device.diesAt = '';
+    device.isDead = false;
+    sent = [];
+    const app = await launchApp();
+    await app.initAuth();
+    return app;
+  }
+
+  async function expectNewGuestForGood(): Promise<void> {
+    const { authStore } = await relaunch();
+    expect(sentPaths()).toEqual(['/auth/anonymous']);
+    expect(authStore.getState().user?.id).toBe('guest-2');
+
+    replies['/auth/refresh'] = refreshedAs('guest-2');
+    const next = await relaunch();
+    expect(sent).toEqual([
+      expect.objectContaining({
+        path: '/auth/refresh',
+        body: { refreshToken: 'guest-rt' },
+      }),
+    ]);
+    expect(next.authStore.getState().user?.id).toBe('guest-2');
+  }
+
+  it.each([
+    'before token read',
+    'after token read',
+    'before marker removal',
+    'after marker removal',
+    'before token removal',
+    'after token removal',
+    'before marker write',
+    'after marker write',
+    'before /auth/logout',
+    'after /auth/logout',
+  ])('never opens as that account again: %s', async (moment) => {
+    const app = await openSignedIn();
+    device.diesAt = moment;
+
+    void app.signOut();
+    await untilDead();
+
+    await expectNewGuestForGood();
+  });
+
+  it.each([
+    'before /auth/refresh',
+    'after /auth/refresh',
+    'before token write',
+    'after token write',
+  ])(
+    'never opens as that account again, behind a refresh: %s',
+    async (moment) => {
+      const app = await openSignedIn();
+      device.diesAt = moment;
+
+      void app.authApi.refreshToken().catch(() => undefined);
+      await untilDead();
+      void app.signOut();
+
+      await expectNewGuestForGood();
+    }
+  );
+
+  it.each(['before /auth/login', 'after /auth/login', 'before token write'])(
+    'never opens as that account again, behind a login: %s',
+    async (moment) => {
+      const app = await openSignedIn();
+      device.diesAt = moment;
+
+      void app.authApi.login(CREDENTIALS).catch(() => undefined);
+      void app.signOut();
+      await untilDead();
+
+      await expectNewGuestForGood();
+    }
+  );
+
+  it('never opens as that account again when a login waits behind the logout', async () => {
+    const app = await openSignedIn();
+    device.diesAt = 'before /auth/logout';
+
+    void app.signOut();
+    void app.authApi.login(CREDENTIALS).catch(() => undefined);
+    await untilDead();
+
+    await expectNewGuestForGood();
+  });
+
+  it.each(['before', 'after'])(
+    'keeps the session of a login asked for %s the logout',
+    async (order) => {
+      const app = await openSignedIn();
+
+      if (order === 'after') {
+        void app.signOut();
+      }
+      const login = app.authApi.login(CREDENTIALS);
+      if (order === 'before') {
+        void app.signOut();
+      }
+      await login;
+      const { authStore } = await relaunch();
+
+      expect(sent).toEqual([
+        expect.objectContaining({
+          path: '/auth/refresh',
+          body: { refreshToken: 'login-rt' },
+        }),
+      ]);
+      expect(authStore.getState().user?.id).toBe(REGISTERED.id);
+    }
+  );
+
+  it('never opens as that account again when the phone deletes neither the token nor the marker', async () => {
+    const app = await openSignedIn();
+    device.keychainRefusesDeletes = true;
+    device.preferencesRefuseDeletes = true;
+
+    await app.signOut();
+
+    await expectNewGuestForGood();
+  });
+
+  it('sends the old token at no boot and no login while the API is down', async () => {
+    const app = await openSignedIn();
+    device.diesAt = 'before token read';
+    void app.signOut();
+    await untilDead();
+    replies['/auth/anonymous'].status = 503;
+
+    const { authApi } = await relaunch();
+    await authApi.login(CREDENTIALS);
+
+    expect(sent).toEqual([
+      expect.objectContaining({ path: '/auth/anonymous', body: {} }),
+      expect.objectContaining({ path: '/auth/login', body: CREDENTIALS }),
+    ]);
   });
 });

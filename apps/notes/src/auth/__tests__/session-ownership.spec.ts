@@ -15,6 +15,7 @@ import {
   classifyRefreshFailure,
   httpClient,
   isClientError,
+  settleSignOut,
   type RefreshTokenVault,
 } from '@knowtis/api-client';
 import { safeLocalStorage } from '@knowtis/shared-util';
@@ -279,16 +280,33 @@ describe.each([
     replies['/auth/refresh'] = () =>
       gate.opened.then(() => rotatedFor('user-1'));
 
-    const refresh = adapter.refreshToken();
+    const refresh = adapter.refreshToken().catch((error: unknown) => error);
+    await vi.waitFor(() => expect(sentPaths()).toEqual(['/auth/refresh']));
     const logout = adapter.logout();
-    await letPendingWorkRun();
     gate.open();
-    await Promise.all([refresh, logout]);
+    await logout;
 
+    expect(classifyRefreshFailure(await refresh)).toBe('unavailable');
     expect(vault.stored()).toBeNull();
     expect(tokenStorage.getAccessToken()).toBeNull();
     expect(bodiesSentTo('/auth/logout')).toEqual([
       { refreshToken: 'rotated-rt' },
+    ]);
+  });
+
+  it('sends no refresh that still waits when the user signs out, and revokes the session', async () => {
+    authStore.getState().setUser(REGISTERED);
+    const vault = createStatefulVault('stored-rt');
+    const adapter = createAdapter(vault);
+
+    const refresh = adapter.refreshToken().catch((error: unknown) => error);
+    await adapter.logout();
+
+    expect(classifyRefreshFailure(await refresh)).toBe('rejected');
+    expect(vault.stored()).toBeNull();
+    expect(sentPaths()).toEqual(['/auth/logout']);
+    expect(bodiesSentTo('/auth/logout')).toEqual([
+      { refreshToken: 'stored-rt' },
     ]);
   });
 
@@ -432,6 +450,7 @@ describe('a server that never answers', () => {
     replies['/auth/logout'] = neverAnswer;
 
     const refresh = adapter.refreshToken().catch((error: unknown) => error);
+    await vi.waitFor(() => expect(sentPaths()).toEqual(['/auth/refresh']));
     const logout = adapter.logout();
     await limits.expire('/auth/refresh');
     await limits.expire('/auth/logout');
@@ -626,6 +645,78 @@ describe('a logout', () => {
       expect(sentPaths()).toContain('/auth/logout');
     }
   );
+
+  it('is not undone by the running refresh of a tab where nobody is signed in', async () => {
+    const gate = createGate();
+    replies['/auth/refresh'] = () =>
+      gate.opened.then(() => rotatedFor('user-1'));
+    replies['/auth/me'] = () => profileOf(REGISTERED);
+    const adapter = createAdapter(undefined);
+    tokenStorage = createTokenStorage();
+    authStore = createAuthStore({ tokenStorage, storageKey: 'nobody-yet' });
+
+    const refresh = createAdapter(undefined)
+      .refreshToken()
+      .catch((error: unknown) => error);
+    await vi.waitFor(() => expect(sentPaths()).toEqual(['/auth/refresh']));
+    const logout = adapter.logout();
+    gate.open();
+
+    expect(classifyRefreshFailure(await refresh)).toBe('unavailable');
+    expect(authStore.getState().user).toBeNull();
+    await logout;
+  });
+});
+
+describe('a web logout that did not end the session', () => {
+  function reloadPage(): AuthApiAdapter {
+    tokenStorage = createTokenStorage();
+    authStore = createAuthStore({
+      tokenStorage,
+      storageKey: AUTH_STORAGE_KEY,
+      storage: safeLocalStorage,
+    });
+    sent = [];
+    return createAdapter(undefined);
+  }
+
+  beforeEach(async () => {
+    authStore.getState().setUser(REGISTERED);
+    tokenStorage.setAccessToken(LOGIN_AT);
+    replies['/auth/logout'] = () => UNAVAILABLE;
+    replies['/auth/refresh'] = () => rotatedFor('user-1');
+    replies['/auth/me'] = () => profileOf(REGISTERED);
+    await performSessionLogout({
+      authApi: createAdapter(undefined),
+      authStore,
+    });
+  });
+
+  it('never signs that account in again', async () => {
+    const error = await reloadPage()
+      .refreshToken()
+      .catch((failure: unknown) => failure);
+
+    expect(classifyRefreshFailure(error)).toBe('rejected');
+    expect(sent).toEqual([]);
+    expect(authStore.getState().user).toBeNull();
+  });
+
+  it.each([
+    ['login', (adapter: AuthApiAdapter) => adapter.login(CREDENTIALS)],
+    ['register', (adapter: AuthApiAdapter) => adapter.register(CREDENTIALS)],
+    ['guest', () => initAnonymousSession(tokenStorage, authStore)],
+  ])('refreshes the session of the next %s', async (_label, open) => {
+    const adapter = reloadPage();
+
+    await open(adapter);
+    replies['/auth/refresh'] = () =>
+      rotatedFor(authStore.getState().user?.id ?? '');
+    await adapter.refreshToken();
+
+    expect(sentPaths().at(-1)).toBe('/auth/refresh');
+    expect(tokenStorage.hasTokens()).toBe(true);
+  });
 });
 
 describe('a logout that left its token in the vault', () => {
@@ -659,6 +750,7 @@ describe('a login in another tab', () => {
       AUTH_STORAGE_KEY,
       JSON.stringify({ state: { user, isAuthenticated: true }, version: 0 })
     );
+    settleSignOut();
     localStorage.removeItem(ANON_STORAGE_KEY);
     if (user.isAnonymous) {
       markGuest(user.id);

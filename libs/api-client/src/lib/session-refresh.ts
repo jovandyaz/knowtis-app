@@ -3,6 +3,7 @@ import type { TokenStorage } from '@jovandyaz/auth-react';
 
 import { ApiClientError, type IHttpClient } from './http-client';
 import { classifyRefreshFailure } from './refresh-failure';
+import { isSignOutRequested, settleSignOut } from './sign-out-request';
 
 /** Web Lock name shared by every operation on the session credential so they
  *  serialize across tabs of the same browser. */
@@ -109,6 +110,7 @@ export async function replaceSession(
   if (vault) {
     await storeRefreshToken(vault, tokens.refreshToken);
   }
+  settleSignOut();
   markSessionOwnerChange();
   tokenStorage.setAccessToken(tokens.accessToken);
 }
@@ -148,6 +150,12 @@ export async function rotateSessionTokens(
   return tokens;
 }
 
+function refuseAfterSignOut(): void {
+  if (isSignOutRequested()) {
+    throw new ApiClientError('The user signed out of this session', 401);
+  }
+}
+
 /** A refresh nobody answered may still have spent the cookie. The API accepts it
  *  again for 30 seconds and then takes it for a stolen one, so the retry goes
  *  out only if it ends within them: a suspended tab notices its timeout late. */
@@ -166,7 +174,8 @@ async function rotateCookie(httpClient: IHttpClient): Promise<AuthTokens> {
   }
 }
 
-function postCookieRefresh(httpClient: IHttpClient): Promise<AuthTokens> {
+async function postCookieRefresh(httpClient: IHttpClient): Promise<AuthTokens> {
+  refuseAfterSignOut();
   return httpClient.post<AuthTokens>(
     '/auth/refresh',
     {},
@@ -209,6 +218,7 @@ async function rotateVaultToken(
   if (!refreshToken) {
     throw new ApiClientError('Refresh token is required', 400);
   }
+  refuseAfterSignOut();
   let tokens: AuthTokens;
   try {
     tokens = await httpClient.post<AuthTokens>(

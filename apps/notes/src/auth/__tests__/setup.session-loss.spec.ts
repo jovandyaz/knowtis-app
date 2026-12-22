@@ -13,7 +13,7 @@ vi.mock('../redirect-to-login', () => ({
 const fetchMock = vi.fn();
 const onAgentSessionExpired = vi.spyOn(agentClient, 'setSessionExpiredHandler');
 const onAiSessionExpired = vi.spyOn(aiClient, 'setSessionExpiredHandler');
-const { authStore, refreshAccessToken } = await import('../setup');
+const { authApi, authStore, refreshAccessToken } = await import('../setup');
 const [[expireAgentSession], [expireAiSession]] = [
   onAgentSessionExpired.mock.calls[0],
   onAiSessionExpired.mock.calls[0],
@@ -108,6 +108,28 @@ describe('losing the session of a registered user', () => {
     await vi.waitFor(() => expect(redirectToLogin).toHaveBeenCalled());
     expect(redirectToLogin).toHaveBeenCalledOnce();
     expect(sentPaths()).toEqual(['/notes', '/auth/refresh', '/auth/logout']);
+  });
+
+  it('waits for the logout of the menu before it leaves the page', async () => {
+    let answerRevoke: (response: Response) => void = () => undefined;
+    fetchMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answerRevoke = resolve;
+        })
+    );
+    authStore.getState().logout();
+    const menuLogout = authApi.logout();
+    await vi.waitFor(() => expect(sentPaths()).toEqual(['/auth/logout']));
+
+    expireAgentSession?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(redirectToLogin).not.toHaveBeenCalled();
+    answerRevoke(new Response(null, { status: 204 }));
+    await menuLogout;
+
+    await vi.waitFor(() => expect(redirectToLogin).toHaveBeenCalledOnce());
+    expect(sentPaths()).toEqual(['/auth/logout']);
   });
 
   function hearAnEmptySessionFromAnotherTab() {

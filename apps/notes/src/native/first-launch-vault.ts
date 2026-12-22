@@ -1,6 +1,9 @@
 import { Preferences } from '@capacitor/preferences';
 
-import type { RefreshTokenVault } from '@knowtis/api-client';
+import {
+  isSignOutRequested,
+  type RefreshTokenVault,
+} from '@knowtis/api-client';
 
 const LAUNCH_MARKER_KEY = 'knowtis-launched';
 
@@ -29,9 +32,9 @@ async function purge(vault: RefreshTokenVault): Promise<boolean> {
   return true;
 }
 
-async function purgeUnlessMarked(vault: RefreshTokenVault): Promise<boolean> {
+async function purgeUnlessOurs(vault: RefreshTokenVault): Promise<boolean> {
   const { value } = await Preferences.get({ key: LAUNCH_MARKER_KEY });
-  return value ? true : purge(vault);
+  return value && !isSignOutRequested() ? true : purge(vault);
 }
 
 async function unmarkAndPurge(vault: RefreshTokenVault): Promise<boolean> {
@@ -44,12 +47,13 @@ async function unmarkAndPurge(vault: RefreshTokenVault): Promise<boolean> {
 }
 
 /**
- * Without the marker, the Keychain may hold a token that is not this install's
- * session, so no read returns it: a previous install's, because Keychain items
- * outlive an uninstall while `UserDefaults` does not, or a signed-out one the
- * Keychain failed to delete. A write replaces that token and marks the new one.
- * The marker cannot live in web storage: iOS may clear it, and that would lock
- * out the token of a live session.
+ * The Keychain may hold a token that is not this install's session, and no read
+ * returns it. Without the marker it is a previous install's, because Keychain
+ * items outlive an uninstall while `UserDefaults` does not, or a signed-out one
+ * the Keychain failed to delete. With a sign-out requested, it belongs to the
+ * session a logout was ending when the app died. A write replaces that token and
+ * marks the new one. The marker cannot live in web storage: iOS may clear it,
+ * and that would lock out the token of a live session.
  */
 export function purgeVaultOnFirstLaunch(
   vault: RefreshTokenVault
@@ -72,7 +76,7 @@ export function purgeVaultOnFirstLaunch(
   }
 
   function holdsOurToken(): Promise<boolean> {
-    return settled ?? settle(purgeUnlessMarked(vault));
+    return settled ?? settle(purgeUnlessOurs(vault));
   }
 
   return {

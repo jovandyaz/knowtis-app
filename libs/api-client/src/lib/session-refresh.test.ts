@@ -11,6 +11,11 @@ import {
   withSessionLock,
   type RefreshTokenVault,
 } from './session-refresh';
+import {
+  isSignOutRequested,
+  requestSignOut,
+  settleSignOut,
+} from './sign-out-request';
 
 function createHttpClient(accessToken = 'new-access') {
   return {
@@ -663,5 +668,102 @@ describe('refreshSessionTokens with a refresh-token vault', () => {
 
     expect(vault.write).not.toHaveBeenCalled();
     expect(tokenStorage.setAccessToken).not.toHaveBeenCalled();
+  });
+});
+
+describe('after the user asked to sign out', () => {
+  beforeEach(() => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key),
+    });
+    vi.stubGlobal('navigator', {});
+    requestSignOut();
+  });
+
+  it('refuses to refresh with the cookie, without a request', async () => {
+    const { client, post } = rotatingHttpClient();
+    const tokenStorage = createTokenStorage();
+
+    const error = await refreshSessionTokens(client, tokenStorage).catch(
+      (failure: unknown) => failure
+    );
+
+    expect(classifyRefreshFailure(error)).toBe('rejected');
+    expect(post).not.toHaveBeenCalled();
+    expect(tokenStorage.setAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('sends no token of the vault and leaves it for the logout to revoke', async () => {
+    const { client, post } = rotatingHttpClient();
+    const vault = createVault();
+
+    const error = await refreshSessionTokens(
+      client,
+      createTokenStorage(),
+      vault
+    ).catch((failure: unknown) => failure);
+
+    expect(classifyRefreshFailure(error)).toBe('rejected');
+    expect(post).not.toHaveBeenCalled();
+    expect(vault.clear).not.toHaveBeenCalled();
+  });
+
+  it('does not repeat a cookie refresh that was not answered', async () => {
+    settleSignOut();
+    const post = vi.fn(async () => {
+      requestSignOut();
+      throw new ApiClientError('signal timed out', 0, 'NETWORK_ERROR');
+    });
+
+    const error = await refreshSessionTokens(
+      { post } as unknown as IHttpClient,
+      createTokenStorage()
+    ).catch((failure: unknown) => failure);
+
+    expect(classifyRefreshFailure(error)).toBe('rejected');
+    expect(post).toHaveBeenCalledOnce();
+  });
+
+  it('forgets the request once a new session is stored', async () => {
+    const vault = createVault();
+    vault.write.mockImplementation(async () => {
+      expect(isSignOutRequested()).toBe(true);
+    });
+
+    await replaceSession(
+      { accessToken: 'login-at', refreshToken: 'login-rt' },
+      createTokenStorage(),
+      vault
+    );
+
+    expect(vault.write).toHaveBeenCalledOnce();
+    expect(isSignOutRequested()).toBe(false);
+  });
+
+  it('keeps the request while the new session cannot be stored', async () => {
+    const vault = createVault();
+    vault.write.mockRejectedValue(new Error('Keychain error -34018'));
+
+    await expect(
+      replaceSession(
+        { accessToken: 'login-at', refreshToken: 'login-rt' },
+        createTokenStorage(),
+        vault
+      )
+    ).rejects.toThrow();
+
+    expect(isSignOutRequested()).toBe(true);
+  });
+
+  it('refreshes again once the session has ended', async () => {
+    const { client } = rotatingHttpClient();
+    settleSignOut();
+
+    await expect(
+      refreshSessionTokens(client, createTokenStorage())
+    ).resolves.toMatchObject({ accessToken: 'new-access' });
   });
 });

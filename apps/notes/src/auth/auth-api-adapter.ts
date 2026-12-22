@@ -15,7 +15,9 @@ import {
   markSessionOwnerChange,
   refreshSessionTokens,
   replaceSession,
+  requestSignOut,
   rotateSessionTokens,
+  settleSignOut,
   withSameSessionOwner,
   withSessionLock,
   type SessionRequest,
@@ -55,6 +57,7 @@ export function createAuthApiAdapter(
     refreshTokenVault,
     onSessionLost,
   } = deps;
+  let inflightLogout: Promise<void> | null = null;
 
   /** Resolves null when the API refuses the stored session. Any other failure
    *  happened before the credentials were sent, so it must not look like the
@@ -133,18 +136,18 @@ export function createAuthApiAdapter(
     }
   }
 
-  /** Forgets the credential first, so nothing that interrupts the server call
-   *  brings the session back. `keepalive` lets the call outlive a page that the
-   *  user closes. */
-  async function endSession(): Promise<void> {
-    const refreshToken = await readTokenToRevoke();
-    tokenStorage.clearTokens();
+  async function forgetStoredToken(): Promise<boolean> {
     try {
       await refreshTokenVault?.clear();
+      return true;
     } catch (error) {
       console.warn('[AuthApiAdapter] Token left in the vault:', error);
+      return false;
     }
-    markSessionOwnerChange();
+  }
+
+  /** `keepalive` lets the request outlive a page that the user closes. */
+  async function revoke(refreshToken: string | null): Promise<boolean> {
     try {
       await httpClient.post(
         '/auth/logout',
@@ -155,11 +158,26 @@ export function createAuthApiAdapter(
           signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
         }
       );
+      return true;
     } catch (error) {
       console.warn(
         '[AuthApiAdapter] Server logout call failed (ignored):',
         error
       );
+      return false;
+    }
+  }
+
+  /** The phone deletes its own token, but only the server can clear a cookie.
+   *  Until one of them does, the sign-out stays requested. */
+  async function endSession(): Promise<void> {
+    const refreshToken = await readTokenToRevoke();
+    tokenStorage.clearTokens();
+    const isForgotten = await forgetStoredToken();
+    markSessionOwnerChange();
+    const isRevoked = await revoke(refreshToken);
+    if (refreshTokenVault ? isForgotten : isRevoked) {
+      settleSignOut();
     }
   }
 
@@ -167,7 +185,15 @@ export function createAuthApiAdapter(
    *  answer in 10 seconds, and only then may the page unload: that answer clears
    *  the cookie, so one that outlived the page would clear the cookie of the
    *  next session. */
-  async function logout(): Promise<void> {
+  function logout(): Promise<void> {
+    inflightLogout ??= leaveSession().finally(() => {
+      inflightLogout = null;
+    });
+    return inflightLogout;
+  }
+
+  async function leaveSession(): Promise<void> {
+    requestSignOut();
     const isTakenByAnotherTab = watchOtherTabs();
     try {
       await withSameSessionOwner(async () => {

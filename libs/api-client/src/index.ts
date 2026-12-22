@@ -66,6 +66,12 @@ export {
 } from './lib/session-refresh';
 
 export {
+  isSignOutRequested,
+  requestSignOut,
+  settleSignOut,
+} from './lib/sign-out-request';
+
+export {
   classifyRefreshFailure,
   type RefreshFailure,
 } from './lib/refresh-failure';

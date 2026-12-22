@@ -6,11 +6,12 @@ import {
   type TokenStorage,
 } from '@jovandyaz/auth-react';
 
-import type {
-  ConfirmSessionOwner,
-  IHttpClient,
-  RefreshTokenVault,
-  SessionRequest,
+import {
+  isSignOutRequested,
+  type ConfirmSessionOwner,
+  type IHttpClient,
+  type RefreshTokenVault,
+  type SessionRequest,
 } from '@knowtis/api-client';
 
 import {
@@ -135,7 +136,8 @@ export function followTokenOwner(context: SessionContext): ConfirmSessionOwner {
       accessToken,
       request
     );
-    if (shown && !authStore.getState().user) {
+    const isUserGone = shown !== null && authStore.getState().user === null;
+    if (isUserGone || isSignOutRequested()) {
       throw new Error('The user signed out during the refresh');
     }
     showOwner(context, shown, owner);

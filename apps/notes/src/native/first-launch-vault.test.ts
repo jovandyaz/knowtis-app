@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { RefreshTokenVault } from '@knowtis/api-client';
+import {
+  requestSignOut,
+  settleSignOut,
+  type RefreshTokenVault,
+} from '@knowtis/api-client';
 
 import { purgeVaultOnFirstLaunch } from './first-launch-vault';
 
@@ -30,6 +34,7 @@ vi.mock('@capacitor/preferences', () => ({
 
 beforeEach(() => {
   preferences.values.clear();
+  settleSignOut();
 });
 
 afterEach(() => {
@@ -267,5 +272,46 @@ describe('clearing a vault the Keychain refuses to clear', () => {
 
     expect(console.warn).toHaveBeenCalledWith(expect.any(String), bridge);
     expect(console.warn).toHaveBeenCalledWith(expect.any(String), failure);
+  });
+});
+
+describe('a sign-out requested before the app died', () => {
+  beforeEach(() => {
+    preferences.values.set(MARKER_KEY, '1');
+    requestSignOut();
+  });
+
+  it('purges the token at the first read', async () => {
+    const { vault, calls } = createVault('signed-out-rt');
+
+    await expect(purgeVaultOnFirstLaunch(vault).read()).resolves.toBeNull();
+
+    expect(calls).toEqual(['clear', 'read']);
+  });
+
+  it('hands out no token while the Keychain refuses to delete it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { vault } = createVault('signed-out-rt');
+    vault.clear.mockRejectedValue(new Error('Keychain error -25308'));
+    const guarded = purgeVaultOnFirstLaunch(vault);
+
+    await expect(guarded.read()).resolves.toBeNull();
+    await expect(guarded.read()).resolves.toBeNull();
+    expect(vault.read).not.toHaveBeenCalled();
+
+    await guarded.write('new-session-rt');
+    settleSignOut();
+    await expect(guarded.read()).resolves.toBe('new-session-rt');
+  });
+
+  it('leaves the token to the logout of the process that asked for it', async () => {
+    settleSignOut();
+    const { vault } = createVault('current-rt');
+    const guarded = purgeVaultOnFirstLaunch(vault);
+    await guarded.read();
+
+    requestSignOut();
+
+    await expect(guarded.read()).resolves.toBe('current-rt');
   });
 });

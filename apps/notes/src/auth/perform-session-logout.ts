@@ -1,5 +1,7 @@
 import type { AuthApiAdapter, AuthStoreInstance } from '@jovandyaz/auth-react';
 
+import { isSignOutRequested } from '@knowtis/api-client';
+
 interface PerformSessionLogoutDeps {
   /** `null` when another tab already logged out: the refresh cookie it shares
    *  with this one may belong to a newer login by now. */
@@ -10,8 +12,9 @@ interface PerformSessionLogoutDeps {
 
 let inflightLogout: Promise<void> | null = null;
 
-/** Signs the user out at once and redirects when the session of this device is
- *  over, because a reload before that would bring it back. Requests that fail
+/** Signs the user out at once, and redirects only when the session of this
+ *  device is over, because a page that unloads drops the logout it waits for. It
+ *  waits for one asked for elsewhere too, as from the menu. Requests that fail
  *  together share one logout. A guest stays put and keeps the session: this also
  *  runs after a refresh that worked, and a guest has no other credential. */
 export function performSessionLogout(
@@ -31,9 +34,11 @@ async function signOut({
   const { user } = authStore.getState();
   if (user) {
     authStore.getState().logout();
-    if (user.isAnonymous) {
-      return;
-    }
+  }
+  if (user?.isAnonymous) {
+    return;
+  }
+  if (user || isSignOutRequested()) {
     await authApi?.logout();
   }
   redirect?.();
