@@ -36,7 +36,8 @@ import {
 } from './session-owner';
 
 interface CreateAuthApiAdapterDeps extends SessionContext {
-  /** Told that the API refused the session of a registered user. */
+  /** The API refused the session of a registered user. The callback must sign
+   *  them out, because the adapter does not. */
   onSessionLost: () => void;
 }
 
@@ -169,8 +170,9 @@ export function createAuthApiAdapter(
     }
   }
 
-  /** The phone deletes its own token, but only the server can clear a cookie.
-   *  Until one of them does, the sign-out stays requested. */
+  /** The sign-out stays requested until this device cannot use the session: the
+   *  phone deleted its token or can no longer read it, or the server cleared the
+   *  cookie. */
   async function endSession(): Promise<void> {
     const refreshToken = await readTokenToRevoke();
     tokenStorage.clearTokens();
@@ -183,8 +185,10 @@ export function createAuthApiAdapter(
   }
 
   /** Never rejects. Resolves once the server answered the revoke, or gave no
-   *  answer in 10 seconds. Only then may the page unload, because that cuts the
-   *  request and could leave the session open on the server. */
+   *  answer in the 10 seconds after it was sent. Only then may the page unload,
+   *  because that cuts the request and could leave the session open on the
+   *  server. No revoke is sent when the session changed hands while the logout
+   *  waited for its turn. */
   function logout(): Promise<void> {
     inflightLogout ??= leaveSession().finally(() => {
       inflightLogout = null;

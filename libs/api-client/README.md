@@ -67,6 +67,7 @@ src/
 │   ├── ai.client.ts              # aiClient (text streaming)
 │   ├── agent.client.ts           # agentClient (copilot turns)
 │   ├── session-refresh.ts        # refreshSessionTokens + withSessionLock
+│   ├── sign-out-request.ts       # requestSignOut + isSignOutRequested + settleSignOut
 │   ├── refresh-failure.ts        # classifyRefreshFailure
 │   ├── retry-after.ts            # parseRetryAfterMs + RETRY_AFTER_HEADER (internal)
 │   ├── notes.api.ts  users.api.ts  artifacts.api.ts

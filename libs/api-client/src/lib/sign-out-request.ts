@@ -13,8 +13,9 @@ export function isSignOutRequested(): boolean {
   return safeLocalStorage.getItem(SIGN_OUT_STORAGE_KEY) !== null;
 }
 
-/** Call it under the session lock once this device holds no credential of the
- *  session the user left. `replaceSession` does it for a new session. */
+/** Call it under the session lock once this device cannot use the session the
+ *  user left: its token is deleted or can no longer be read, or its cookie is
+ *  cleared. `replaceSession` does it for a new session. */
 export function settleSignOut(): void {
   safeLocalStorage.removeItem(SIGN_OUT_STORAGE_KEY);
 }
