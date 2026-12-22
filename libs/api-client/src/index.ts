@@ -55,6 +55,7 @@ export { resolveWsBaseUrl } from './lib/ws-url';
 export {
   markSessionOwnerChange,
   refreshSessionTokens,
+  rotateSessionTokens,
   sessionRequestOptions,
   withSameSessionOwner,
   withSessionLock,

@@ -15,6 +15,7 @@ import {
   classifyRefreshFailure,
   markSessionOwnerChange,
   refreshSessionTokens,
+  rotateSessionTokens,
   sessionRequestOptions,
   withSameSessionOwner,
   withSessionLock,
@@ -60,18 +61,40 @@ export function createAuthApiAdapter(
     onSessionLost = defaultOnSessionLost,
   } = deps;
 
-  function anonymousMigrationFields(): {
-    anonymousUserId: string;
-    anonymousToken: string;
-  } | null {
-    const anonymousUserId = getAnonymousUserId();
-    const anonymousToken = authStore.getState().user?.isAnonymous
-      ? tokenStorage.getAccessToken()
-      : null;
-    if (!anonymousUserId || !anonymousToken) {
+  async function guestAccessToken(): Promise<string | null> {
+    const accessToken = tokenStorage.getAccessToken();
+    if (accessToken) {
+      return accessToken;
+    }
+    try {
+      const tokens = await rotateSessionTokens(
+        httpClient,
+        tokenStorage,
+        refreshTokenVault
+      );
+      return tokens.accessToken;
+    } catch (error) {
+      if (classifyRefreshFailure(error) === 'unavailable') {
+        throw error;
+      }
       return null;
     }
-    return { anonymousUserId, anonymousToken };
+  }
+
+  /** The guest's notes move only with a token that proves whose they are. A
+   *  session that opened without one would replace the guest's credential and
+   *  lose them, so a refresh that cannot be judged fails the login. */
+  async function anonymousMigrationFields(): Promise<{
+    anonymousUserId: string;
+    anonymousToken: string;
+  } | null> {
+    const { user } = authStore.getState();
+    const anonymousUserId = getAnonymousUserId();
+    if (!anonymousUserId || (user && !user.isAnonymous)) {
+      return null;
+    }
+    const anonymousToken = await guestAccessToken();
+    return anonymousToken ? { anonymousUserId, anonymousToken } : null;
   }
 
   async function startSession(response: AuthResponse): Promise<void> {
@@ -87,9 +110,10 @@ export function createAuthApiAdapter(
     path: '/auth/login' | '/auth/register',
     input: LoginInput | RegisterInput
   ): Promise<AuthResponse> {
+    const migrationFields = await anonymousMigrationFields();
     const response = await httpClient.post<AuthResponse>(
       path,
-      { ...input, ...anonymousMigrationFields() },
+      { ...input, ...migrationFields },
       sessionRequestOptions()
     );
     await startSession(response);

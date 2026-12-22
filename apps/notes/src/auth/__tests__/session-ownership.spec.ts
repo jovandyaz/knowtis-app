@@ -12,7 +12,7 @@ import {
   type RefreshTokenVault,
 } from '@knowtis/api-client';
 
-import { initAnonymousSession } from '../anonymous-session';
+import { getAnonymousUserId, initAnonymousSession } from '../anonymous-session';
 import { createAuthApiAdapter } from '../auth-api-adapter';
 import { ANON_STORAGE_KEY } from '../constants';
 
@@ -58,6 +58,11 @@ const REUSED: Reply = {
   status: 401,
   body: { message: 'Token reuse detected', code: 'TOKEN_REUSE_DETECTED' },
 };
+const UNAVAILABLE: Reply = {
+  status: 503,
+  body: { message: 'Internal server error' },
+};
+const PROXY_REFUSAL: Reply = { status: 403, body: '<html>Forbidden</html>' };
 const UNAUTHORIZED: Reply = { status: 401, body: { message: 'Unauthorized' } };
 const NO_CONTENT: Reply = { status: 204 };
 
@@ -132,6 +137,13 @@ let sent: SentRequest[];
 let tokenStorage: TokenStorage;
 let authStore: AuthStoreInstance;
 
+function markGuest(userId: string): void {
+  localStorage.setItem(
+    ANON_STORAGE_KEY,
+    JSON.stringify({ userId, expiresAt: Date.now() + 60_000 })
+  );
+}
+
 function sentPaths(): string[] {
   return sent.map(({ path }) => path);
 }
@@ -142,7 +154,7 @@ function bodiesSentTo(path: string): Record<string, unknown>[] {
     .map(({ body }) => body);
 }
 
-function createAdapter(refreshTokenVault: RefreshTokenVault) {
+function createAdapter(refreshTokenVault: RefreshTokenVault | undefined) {
   return createAuthApiAdapter({
     httpClient,
     tokenStorage,
@@ -401,4 +413,152 @@ describe('a logout that left its token in the vault', () => {
       expect(vault.stored()).toBe(`${next}-rt`);
     }
   );
+});
+
+describe('a guest whose session was not restored at boot', () => {
+  let vault: ReturnType<typeof createStatefulVault>;
+
+  beforeEach(async () => {
+    markGuest('guest-1');
+    vault = createStatefulVault('stored-rt');
+    replies['/auth/refresh'] = () => UNAVAILABLE;
+    await initAnonymousSession(tokenStorage, authStore, vault);
+    sent = [];
+  });
+
+  it.each(['login', 'register'] as const)(
+    'refreshes before the %s, so the notes move to the account',
+    async (action) => {
+      replies['/auth/refresh'] = () => ROTATED;
+
+      await createAdapter(vault)[action](CREDENTIALS);
+
+      expect(sentPaths()).toEqual(['/auth/refresh', `/auth/${action}`]);
+      expect(bodiesSentTo(`/auth/${action}`)).toEqual([
+        {
+          ...CREDENTIALS,
+          anonymousUserId: 'guest-1',
+          anonymousToken: 'rotated-at',
+        },
+      ]);
+      expect(vault.stored()).toBe('login-rt');
+    }
+  );
+
+  it.each([
+    ['the API is down', UNAVAILABLE, { status: 503 }],
+    ['a proxy refuses it', PROXY_REFUSAL, { cause: { status: 403 } }],
+  ])(
+    'fails the login and keeps the guest when %s',
+    async (_label, reply, failure) => {
+      replies['/auth/refresh'] = () => reply;
+
+      await expect(
+        createAdapter(vault).login(CREDENTIALS)
+      ).rejects.toMatchObject(failure);
+
+      expect(sentPaths()).toEqual(['/auth/refresh']);
+      expect(vault.stored()).toBe('stored-rt');
+      expect(getAnonymousUserId()).toBe('guest-1');
+    }
+  );
+
+  it('logs in without the notes once the API rejects the guest', async () => {
+    replies['/auth/refresh'] = () => REUSED;
+
+    await createAdapter(vault).login(CREDENTIALS);
+
+    expect(bodiesSentTo('/auth/login')).toEqual([CREDENTIALS]);
+    expect(vault.stored()).toBe('login-rt');
+  });
+
+  it('claims no guest for a registered user with a leftover marker', async () => {
+    authStore.getState().setUser(REGISTERED);
+
+    await createAdapter(vault).login(CREDENTIALS);
+
+    expect(sentPaths()).toEqual(['/auth/login']);
+    expect(bodiesSentTo('/auth/login')).toEqual([CREDENTIALS]);
+  });
+
+  it('refreshes with the cookie on the web', async () => {
+    replies['/auth/refresh'] = () => ({
+      status: 200,
+      body: { accessToken: 'rotated-at' },
+    });
+
+    await createAdapter(undefined).login(CREDENTIALS);
+
+    expect(bodiesSentTo('/auth/refresh')).toEqual([{}]);
+    expect(bodiesSentTo('/auth/login')).toEqual([
+      expect.objectContaining({ anonymousToken: 'rotated-at' }),
+    ]);
+  });
+
+  it('creates no guest at a boot whose refresh a proxy refuses', async () => {
+    replies['/auth/refresh'] = () => PROXY_REFUSAL;
+
+    await initAnonymousSession(tokenStorage, authStore, vault);
+
+    expect(sentPaths()).toEqual(['/auth/refresh']);
+    expect(vault.stored()).toBe('stored-rt');
+    expect(getAnonymousUserId()).toBe('guest-1');
+  });
+});
+
+describe('a guest whose login the API refuses', () => {
+  let vault: ReturnType<typeof createStatefulVault>;
+
+  beforeEach(() => {
+    markGuest('guest-1');
+    authStore.getState().setUser(GUEST);
+    tokenStorage.setAccessToken('guest-1-at');
+    vault = createStatefulVault('stored-rt');
+  });
+
+  it.each(['login', 'register'] as const)(
+    'keeps its credential after a %s whose notes could not move, and sends it once',
+    async (action) => {
+      replies[`/auth/${action}`] = () => UNAVAILABLE;
+
+      await expect(
+        createAdapter(vault)[action](CREDENTIALS)
+      ).rejects.toMatchObject({ status: 503 });
+
+      expect(sentPaths()).toEqual([`/auth/${action}`]);
+      expect(vault.stored()).toBe('stored-rt');
+      expect(tokenStorage.getAccessToken()).toBe('guest-1-at');
+      expect(getAnonymousUserId()).toBe('guest-1');
+    }
+  );
+
+  it('becomes a new guest, once, when the refused login had already moved the notes', async () => {
+    const adapter = createAdapter(vault);
+    replies['/auth/login'] = () => ({
+      status: 401,
+      body: { message: 'Invalid credentials', code: 'INVALID_CREDENTIALS' },
+    });
+    replies['/auth/refresh'] = () => REUSED;
+    replies['/notes'] = () =>
+      tokenStorage.getAccessToken() === 'guest-at'
+        ? { status: 200, body: [] }
+        : UNAUTHORIZED;
+
+    await expect(adapter.login(CREDENTIALS)).rejects.toMatchObject({
+      status: 401,
+    });
+    await expect(httpClient.get('/notes')).resolves.toEqual([]);
+    await expect(httpClient.get('/notes')).resolves.toEqual([]);
+
+    expect(sentPaths()).toEqual([
+      '/auth/login',
+      '/notes',
+      '/auth/refresh',
+      '/auth/anonymous',
+      '/notes',
+      '/notes',
+    ]);
+    expect(vault.stored()).toBe('guest-rt');
+    expect(getAnonymousUserId()).toBe('guest-2');
+  });
 });

@@ -1,4 +1,4 @@
-import type { AuthTokens } from '@jovandyaz/auth';
+import { AuthErrorCodes, type AuthTokens } from '@jovandyaz/auth';
 import type { TokenStorage } from '@jovandyaz/auth-react';
 
 import { ApiClientError, type IHttpClient } from './http-client';
@@ -8,6 +8,9 @@ import { classifyRefreshFailure } from './refresh-failure';
  *  serialize across tabs of the same browser. */
 const SESSION_LOCK_NAME = 'knowtis-auth-refresh';
 const SESSION_REQUEST_TIMEOUT_MS = 30_000;
+const AUTH_ERROR_CODES: ReadonlySet<string | undefined> = new Set(
+  Object.values(AuthErrorCodes)
+);
 
 let inflightRefresh: Promise<AuthTokens> | null = null;
 let sessionQueue: Promise<unknown> = Promise.resolve();
@@ -90,13 +93,22 @@ export function refreshSessionTokens(
     return inflightRefresh;
   }
   inflightRefresh = withSameSessionOwner(() =>
-    vault
-      ? rotateVaultTokens(httpClient, tokenStorage, vault)
-      : rotateCookieTokens(httpClient, tokenStorage)
+    rotateSessionTokens(httpClient, tokenStorage, vault)
   ).finally(() => {
     inflightRefresh = null;
   });
   return inflightRefresh;
+}
+
+/** The refresh itself, for an operation that already holds the session lock. */
+export function rotateSessionTokens(
+  httpClient: IHttpClient,
+  tokenStorage: TokenStorage,
+  vault?: RefreshTokenVault
+): Promise<AuthTokens> {
+  return vault
+    ? rotateVaultTokens(httpClient, tokenStorage, vault)
+    : rotateCookieTokens(httpClient, tokenStorage);
 }
 
 /** Has no timeout: the cookie of an abandoned refresh is already spent, and only
@@ -114,8 +126,16 @@ async function rotateCookieTokens(
   return tokens;
 }
 
+function isRefusedByAuthApi(error: unknown): boolean {
+  return (
+    ApiClientError.isApiClientError(error) && AUTH_ERROR_CODES.has(error.code)
+  );
+}
+
 /** Fails like the cookie flow when the vault is empty, and resolves only once
- *  the rotated token is stored: the one it replaced is already spent. */
+ *  the rotated token is stored: the one it replaced is already spent. Clearing
+ *  the vault cannot be undone, so it takes a refusal the API signed with one of
+ *  its codes; a bare 4xx may come from a proxy and counts as `unavailable`. */
 async function rotateVaultTokens(
   httpClient: IHttpClient,
   tokenStorage: TokenStorage,
@@ -133,9 +153,15 @@ async function rotateVaultTokens(
       sessionRequestOptions()
     );
   } catch (error) {
-    if (classifyRefreshFailure(error) === 'rejected') {
-      await vault.clear();
+    if (classifyRefreshFailure(error) === 'unavailable') {
+      throw error;
     }
+    if (!isRefusedByAuthApi(error)) {
+      throw new Error('The refresh was refused without an auth error code', {
+        cause: error,
+      });
+    }
+    await vault.clear();
     throw error;
   }
   await writeRefreshToken(vault, tokens.refreshToken);

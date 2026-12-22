@@ -293,6 +293,32 @@ describe('refreshSessionTokens with a refresh-token vault', () => {
   );
 
   it.each([
+    ['a proxy that answers 403', new ApiClientError('Forbidden', 403)],
+    ['a proxy that answers 400', new ApiClientError('Bad Request', 400)],
+    ['a 401 that names no auth error', new ApiClientError('Nope', 401, 'WAF')],
+  ])(
+    'keeps the vault and reports the refresh unavailable on %s',
+    async (_label, refusal) => {
+      vi.stubGlobal('navigator', {});
+      const httpClient = {
+        post: vi.fn().mockRejectedValue(refusal),
+      } as unknown as IHttpClient;
+      const vault = createVault();
+
+      const failure = await refreshSessionTokens(
+        httpClient,
+        createTokenStorage(),
+        vault
+      ).catch((error: unknown) => error);
+
+      expect(classifyRefreshFailure(failure)).toBe('unavailable');
+      expect(failure).toMatchObject({ cause: refusal });
+      expect(vault.clear).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['a rotation the API could not finish', new ApiClientError('Boom', 500)],
     ['a server error', new ApiClientError('Boom', 503)],
     ['a network failure', new ApiClientError('Network error', 0)],
   ])('keeps the vault when the refresh meets %s', async (_label, failure) => {
@@ -327,6 +353,30 @@ describe('refreshSessionTokens with a refresh-token vault', () => {
     expect(classifyRefreshFailure(failure)).toBe('unavailable');
     expect(post).not.toHaveBeenCalled();
     expect(vault.clear).not.toHaveBeenCalled();
+  });
+
+  it('sends the old token again after the rotated one could not be stored', async () => {
+    vi.stubGlobal('navigator', {});
+    const { client, post } = rotatingHttpClient();
+    const tokenStorage = createTokenStorage();
+    const vault = createVault('stored-rt');
+    const keychainFailure = new Error('Keychain error -34018');
+    vault.write.mockRejectedValueOnce(keychainFailure);
+
+    const failure = await refreshSessionTokens(
+      client,
+      tokenStorage,
+      vault
+    ).catch((error: unknown) => error);
+
+    expect(classifyRefreshFailure(failure)).toBe('unavailable');
+    expect(vault.clear).not.toHaveBeenCalled();
+    expect(tokenStorage.setAccessToken).not.toHaveBeenCalled();
+    await refreshSessionTokens(client, tokenStorage, vault);
+    expect(post.mock.calls.map(([, body]) => body)).toEqual([
+      { refreshToken: 'stored-rt' },
+      { refreshToken: 'stored-rt' },
+    ]);
   });
 
   it('sends the stored token once when two refreshes overlap', async () => {

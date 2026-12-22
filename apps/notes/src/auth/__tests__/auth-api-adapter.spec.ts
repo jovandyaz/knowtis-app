@@ -104,6 +104,13 @@ const AUTH_TOKENS: AuthTokens = {
   refreshToken: 'new-rt',
 };
 
+async function rejectRefresh(url: string): Promise<AuthResponse> {
+  if (url === '/auth/refresh') {
+    throw new ApiClientError('Refresh token is required', 400);
+  }
+  return AUTH_RESPONSE;
+}
+
 const TIMED_REQUEST = { skipAuth: true, signal: expect.any(AbortSignal) };
 
 describe('createAuthApiAdapter', () => {
@@ -197,9 +204,9 @@ describe('createAuthApiAdapter', () => {
       );
     });
 
-    it('does not forward anonymous fields when there is no in-memory anonymous token', async () => {
+    it('does not forward anonymous fields when the guest has no token and its refresh is rejected', async () => {
       seedAnonymousSession(VALID_ANON_MARKER);
-      httpClient.post.mockResolvedValue(AUTH_RESPONSE);
+      httpClient.post.mockImplementation(rejectRefresh);
       const adapter = createAuthApiAdapter({
         httpClient,
         tokenStorage,
@@ -291,9 +298,9 @@ describe('createAuthApiAdapter', () => {
       expect(localStorage.getItem(ANON_STORAGE_KEY)).toBeNull();
     });
 
-    it('does not forward anonymous fields when the marker is malformed, expired, or no in-memory token exists', async () => {
+    it('does not forward anonymous fields when the marker is malformed, expired, or its guest cannot be refreshed', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-      httpClient.post.mockResolvedValue(AUTH_RESPONSE);
+      httpClient.post.mockImplementation(rejectRefresh);
       const adapter = createAuthApiAdapter({
         httpClient,
         tokenStorage,
