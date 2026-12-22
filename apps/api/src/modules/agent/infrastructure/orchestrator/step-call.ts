@@ -52,12 +52,27 @@ import { bestEffortUsage, type StepUsageAccumulator } from './turn-usage';
 const AGENT_TEMPERATURE = 0.7;
 const TOOL_ERROR_LOG_MAX_CHARS = 300;
 const AGENT_RUN_FAILED = 'Agent run failed';
+const FINISH_REASON_ERROR = 'error';
+const FINISH_REASON_OTHER = 'other';
 
 export function errorMessage(error: unknown, redact: boolean): string {
   if (redact) {
     return 'BYOK provider request failed';
   }
   return error instanceof Error ? reasonOf(error) : AGENT_RUN_FAILED;
+}
+
+// A provider error inside a 200 stream still ends the step normally for the SDK:
+// most providers close it as `error`, Anthropic as `other`. After an error the
+// model got past, the step closes with the reason the model gave.
+function endedByProviderError(
+  finishReason: string | null,
+  streamError: unknown
+): boolean {
+  return (
+    finishReason === FINISH_REASON_ERROR ||
+    (streamError !== undefined && finishReason === FINISH_REASON_OTHER)
+  );
 }
 
 function describeToolError(
@@ -195,6 +210,7 @@ export type StepCallResult =
       kind: typeof STEP_CALL_KIND.ERRORED;
       cause: unknown;
       fromStream: boolean;
+      usage?: LanguageModelUsage;
     })
   | (StepCallHealth & {
       kind: typeof STEP_CALL_KIND.LEAKED;
@@ -261,8 +277,13 @@ export async function* runStepCall(
         ...params.providerOptions,
         abortSignal: runSignal,
         onError: logStreamErrorRedacted(logger, { userId, model }),
-        onStepEnd: ({ toolResults, usage }) => {
-          turn.progressed = true;
+        onStepEnd: ({ toolResults, usage, finishReason }) => {
+          const mayHaveFailed =
+            finishReason === FINISH_REASON_ERROR ||
+            finishReason === FINISH_REASON_OTHER;
+          if (toolResults.length > 0 || !mayHaveFailed) {
+            turn.progressed = true;
+          }
           collectSources(toolResults, turn.sources);
           turn.stepUsage.inputTokens += usage?.inputTokens ?? 0;
           turn.stepUsage.outputTokens += usage?.outputTokens ?? 0;
@@ -395,10 +416,21 @@ export async function* runStepCall(
     if (stalled) {
       return { kind: STEP_CALL_KIND.STALLED, health, callStartedAt };
     }
+    if (endedByProviderError(health.finishReason, streamError)) {
+      return {
+        kind: STEP_CALL_KIND.ERRORED,
+        cause: streamError ?? new Error('The provider ended the step in error'),
+        fromStream: true,
+        usage: await result.usage,
+        health,
+        callStartedAt,
+      };
+    }
     if (heldText) {
       yield chunkOf(heldText);
     }
     const usage = await result.usage;
+    turn.progressed = true;
     return {
       kind: STEP_CALL_KIND.COMPLETED,
       finishReason: health.finishReason,

@@ -102,6 +102,13 @@ function logRetry(
   });
 }
 
+// Counted by what reached the client, not by parts: a call that fails inside its
+// stream still sends the parts that open and close the step. Thinking does not
+// count, as the client treats it as ephemeral.
+function nothingShown(health: StreamHealth): boolean {
+  return health.textDeltas === 0 && health.toolCalls === 0;
+}
+
 function canRetrySilentStep(health: StreamHealth, attempt: number): boolean {
   return health.parts === 0 && attempt + 1 < MAX_STEP_ATTEMPTS;
 }
@@ -119,7 +126,7 @@ function canRetryTransientStep(
 ): boolean {
   return (
     byok &&
-    health.parts === 0 &&
+    nothingShown(health) &&
     attempt + 1 < MAX_STEP_ATTEMPTS &&
     isOverloadedError(cause) &&
     !isAbortError(cause)
@@ -444,6 +451,14 @@ export async function* runAgentStepLoop(
         }
         case STEP_CALL_KIND.ERRORED: {
           const { cause, fromStream } = result;
+          if (result.usage) {
+            accumulateTurnUsage(turnUsage, result.usage);
+            spentTurnCostUsd += callCostUsd(
+              currentModel,
+              input.pricingFor(currentModel),
+              result.usage
+            );
+          }
           const keyFailure =
             byokProvider === null
               ? null
@@ -484,7 +499,7 @@ export async function* runAgentStepLoop(
             !isAbortError(cause) &&
             !params.abortSignal.aborted &&
             eligibleForStepFailover(
-              result.health.parts === 0,
+              nothingShown(result.health),
               completedSteps,
               byok,
               failoverCandidates
