@@ -13,16 +13,18 @@ vi.mock('../redirect-to-login', () => ({
 const fetchMock = vi.fn();
 const onAgentSessionExpired = vi.spyOn(agentClient, 'setSessionExpiredHandler');
 const onAiSessionExpired = vi.spyOn(aiClient, 'setSessionExpiredHandler');
-const { authStore } = await import('../setup');
+const { authStore, refreshAccessToken } = await import('../setup');
 const [[expireAgentSession], [expireAiSession]] = [
   onAgentSessionExpired.mock.calls[0],
   onAiSessionExpired.mock.calls[0],
 ];
 
+function pathOf(url: string): string {
+  return new URL(url).pathname.replace('/api/v1', '');
+}
+
 function sentPaths(): string[] {
-  return fetchMock.mock.calls.map(([url]) =>
-    new URL(url).pathname.replace('/api/v1', '')
-  );
+  return fetchMock.mock.calls.map(([url]) => pathOf(url));
 }
 
 describe('losing the session of a registered user', () => {
@@ -80,6 +82,32 @@ describe('losing the session of a registered user', () => {
     await vi.waitFor(() => expect(redirectToLogin).toHaveBeenCalledOnce());
     expect(sentPaths()).toEqual(['/notes', '/auth/refresh', '/auth/logout']);
     expect(authStore.getState().isAuthenticated).toBe(false);
+  });
+
+  it('ends it once for a request and a socket that notice together', async () => {
+    const answers = new Map<string, (response: Response) => void>();
+    const answer = async (path: string, status: number) => {
+      await vi.waitFor(() => expect(answers.has(path)).toBe(true));
+      answers.get(path)?.(new Response(null, { status }));
+    };
+    fetchMock.mockImplementation(
+      (url: string) =>
+        new Promise((resolve) => answers.set(pathOf(url), resolve))
+    );
+
+    const request = httpClient.get('/notes').catch((error: unknown) => error);
+    const socket = refreshAccessToken().then((outcome) => {
+      expect(outcome).toBe('rejected');
+      expireAgentSession?.();
+    });
+    await answer('/notes', 401);
+    await answer('/auth/refresh', 401);
+    await Promise.all([request, socket]);
+    await answer('/auth/logout', 204);
+
+    await vi.waitFor(() => expect(redirectToLogin).toHaveBeenCalled());
+    expect(redirectToLogin).toHaveBeenCalledOnce();
+    expect(sentPaths()).toEqual(['/notes', '/auth/refresh', '/auth/logout']);
   });
 
   function hearAnEmptySessionFromAnotherTab() {

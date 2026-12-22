@@ -134,8 +134,9 @@ export function createAuthApiAdapter(
   }
 
   /** Forgets the credential first, so nothing that interrupts the server call
-   *  brings the session back. */
-  async function endSession(onSignedOut: () => void): Promise<void> {
+   *  brings the session back. `keepalive` lets the call outlive a page that the
+   *  user closes. */
+  async function endSession(): Promise<void> {
     const refreshToken = await readTokenToRevoke();
     tokenStorage.clearTokens();
     try {
@@ -144,18 +145,16 @@ export function createAuthApiAdapter(
       console.warn('[AuthApiAdapter] Token left in the vault:', error);
     }
     markSessionOwnerChange();
-    const revoke = httpClient.post(
-      '/auth/logout',
-      refreshToken ? { refreshToken } : {},
-      {
-        skipAuth: true,
-        keepalive: true,
-        signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
-      }
-    );
-    onSignedOut();
     try {
-      await revoke;
+      await httpClient.post(
+        '/auth/logout',
+        refreshToken ? { refreshToken } : {},
+        {
+          skipAuth: true,
+          keepalive: true,
+          signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+        }
+      );
     } catch (error) {
       console.warn(
         '[AuthApiAdapter] Server logout call failed (ignored):',
@@ -164,22 +163,21 @@ export function createAuthApiAdapter(
     }
   }
 
-  /** Never rejects. Resolves once this device forgot the session and the revoke
-   *  is on its way; the lock stays held until the server answers, because that
-   *  answer clears the cookie. */
-  function logout(): Promise<void> {
+  /** Never rejects. Resolves once the server answered the revoke, or gave no
+   *  answer in 10 seconds, and only then may the page unload: that answer clears
+   *  the cookie, so one that outlived the page would clear the cookie of the
+   *  next session. */
+  async function logout(): Promise<void> {
     const isTakenByAnotherTab = watchOtherTabs();
-    return new Promise((resolve) => {
-      withSameSessionOwner(async () => {
+    try {
+      await withSameSessionOwner(async () => {
         if (!isTakenByAnotherTab()) {
-          await endSession(resolve);
+          await endSession();
         }
-      })
-        .catch((error: unknown) => {
-          console.warn('[AuthApiAdapter] No session ended:', error);
-        })
-        .finally(resolve);
-    });
+      });
+    } catch (error) {
+      console.warn('[AuthApiAdapter] No session ended:', error);
+    }
   }
 
   async function replaceRefusedGuest(): Promise<string> {

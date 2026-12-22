@@ -434,6 +434,7 @@ describe('a server that never answers', () => {
     const refresh = adapter.refreshToken().catch((error: unknown) => error);
     const logout = adapter.logout();
     await limits.expire('/auth/refresh');
+    await limits.expire('/auth/logout');
 
     await expect(logout).resolves.toBeUndefined();
     expect(classifyRefreshFailure(await refresh)).toBe('unavailable');
@@ -538,9 +539,36 @@ describe('a logout', () => {
     ]);
   });
 
-  it('sends a revoke that outlives the page and does not wait for it', async () => {
-    replies['/auth/logout'] = neverAnswer;
+  it.each([
+    ['the server answers', (answer: () => void) => answer()],
+    [
+      '10 seconds pass without an answer',
+      (_answer: () => void, limits: ReturnType<typeof stubTimeouts>) =>
+        limits.expire('/auth/logout'),
+    ],
+  ])('lets the page go only once %s', async (_label, finish) => {
+    const limits = stubTimeouts();
+    const gate = createGate();
+    const redirect = vi.fn();
+    replies['/auth/logout'] = () => gate.opened.then(() => NO_CONTENT);
 
+    const leaving = performSessionLogout({
+      authApi: createAdapter(undefined),
+      authStore,
+      redirect,
+    });
+    expect(authStore.getState().user).toBeNull();
+    await vi.waitFor(() => expect(sentPaths()).toEqual(['/auth/logout']));
+    await letPendingWorkRun();
+    expect(redirect).not.toHaveBeenCalled();
+    expect(limits.msOf('/auth/logout')).toBe(10_000);
+    await finish(gate.open, limits);
+    await leaving;
+
+    expect(redirect).toHaveBeenCalledOnce();
+  });
+
+  it('sends a revoke that outlives a page the user closes', async () => {
     await createAdapter(undefined).logout();
 
     expect(sent).toEqual([
@@ -566,15 +594,9 @@ describe('a logout', () => {
     ['on native', 'stored-rt'],
   ])('lets a guest start afterwards %s', async (_label, stored) => {
     const vault = stored ? createStatefulVault(stored) : undefined;
-    const gate = createGate();
-    replies['/auth/logout'] = () => gate.opened.then(() => NO_CONTENT);
 
     await performSessionLogout({ authApi: createAdapter(vault), authStore });
-    const guest = initAnonymousSession(tokenStorage, authStore, vault);
-    await letPendingWorkRun();
-    expect(sentPaths()).toEqual(['/auth/logout']);
-    gate.open();
-    await guest;
+    await initAnonymousSession(tokenStorage, authStore, vault);
 
     expect(sentPaths()).toEqual(['/auth/logout', '/auth/anonymous']);
     expect(authStore.getState().user?.id).toBe('guest-2');
