@@ -198,15 +198,15 @@ describe('OIDC mount (provider available)', () => {
     expect(body.received).toEqual({ hello: 'world' });
   });
 
-  it('should leave urlencoded bodies unparsed on non-oauth routes', async () => {
+  it('should refuse urlencoded bodies on non-oauth routes', async () => {
     const res = await fetch(`${harness.base}/api/v1/echo`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: 'hello=world&count=1',
     });
 
-    expect(res.status).toBe(201);
-    expect(await res.json()).toEqual({});
+    expect(res.status).toBe(415);
+    expect(await res.json()).toMatchObject({ statusCode: 415 });
   });
 });
 

@@ -255,9 +255,12 @@ describe.runIf(DB_AVAILABLE)('auth session routes over HTTP (database)', () => {
 
         expect(setCookies(response)).toEqual([]);
         expect(response.status).toBe(415);
-        expect(await response.json()).toMatchObject({
+        expect(await response.json()).toEqual({
           statusCode: 415,
+          message: expect.any(String),
           error: 'Unsupported Media Type',
+          timestamp: expect.any(String),
+          path: `/api/v1/auth/${route}`,
         });
       }
     );
