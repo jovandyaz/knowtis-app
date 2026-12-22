@@ -66,7 +66,7 @@ import {
   hasCompleteUsage,
   turnUsageEvent,
   type StepUsageAccumulator,
-  type TurnUsageAccumulator,
+  type TurnSpend,
 } from './turn-usage';
 import { WebSourceCollector } from './web-source.collector';
 
@@ -201,6 +201,7 @@ export interface AgentStepLoopParams {
     readonly synthesisReserveMs: number;
     readonly deadlineAt: number;
   };
+  readonly spend: TurnSpend;
   readonly sources: Map<string, AgentSource>;
   readonly proposals: ProposalCollector;
   readonly webSources: WebSourceCollector;
@@ -213,7 +214,8 @@ export interface AgentStepLoopParams {
 export async function* runAgentStepLoop(
   params: AgentStepLoopParams
 ): AsyncGenerator<AgentEvent> {
-  const { input, logger } = params;
+  const { input, logger, spend } = params;
+  const { turnUsage } = spend;
   const { userId } = input.execution.subject;
   const { stallMs } = params.budgets;
   const byok = Boolean(input.byokApiKey);
@@ -247,21 +249,14 @@ export async function* runAgentStepLoop(
   const turn: TurnState = {
     progressed: false,
     textDeltas: 0,
-    stepUsage: { inputTokens: 0, outputTokens: 0 },
+    stepUsage: spend.stepUsage,
     sources: params.sources,
-  };
-  const turnUsage: TurnUsageAccumulator = {
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
   };
   let completedSteps = 0;
   let segmentEnd: SegmentEnd | null = null;
   let nextCallInputTokens = 0;
   let synthesisMaxOutputTokens = params.budgets.maxOutputTokens;
   let unreportedLeakTokens = 0;
-  let spentTurnCostUsd = 0;
 
   const segmentStateOn = (
     model: string,
@@ -279,7 +274,7 @@ export async function* runAgentStepLoop(
     now: Date.now(),
     deadlineAt: params.budgets.deadlineAt,
     reserveMs: params.budgets.synthesisReserveMs,
-    spentTurnCostUsd,
+    spentTurnCostUsd: spend.costUsd,
     maxTurnCostUsd: params.budgets.maxTurnCostUsd,
     model,
     pricing: input.pricingFor(model),
@@ -466,7 +461,7 @@ export async function* runAgentStepLoop(
           const { cause, fromStream } = result;
           if (result.usage) {
             accumulateTurnUsage(turnUsage, result.usage);
-            spentTurnCostUsd += callCostUsd(
+            spend.costUsd += callCostUsd(
               currentModel,
               input.pricingFor(currentModel),
               result.usage
@@ -559,16 +554,18 @@ export async function* runAgentStepLoop(
             byokProvider !== null && keyFailure !== null
               ? AIErrors.byokKeyFailed(byokProvider, keyFailure)
               : toError(cause, byok),
-            fromStream
-              ? bestEffortUsage(currentModel, turn.stepUsage)
-              : undefined
+            result.usage
+              ? turnUsageEvent(turnUsage, currentModel)
+              : fromStream
+                ? bestEffortUsage(currentModel, turn.stepUsage)
+                : undefined
           );
           return;
         }
         case STEP_CALL_KIND.LEAKED: {
           if (result.usage) {
             accumulateTurnUsage(turnUsage, result.usage);
-            spentTurnCostUsd += callCostUsd(
+            spend.costUsd += callCostUsd(
               currentModel,
               input.pricingFor(currentModel),
               result.usage
@@ -601,7 +598,7 @@ export async function* runAgentStepLoop(
               nextCallInputTokens + SYNTHESIS_REQUEST_TOKENS;
             unreportedLeakTokens +=
               unreportedInputTokens + synthesisMaxOutputTokens;
-            spentTurnCostUsd += callCostUsd(
+            spend.costUsd += callCostUsd(
               currentModel,
               input.pricingFor(currentModel),
               {
@@ -631,7 +628,7 @@ export async function* runAgentStepLoop(
         }
         case STEP_CALL_KIND.COMPLETED: {
           accumulateTurnUsage(turnUsage, result.usage);
-          spentTurnCostUsd += callCostUsd(
+          spend.costUsd += callCostUsd(
             currentModel,
             input.pricingFor(currentModel),
             result.usage

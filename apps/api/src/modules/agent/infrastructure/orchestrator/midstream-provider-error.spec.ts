@@ -32,10 +32,14 @@ const PROVIDER_FAILURE = {
   error: Object.assign(new Error('upstream overloaded'), { statusCode: 503 }),
 } satisfies StreamPart;
 
-function finish(unified: FinishReason, inputTokens = INPUT_TOKENS): StreamPart {
+function finish(
+  unified: FinishReason,
+  inputTokens = INPUT_TOKENS,
+  raw?: string
+): StreamPart {
   return {
     type: 'finish',
-    finishReason: { unified, raw: undefined },
+    finishReason: { unified, raw },
     usage: {
       inputTokens: {
         total: inputTokens,
@@ -176,7 +180,11 @@ describe('a provider error sent inside a 200 stream', () => {
         expect(textOf(events)).toBe(ANSWER);
         expect(events.at(-1)).toMatchObject({
           type: 'done',
-          usage: { model: FALLBACK },
+          usage: {
+            model: FALLBACK,
+            inputTokens: 2 * INPUT_TOKENS,
+            outputTokens: 2 * OUTPUT_TOKENS,
+          },
         });
         expect(recordFailure).toHaveBeenCalledExactlyOnceWith('anthropic');
       });
@@ -290,6 +298,36 @@ describe('a provider error sent inside a 200 stream', () => {
     expect(events.at(-1)).toMatchObject({ type: 'error' });
   });
 
+  it('charges a failed first call to the budget of the model that takes over', async () => {
+    const { run, served } = setup({
+      [MODEL]: [[PROVIDER_FAILURE, finish('error', 1_000_000)]],
+      [FALLBACK]: [[TOOL_CALL, finish('tool-calls')]],
+    });
+
+    const events = await run({
+      maxTurnTokens: 10_000_000,
+      maxTurnCostUsd: 0.5,
+      pricing: { inputCostPerToken: 1e-6, outputCostPerToken: 1e-6 },
+    });
+
+    expect(served).toEqual([MODEL, FALLBACK]);
+    expect(events.at(-1)).toMatchObject({
+      type: 'done',
+      stopReason: 'token_budget',
+    });
+  });
+
+  it('reports the cached input of a failed turn', async () => {
+    const { run } = setup({
+      [MODEL]: [[...text(PARTIAL), PROVIDER_FAILURE, finish('error')]],
+    });
+
+    expect((await run()).at(-1)).toMatchObject({
+      type: 'error',
+      usage: { cacheReadTokens: 0, cacheWriteTokens: 0 },
+    });
+  });
+
   it('does not retry a BYOK turn whose error is not an overload', async () => {
     const { run, served } = setup({
       [MODEL]: [
@@ -319,7 +357,7 @@ describe('a provider error sent inside a 200 stream', () => {
     ]);
   });
 
-  it.each<FinishReason>(['error', 'interrupted'])(
+  it.each<FinishReason>(['error', 'interrupted', 'other'])(
     'reports a step that ends as %s without an error part',
     async (closing) => {
       const { run, recordFailure } = setup({
@@ -334,8 +372,24 @@ describe('a provider error sent inside a 200 stream', () => {
     }
   );
 
-  it('completes a step that ends as other without an error part', async () => {
-    const { run } = setup({ [MODEL]: [[...text(ANSWER), finish('other')]] });
+  it('answers with the next model when the stream is cut before any text', async () => {
+    const { run, served } = setup({
+      [MODEL]: [[finish('other')]],
+      [FALLBACK]: [FULL_ANSWER],
+    });
+
+    const events = await run();
+
+    expect(served).toEqual([MODEL, FALLBACK]);
+    expect(textOf(events)).toBe(ANSWER);
+  });
+
+  it('completes a step whose provider gave a reason the SDK cannot map', async () => {
+    const { run } = setup({
+      [MODEL]: [
+        [...text(ANSWER), finish('other', INPUT_TOKENS, 'provider_specific')],
+      ],
+    });
 
     expect((await run()).at(-1)).toMatchObject({
       type: 'done',

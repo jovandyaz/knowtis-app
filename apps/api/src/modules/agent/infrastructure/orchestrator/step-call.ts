@@ -62,16 +62,18 @@ export function errorMessage(error: unknown, redact: boolean): string {
   return error instanceof Error ? reasonOf(error) : AGENT_RUN_FAILED;
 }
 
-// A call that fails inside a 200 stream still ends the step normally for the SDK,
-// and `other` alone is not a failure: a provider uses it for reasons it cannot
-// map. After an error the model got past, the step closes with the model's reason.
+// A call that fails inside a 200 stream still ends the step normally for the SDK.
+// `other` is a failure only after an error or without a raw reason: OpenRouter
+// closes a cut stream that way, while a reason the SDK cannot map keeps its raw one.
 function endedByProviderError(
   finishReason: string | null,
+  rawFinishReason: string | undefined,
   streamError: unknown
 ): boolean {
   return (
     FAILED_FINISH_REASONS.has(finishReason) ||
-    (streamError !== undefined && finishReason === FINISH_REASON_OTHER)
+    (finishReason === FINISH_REASON_OTHER &&
+      (streamError !== undefined || rawFinishReason === undefined))
   );
 }
 
@@ -235,6 +237,7 @@ export async function* runStepCall(
   let lastPartAt = callStartedAt;
 
   let streamError: unknown;
+  let rawFinishReason: string | undefined;
   let toolChoiceViolation: ToolChoiceViolationError | undefined;
   let result;
   let firstPartReceived = false;
@@ -387,6 +390,7 @@ export async function* runStepCall(
         case 'finish':
           health.finishReason =
             toolChoiceViolation?.finishReason ?? part.finishReason;
+          rawFinishReason = part.rawFinishReason;
           break;
         default:
           break;
@@ -420,7 +424,9 @@ export async function* runStepCall(
     if (stalled) {
       return { kind: STEP_CALL_KIND.STALLED, health, callStartedAt };
     }
-    if (endedByProviderError(health.finishReason, streamError)) {
+    if (
+      endedByProviderError(health.finishReason, rawFinishReason, streamError)
+    ) {
       return {
         kind: STEP_CALL_KIND.ERRORED,
         cause: streamError ?? new Error('The provider cut the response short'),
