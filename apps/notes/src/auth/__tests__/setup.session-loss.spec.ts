@@ -5,10 +5,12 @@ import { agentClient, aiClient, httpClient } from '@knowtis/api-client';
 import { AUTH_STORAGE_KEY } from '../constants';
 
 const redirectToLogin = vi.hoisted(() => vi.fn());
+const reloadApp = vi.hoisted(() => vi.fn());
 
 vi.mock('../redirect-to-login', () => ({
   redirectToLoginWithReload: redirectToLogin,
 }));
+vi.mock('../reload-app', () => ({ reloadApp }));
 
 const fetchMock = vi.fn();
 const onAgentSessionExpired = vi.spyOn(agentClient, 'setSessionExpiredHandler');
@@ -132,13 +134,16 @@ describe('losing the session of a registered user', () => {
     expect(sentPaths()).toEqual(['/auth/logout']);
   });
 
-  function hearAnEmptySessionFromAnotherTab() {
+  const EMPTY_SESSION = JSON.stringify({
+    state: { user: null, isAuthenticated: false },
+  });
+
+  function hearAnEmptySessionFromAnotherTab(stored = EMPTY_SESSION) {
+    localStorage.setItem(AUTH_STORAGE_KEY, stored);
     window.dispatchEvent(
       new StorageEvent('storage', {
         key: AUTH_STORAGE_KEY,
-        newValue: JSON.stringify({
-          state: { user: null, isAuthenticated: false },
-        }),
+        newValue: EMPTY_SESSION,
       })
     );
   }
@@ -150,6 +155,24 @@ describe('losing the session of a registered user', () => {
     expect(authStore.getState().isAuthenticated).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['the same account', { id: 'user-1' }],
+    ['another account', { id: 'user-2' }],
+    ['a guest', { id: 'guest-1', isAnonymous: true }],
+  ])(
+    'opens as %s that another tab signed in before this one heard of the logout',
+    async (_label, user) => {
+      const stored = JSON.stringify({ state: { user, isAuthenticated: true } });
+
+      hearAnEmptySessionFromAnotherTab(stored);
+
+      await vi.waitFor(() => expect(reloadApp).toHaveBeenCalledOnce());
+      expect(localStorage.getItem(AUTH_STORAGE_KEY)).toBe(stored);
+      expect(redirectToLogin).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+  );
 
   it('stays where it is when another tab opens the app and nobody is signed in', async () => {
     authStore.getState().logout();
