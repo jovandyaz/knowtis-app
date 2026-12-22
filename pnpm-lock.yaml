@@ -259,7 +259,7 @@ importers:
         version: 3.4.18
       drizzle-orm:
         specifier: ^0.45.2
-        version: 0.45.2(@libsql/client@0.17.3)(@opentelemetry/api@1.9.1)(@types/pg@8.16.0)(pg@8.21.0)(postgres@3.4.9)
+        version: 0.45.2(@libsql/client@0.17.3)(@opentelemetry/api@1.9.1)(@types/pg@8.16.0)(pg@8.21.0)(postgres@4.3.0)
       express:
         specifier: ^5.2.1
         version: 5.2.1
@@ -348,8 +348,8 @@ importers:
         specifier: ^1.0.0
         version: 1.0.0
       postgres:
-        specifier: ^3.4.9
-        version: 3.4.9
+        specifier: ^4.3.0
+        version: 4.3.0
       posthog-js:
         specifier: ^1.375.0
         version: 1.375.0
@@ -629,7 +629,7 @@ importers:
         version: 3.7.4
       promptfoo:
         specifier: ^0.121.15
-        version: 0.121.15(@swc/helpers@0.5.18)(@types/json-schema@7.0.15)(@types/node@24.13.3)(@types/pg@8.16.0)(babel-plugin-macros@3.1.0)(encoding@0.1.13)(pg@8.21.0)(playwright-core@1.63.0)(postgres@3.4.9)(socks@2.8.9)
+        version: 0.121.15(@swc/helpers@0.5.18)(@types/json-schema@7.0.15)(@types/node@24.13.3)(@types/pg@8.16.0)(babel-plugin-macros@3.1.0)(encoding@0.1.13)(pg@8.21.0)(playwright-core@1.63.0)(postgres@4.3.0)(socks@2.8.9)
       railway:
         specifier: ^3.11.0
         version: 3.11.0
@@ -14204,9 +14204,9 @@ packages:
     resolution: {integrity: sha512-9ZhXKM/rw350N1ovuWHbGxnGh/SNJ4cnxHiM0rxE4VN41wsg8P8zWn9hv/buK00RP4WvlOyr/RBDiptyxVbkZQ==}
     engines: {node: '>=0.10.0'}
 
-  postgres@3.4.9:
-    resolution: {integrity: sha512-GD3qdB0x1z9xgFI6cdRD6xu2Sp2WCOEoe3mtnyB5Ee0XrrL5Pe+e4CCnJrRMnL1zYtRDZmQQVbvOttLnKDLnaw==}
-    engines: {node: '>=12'}
+  postgres@4.3.0:
+    resolution: {integrity: sha512-szNqTXEd4J7oYteLv420B2uDz1dVciUuS15aLjiJUdLma3vRpgxXJgX6cbYiAK8BfLmSwhhdnqe8xgC5Dsuy2w==}
+    engines: {node: '>=18'}
 
   posthog-js@1.375.0:
     resolution: {integrity: sha512-aHr9LPwEmL1/QDv+HpXBXuCtAdFaamDBqUqzTTVEIoHrN+ZZUQVr0kfv3v5w79TvUS7QezvHyUeigDQdCZRbSQ==}
@@ -26932,13 +26932,13 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  drizzle-orm@0.45.2(@libsql/client@0.17.3)(@opentelemetry/api@1.9.1)(@types/pg@8.16.0)(pg@8.21.0)(postgres@3.4.9):
+  drizzle-orm@0.45.2(@libsql/client@0.17.3)(@opentelemetry/api@1.9.1)(@types/pg@8.16.0)(pg@8.21.0)(postgres@4.3.0):
     optionalDependencies:
       '@libsql/client': 0.17.3
       '@opentelemetry/api': 1.9.1
       '@types/pg': 8.16.0
       pg: 8.21.0
-      postgres: 3.4.9
+      postgres: 4.3.0
 
   dunder-proto@1.0.1:
     dependencies:
@@ -31948,7 +31948,7 @@ snapshots:
     dependencies:
       xtend: 4.0.2
 
-  postgres@3.4.9: {}
+  postgres@4.3.0: {}
 
   posthog-js@1.375.0:
     dependencies:
@@ -32014,7 +32014,7 @@ snapshots:
 
   promise.series@0.2.0: {}
 
-  promptfoo@0.121.15(@swc/helpers@0.5.18)(@types/json-schema@7.0.15)(@types/node@24.13.3)(@types/pg@8.16.0)(babel-plugin-macros@3.1.0)(encoding@0.1.13)(pg@8.21.0)(playwright-core@1.63.0)(postgres@3.4.9)(socks@2.8.9):
+  promptfoo@0.121.15(@swc/helpers@0.5.18)(@types/json-schema@7.0.15)(@types/node@24.13.3)(@types/pg@8.16.0)(babel-plugin-macros@3.1.0)(encoding@0.1.13)(pg@8.21.0)(playwright-core@1.63.0)(postgres@4.3.0)(socks@2.8.9):
     dependencies:
       '@anthropic-ai/sdk': 0.98.0(zod@4.6.7)
       '@apidevtools/json-schema-ref-parser': 15.3.6(@types/json-schema@7.0.15)
@@ -32052,7 +32052,7 @@ snapshots:
       debounce: 3.0.0
       dedent: 1.7.2(babel-plugin-macros@3.1.0)
       dotenv: 17.4.2
-      drizzle-orm: 0.45.2(@libsql/client@0.17.3)(@opentelemetry/api@1.9.1)(@types/pg@8.16.0)(pg@8.21.0)(postgres@3.4.9)
+      drizzle-orm: 0.45.2(@libsql/client@0.17.3)(@opentelemetry/api@1.9.1)(@types/pg@8.16.0)(pg@8.21.0)(postgres@4.3.0)
       execa: 9.6.1
       express: 5.2.1
       exsolve: 1.0.8
