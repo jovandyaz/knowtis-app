@@ -70,6 +70,12 @@ if (typeof window !== 'undefined' && !window.matchMedia) {
   };
 }
 
+// jsdom parses its default stylesheet on the first computed style, so the first
+// timed test to query by role would pay for it: a second on a busy machine.
+if (typeof window !== 'undefined') {
+  window.getComputedStyle(document.documentElement);
+}
+
 // @tiptap/react destroys an unmounted editor from a setTimeout; let it run before
 // the file's jsdom environment is torn down, or it throws "window is not defined".
 const TIPTAP_SCHEDULED_DESTROY_MS = 1;
