@@ -99,7 +99,7 @@ export function createAuthApiAdapter(
     if (user && !user.isAnonymous) {
       return null;
     }
-    if (!refreshTokenVault && !getAnonymousUserId()) {
+    if (!user && !refreshTokenVault && !getAnonymousUserId()) {
       return null;
     }
     const anonymousToken =

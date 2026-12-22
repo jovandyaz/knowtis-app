@@ -232,8 +232,7 @@ describe('createAuthApiAdapter', () => {
       );
     });
 
-    it('does not forward anonymous fields when the stored marker is expired', async () => {
-      makeAnonymousContext(tokenStorage, authStore);
+    it('does not forward anonymous fields when nobody is on screen and the stored marker is expired', async () => {
       seedAnonymousSession({
         userId: 'anon-1',
         expiresAt: Date.now() - 1_000,
@@ -335,7 +334,6 @@ describe('createAuthApiAdapter', () => {
         baseExpected
       );
 
-      makeAnonymousContext(tokenStorage, authStore);
       seedAnonymousSession({
         userId: 'anon-1',
         expiresAt: Date.now() - 1_000,

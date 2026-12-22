@@ -980,6 +980,39 @@ describe('a guest whose session was not restored at boot', () => {
   });
 });
 
+describe('a web guest on screen without a valid marker', () => {
+  function expireMarker(): void {
+    localStorage.setItem(
+      ANON_STORAGE_KEY,
+      JSON.stringify({ userId: 'guest-1', expiresAt: Date.now() - 1_000 })
+    );
+  }
+
+  it.each([
+    ['login', 'the browser stores nothing', refuseStorage],
+    ['register', 'the browser stores nothing', refuseStorage],
+    ['login', 'it expired', expireMarker],
+    ['register', 'it expired', expireMarker],
+  ] as const)(
+    'takes the notes to the account at the %s when %s',
+    async (action, _label, loseMarker) => {
+      loseMarker();
+      authStore.getState().setUser(GUEST);
+      tokenStorage.setAccessToken(GUEST_AT);
+
+      await createAdapter(undefined)[action](CREDENTIALS);
+
+      expect(bodiesSentTo(`/auth/${action}`)).toEqual([
+        {
+          ...CREDENTIALS,
+          anonymousUserId: 'guest-1',
+          anonymousToken: GUEST_AT,
+        },
+      ]);
+    }
+  );
+});
+
 describe('a guest whose login the API refuses', () => {
   let vault: ReturnType<typeof createStatefulVault>;
 
