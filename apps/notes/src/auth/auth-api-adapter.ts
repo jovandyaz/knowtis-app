@@ -210,7 +210,7 @@ export function createAuthApiAdapter(
     const isTakenByAnotherTab = watchOtherTabs();
     const response = await withSameSessionOwner((request) => {
       if (isTakenByAnotherTab()) {
-        yieldToOtherTab();
+        yieldToOtherTab(true);
       }
       return createAnonymousSession(
         tokenStorage,

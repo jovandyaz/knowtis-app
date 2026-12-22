@@ -88,11 +88,10 @@ async function resolveTokenOwner(
 }
 
 /** Another tab holds the session now. This one reloads to open as the user that
- *  tab persisted, and whatever asked for the session fails. No reload when
- *  `ownerId` is not the persisted user: a browser that stores nothing would
- *  reload forever. */
-export function yieldToOtherTab(ownerId = persistedUserId()): never {
-  if (ownerId === persistedUserId()) {
+ *  tab persisted, and whatever asked for the session fails. Reload only when
+ *  that user is persisted: a browser that stores nothing would reload forever. */
+export function yieldToOtherTab(shouldReload: boolean): never {
+  if (shouldReload) {
     reloadApp();
   }
   throw new Error('Another tab replaced the session of this one');
@@ -116,7 +115,7 @@ function showOwner(
     clearAnonymousSession();
   }
   if (isReplaced && !refreshTokenVault) {
-    yieldToOtherTab(owner.id);
+    yieldToOtherTab(persistedUserId() === owner.id);
   }
 }
 
