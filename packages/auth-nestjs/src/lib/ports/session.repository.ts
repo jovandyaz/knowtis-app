@@ -42,7 +42,11 @@ export interface SessionRepository {
   ): Promise<Result<SessionEntity, AuthDomainError>>;
   findByRefreshTokenHash(hash: string): Promise<SessionEntity | null>;
   hasLiveSessionForFamily(familyId: string): Promise<boolean>;
-  /** `reused` and `missing` mean the family is already revoked and `successor` was not stored. */
+  /**
+   * `reused` and `missing` stored nothing and leave no session in the family.
+   * `reused` revoked it, and logs so first: a failed revoke must not hide the
+   * signal. `missing` found it already gone.
+   */
   rotate(
     data: RotateSessionData
   ): Promise<Result<RotationOutcome, AuthDomainError>>;

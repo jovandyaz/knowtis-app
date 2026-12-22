@@ -166,9 +166,15 @@ export class DrizzleSessionRepository implements SessionRepository {
     await this.lockFamily(tx, familyId);
 
     const presented = await this.findPresented(tx, data);
+    if (!presented && !(await this.hasSessions(tx, familyId))) {
+      return 'missing';
+    }
     if (!presented || presented.outcome === 'reused') {
+      this.logger.warn(
+        `Refresh token reuse for user ${userId}. Invalidating family ${familyId}.`
+      );
       await tx.delete(sessions).where(eq(sessions.familyId, familyId));
-      return presented?.outcome ?? 'missing';
+      return 'reused';
     }
 
     const [successor] = await tx
@@ -238,6 +244,18 @@ export class DrizzleSessionRepository implements SessionRepository {
       .where(eq(sessions.refreshTokenHash, presentedTokenHash));
 
     return presented;
+  }
+
+  private async hasSessions(
+    tx: Transaction,
+    familyId: string
+  ): Promise<boolean> {
+    const [session] = await tx
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(eq(sessions.familyId, familyId))
+      .limit(1);
+    return session !== undefined;
   }
 
   private async lockFamily(tx: Transaction, familyId: string): Promise<void> {

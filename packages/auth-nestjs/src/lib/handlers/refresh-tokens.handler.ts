@@ -101,8 +101,11 @@ export class RefreshTokensHandler {
     if (!payload.familyId) {
       return err(AuthErrors.invalidRefreshToken());
     }
+    this.logger.warn(
+      `Refresh token reuse (no session) for user ${payload.sub}. Invalidating family ${payload.familyId}.`
+    );
     await this.sessionRepository.deleteByFamilyId(payload.familyId);
-    return this.refuseMissingSession(payload.sub, payload.familyId);
+    return err(AuthErrors.tokenReuseDetected());
   }
 
   private async rotateSession(
@@ -138,15 +141,15 @@ export class RefreshTokensHandler {
 
     switch (rotation.value) {
       case 'missing':
-        return this.refuseMissingSession(payload.sub, session.familyId);
-      case 'reused':
         this.logger.warn(
-          `Refresh token reuse for user ${payload.sub}. Invalidating family ${session.familyId}.`
+          `Family ${session.familyId} of user ${payload.sub} ended while its refresh was waiting.`
         );
+        return err(AuthErrors.tokenReuseDetected());
+      case 'reused':
         return err(AuthErrors.tokenReuseDetected());
       case 'recovered':
         this.logger.warn(
-          `Recovered family ${session.familyId}: a rotated refresh token came back and its successor was never used.`
+          `Recovered family ${session.familyId}: a rotated refresh token came back and its successor was never rotated.`
         );
         break;
       case 'rotated':
@@ -160,15 +163,5 @@ export class RefreshTokensHandler {
     );
 
     return ok(signed.value.tokens);
-  }
-
-  private refuseMissingSession(
-    userId: string,
-    familyId: string
-  ): Result<AuthTokens, AuthDomainError> {
-    this.logger.warn(
-      `Refresh token reuse (no session) for user ${userId}. Invalidating family ${familyId}.`
-    );
-    return err(AuthErrors.tokenReuseDetected());
   }
 }

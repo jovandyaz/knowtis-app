@@ -149,13 +149,21 @@ describe('RefreshTokensHandler', () => {
 
     expect(result.isOk()).toBe(true);
     expect(warn).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining('Recovered family fam-1')
+      'Recovered family fam-1: a rotated refresh token came back and its successor was never rotated.'
     );
   });
 
-  it.each<RotationOutcome>(['reused', 'missing'])(
-    'refuses a %s token as reuse and announces no refresh',
-    async (rotation) => {
+  it.each<{ rotation: RotationOutcome; warnings: string[] }>([
+    { rotation: 'reused', warnings: [] },
+    {
+      rotation: 'missing',
+      warnings: [
+        'Family fam-1 of user user-1 ended while its refresh was waiting.',
+      ],
+    },
+  ])(
+    'refuses a $rotation token as reuse and announces no refresh',
+    async ({ rotation, warnings }) => {
       const warn = vi
         .spyOn(Logger.prototype, 'warn')
         .mockImplementation(() => undefined);
@@ -168,11 +176,28 @@ describe('RefreshTokensHandler', () => {
       expect(result._unsafeUnwrapErr().code).toBe('TOKEN_REUSE_DETECTED');
       expect(deps.sessionRepository.deleteAllByUserId).not.toHaveBeenCalled();
       expect(deps.eventEmitter.emit).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining('user user-1. Invalidating family fam-1')
-      );
+      expect(warn.mock.calls.flat()).toEqual(warnings);
     }
   );
+
+  it('reports the reuse of a token without a session even when the revoke fails', async () => {
+    const warn = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const deps = createDeps(WEB_PAYLOAD, null);
+    vi.mocked(deps.sessionRepository.deleteByFamilyId).mockRejectedValue(
+      new Error('connection lost')
+    );
+    const handler = createHandler(deps);
+
+    await expect(handler.execute('orphaned-token')).rejects.toThrow(
+      'connection lost'
+    );
+
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      'Refresh token reuse (no session) for user user-1. Invalidating family fam-1.'
+    );
+  });
 
   it('invalidates the family from the token claim when no session row exists', async () => {
     const deps = createDeps(

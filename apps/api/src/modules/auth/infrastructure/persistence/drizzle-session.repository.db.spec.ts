@@ -59,6 +59,23 @@ describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
       expiresAt: SESSION_EXPIRES_AT,
     });
 
+  const failingOn = (operation: 'update' | 'delete') =>
+    ({
+      transaction: (work: Parameters<Database['transaction']>[0]) =>
+        db.transaction((tx) =>
+          work(
+            new Proxy(tx, {
+              get: (target, property) => {
+                if (property === operation) {
+                  throw new Error('connection lost');
+                }
+                return Reflect.get(target, property);
+              },
+            })
+          )
+        ),
+    }) as unknown as Database;
+
   beforeAll(async () => {
     moduleRef = await Test.createTestingModule({
       imports: [
@@ -188,23 +205,9 @@ describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
   it('stores no successor when the presented session cannot be stamped', async () => {
     vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     await createSession(DB_USER_ID, CURRENT_FAMILY_ID, 'presented-hash');
-    const failingUpdates = {
-      transaction: (work: Parameters<Database['transaction']>[0]) =>
-        db.transaction((tx) =>
-          work(
-            new Proxy(tx, {
-              get: (target, property) => {
-                if (property === 'update') {
-                  throw new Error('connection lost');
-                }
-                return Reflect.get(target, property);
-              },
-            })
-          )
-        ),
-    } as unknown as Database;
-
-    const rotation = await new DrizzleSessionRepository(failingUpdates).rotate({
+    const rotation = await new DrizzleSessionRepository(
+      failingOn('update')
+    ).rotate({
       presentedTokenHash: 'presented-hash',
       graceMs: 30_000,
       recoverUnconfirmed: true,
@@ -223,6 +226,79 @@ describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
       .where(eq(sessions.familyId, CURRENT_FAMILY_ID));
     expect(stored).toEqual([{ hash: 'presented-hash' }]);
   });
+
+  it.each([
+    { revoke: 'succeeds', database: () => db, left: 0 },
+    { revoke: 'fails', database: () => failingOn('delete'), left: 1 },
+  ])(
+    'reports a reused token when the revoke $revoke',
+    async ({ database, left }) => {
+      const warn = vi
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      await insertSessionRow('presented-hash');
+      await db
+        .update(sessions)
+        .set({ rotatedAt: new Date(Date.now() - 60_000) })
+        .where(eq(sessions.familyId, CURRENT_FAMILY_ID));
+
+      const rotation = await new DrizzleSessionRepository(database()).rotate({
+        presentedTokenHash: 'presented-hash',
+        graceMs: 30_000,
+        recoverUnconfirmed: false,
+        successor: {
+          userId: DB_USER_ID,
+          familyId: CURRENT_FAMILY_ID,
+          refreshTokenHash: 'successor-hash',
+          expiresAt: SESSION_EXPIRES_AT,
+        },
+      });
+
+      expect(rotation.isErr()).toBe(left > 0);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        `Refresh token reuse for user ${DB_USER_ID}. Invalidating family ${CURRENT_FAMILY_ID}.`
+      );
+      const stored = await db
+        .select({ id: sessions.id })
+        .from(sessions)
+        .where(eq(sessions.familyId, CURRENT_FAMILY_ID));
+      expect(stored).toHaveLength(left);
+    }
+  );
+
+  it.each([
+    { family: 'still alive', rows: ['sibling-hash'], outcome: 'reused' },
+    { family: 'already gone', rows: [], outcome: 'missing' },
+  ])(
+    'answers $outcome for a deleted token whose family is $family',
+    async ({ rows, outcome }) => {
+      const warn = vi
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      await Promise.all(rows.map(insertSessionRow));
+
+      const rotation = await repo.rotate({
+        presentedTokenHash: 'deleted-hash',
+        graceMs: 30_000,
+        recoverUnconfirmed: true,
+        successor: {
+          userId: DB_USER_ID,
+          familyId: CURRENT_FAMILY_ID,
+          refreshTokenHash: 'successor-hash',
+          expiresAt: SESSION_EXPIRES_AT,
+        },
+      });
+
+      expect(rotation._unsafeUnwrap()).toBe(outcome);
+      expect(warn).toHaveBeenCalledTimes(rows.length);
+      const stored = await db
+        .select({ id: sessions.id })
+        .from(sessions)
+        .where(eq(sessions.familyId, CURRENT_FAMILY_ID));
+      expect(stored).toEqual([]);
+    }
+  );
 
   it('leaves the presented session live when its successor cannot be stored', async () => {
     const log = vi
