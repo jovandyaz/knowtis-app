@@ -32,9 +32,11 @@ From `src/index.ts`:
 
 ### SessionRepository contract
 
-- `rotate(data)` must decide and write atomically, serialized with every other `rotate` and `deleteByFamilyId` of the same family. It returns `rotated` (the presented session was live), `grace` (rotated less than `graceMs` ago), `recovered` (rotated earlier, `recoverUnconfirmed` is set and no other session of the family was rotated since), `reused` or `missing`. On the last two it has already deleted the family and stored nothing.
+- `rotate(data)` must decide and write atomically, serialized with every other `rotate` and `deleteByFamilyId` of the same family. It returns `rotated` (the presented session was live), `grace` (rotated less than `graceMs` ago), `recovered` (rotated earlier, `recoverUnconfirmed` is set and no other session of the family was rotated since), `reused` or `missing`. On the last two it stored nothing and no session of the family is left: `reused` means it revoked the family, `missing` that the family was already gone. It must log a reuse before it revokes, so a failed revocation still leaves the signal.
+- `createIfPasswordUnchanged(data, passwordHash)` stores the session only while the user still has that hash, and otherwise fails with `INVALID_CREDENTIALS`. The check must hold until the session is stored, so the `deleteAllByUserId` that follows a password change sees it. `LoginUserHandler.login` uses it with the hash `validateCredentials` verified.
+- `deleteByFamilyId` returns whether it deleted a session. Revocations must wait for their locks or throw, never return with sessions left.
 - `deleteAllByUserId` and `deleteAllByUserIdExceptFamily` must not miss the successor of a rotation in flight.
-- `RefreshTokensHandler` sets `recoverUnconfirmed` only for tokens whose signed claims say `client: 'native'`. `LogoutUserHandler` deletes the whole family, named by the session or, when that is gone, by the token's signed `familyId`.
+- `RefreshTokensHandler` sets `recoverUnconfirmed` only for tokens whose signed claims say `client: 'native'`. `LogoutUserHandler` deletes the whole family, named by the session or, when that is gone, by the token's signed `familyId`, and emits `auth.logout` only when it deleted one. `discard(refreshToken)` ends a session whose tokens were never handed out, without the event.
 - `deleteExpired(now)` is housekeeping for the app to schedule; no handler calls it.
 
 ### JwtStrategy behaviour
