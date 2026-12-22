@@ -8,7 +8,7 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import cookieParser from 'cookie-parser';
-import { inArray } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import {
   AcceptLanguageResolver,
   I18nModule,
@@ -39,8 +39,38 @@ const PASSWORD = 'Attacker-Passw0rd!';
 const FRONTEND_ORIGIN = 'https://knowtis.app';
 const ATTACKER_ORIGIN = 'https://evil.example';
 
-const URLENCODED = 'application/x-www-form-urlencoded';
-const UNREAD_BODY_STATUS = { login: 401, register: 400, refresh: 400 };
+const CREDENTIALS = { email: ATTACKER_EMAIL, password: PASSWORD };
+const REFRESH_COOKIE =
+  /^rid=([^;]+); Max-Age=604800; Path=\/api\/v1\/auth; Expires=[^;]+; HttpOnly; SameSite=Lax$/;
+const CLEARED_REFRESH_COOKIE =
+  /^rid=; Path=\/api\/v1\/auth; Expires=Thu, 01 Jan 1970/;
+
+type Fields = Record<string, string>;
+
+function multipart(fields: Fields): FormData {
+  const form = new FormData();
+  for (const [name, value] of Object.entries(fields)) {
+    form.append(name, value);
+  }
+  return form;
+}
+
+// fetch derives from each body the Content-Type its form enctype would send.
+const FORM_BODIES = {
+  'application/x-www-form-urlencoded': (fields: Fields) =>
+    new URLSearchParams(fields),
+  'multipart/form-data': multipart,
+  'text/plain': (fields: Fields) => JSON.stringify(fields),
+} as const;
+const FORM_ENCTYPES = Object.keys(FORM_BODIES) as (keyof typeof FORM_BODIES)[];
+const SESSION_ROUTES = [
+  'login',
+  'register',
+  'refresh',
+  'logout',
+  'anonymous',
+] as const;
+type SessionRoute = (typeof SESSION_ROUTES)[number];
 
 const stubEmailService = {
   sendEmailVerification: async () => ok(undefined),
@@ -58,38 +88,31 @@ describe.runIf(DB_AVAILABLE)('auth session routes over HTTP (database)', () => {
   let app: NestExpressApplication;
   let baseUrl: string;
   let db: Database;
+  let crossSiteFields: Record<SessionRoute, Fields>;
 
   const post = (
-    route: string,
-    contentType: string,
-    body: string,
-    origin: string
+    route: SessionRoute,
+    headers: Record<string, string>,
+    body?: RequestInit['body']
   ) =>
     fetch(`${baseUrl}/api/v1/auth/${route}`, {
       method: 'POST',
-      headers: { 'content-type': contentType, origin },
-      body,
+      headers,
+      ...(body !== undefined && { body }),
     });
 
-  const postJson = (route: string, fields: Record<string, string>) =>
-    post(route, 'application/json', JSON.stringify(fields), FRONTEND_ORIGIN);
-
-  const postCrossSiteForm = (route: string, fields: Record<string, string>) =>
+  const postJson = (
+    route: SessionRoute,
+    fields: Fields,
+    contentType = 'application/json'
+  ) =>
     post(
       route,
-      URLENCODED,
-      new URLSearchParams(fields).toString(),
-      ATTACKER_ORIGIN
+      { 'content-type': contentType, origin: FRONTEND_ORIGIN },
+      JSON.stringify(fields)
     );
 
-  const refreshTokenSetBy = (response: Response): string => {
-    const [, token] =
-      /^rid=([^;]+);/.exec(response.headers.getSetCookie().join('\n')) ?? [];
-    if (!token) {
-      throw new Error('The response set no refresh cookie');
-    }
-    return decodeURIComponent(token);
-  };
+  const setCookies = (response: Response) => response.headers.getSetCookie();
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -158,6 +181,16 @@ describe.runIf(DB_AVAILABLE)('auth session routes over HTTP (database)', () => {
       passwordHash: passwordHash._unsafeUnwrap(),
       isAnonymous: false,
     });
+
+    const [loginCookie] = setCookies(await postJson('login', CREDENTIALS));
+    const [, refreshToken] = REFRESH_COOKIE.exec(loginCookie ?? '') ?? [];
+    crossSiteFields = {
+      login: CREDENTIALS,
+      register: { ...CREDENTIALS, email: REGISTERED_EMAIL, name: 'Registered' },
+      refresh: { refreshToken: refreshToken ?? '' },
+      logout: {},
+      anonymous: {},
+    };
   }, 30_000);
 
   afterAll(async () => {
@@ -167,40 +200,66 @@ describe.runIf(DB_AVAILABLE)('auth session routes over HTTP (database)', () => {
     await app.close();
   });
 
-  it('logs in from the frontend with JSON, setting the refresh cookie', async () => {
-    const response = await postJson('login', {
-      email: ATTACKER_EMAIL,
-      password: PASSWORD,
-    });
+  it('logs in and refreshes with JSON, setting the refresh cookie', async () => {
+    const login = await postJson('login', CREDENTIALS);
+    const refresh = await postJson('refresh', crossSiteFields.refresh);
 
-    expect(response.status).toBe(200);
-    expect(response.headers.getSetCookie()).toEqual([
-      expect.stringMatching(
-        /^rid=[^;]+; Max-Age=604800; Path=\/api\/v1\/auth; Expires=[^;]+; HttpOnly; SameSite=Lax$/
-      ),
+    expect([login.status, refresh.status]).toEqual([200, 200]);
+    expect(setCookies(login)).toEqual([expect.stringMatching(REFRESH_COOKIE)]);
+    expect(setCookies(refresh)).toEqual([
+      expect.stringMatching(REFRESH_COOKIE),
     ]);
   });
 
-  it.each(['login', 'register', 'refresh'] as const)(
-    'refuses a cross-site form post to /auth/%s without setting a cookie',
-    async (route) => {
-      const credentials = { email: ATTACKER_EMAIL, password: PASSWORD };
-      const fields = {
-        login: credentials,
-        register: {
-          email: REGISTERED_EMAIL,
-          password: PASSWORD,
-          name: 'Registered',
-        },
-        refresh: {
-          refreshToken: refreshTokenSetBy(await postJson('login', credentials)),
-        },
-      };
+  it('mints an anonymous session with JSON', async () => {
+    const response = await postJson('anonymous', {});
+    const { user } = (await response.json()) as { user: { id: string } };
+    await db.delete(users).where(eq(users.id, user.id));
 
-      const response = await postCrossSiteForm(route, fields[route]);
+    expect(response.status).toBe(201);
+    expect(setCookies(response)).toEqual([
+      expect.stringMatching(REFRESH_COOKIE),
+    ]);
+  });
 
-      expect(response.headers.getSetCookie()).toEqual([]);
-      expect(response.status).toBe(UNREAD_BODY_STATUS[route]);
+  it.each(['application/json; charset=utf-8', 'Application/JSON'])(
+    'logs out with a body declared as %s',
+    async (contentType) => {
+      const response = await postJson('logout', {}, contentType);
+
+      expect(response.status).toBe(204);
+      expect(setCookies(response)).toEqual([
+        expect.stringMatching(CLEARED_REFRESH_COOKIE),
+      ]);
     }
   );
+
+  it('logs out without a body or a content type', async () => {
+    const response = await post('logout', { origin: FRONTEND_ORIGIN });
+
+    expect(response.status).toBe(204);
+    expect(setCookies(response)).toEqual([
+      expect.stringMatching(CLEARED_REFRESH_COOKIE),
+    ]);
+  });
+
+  describe.each(FORM_ENCTYPES)('a cross-site %s form', (enctype) => {
+    it.each(SESSION_ROUTES)(
+      'is refused by /auth/%s without touching the refresh cookie',
+      async (route) => {
+        const response = await post(
+          route,
+          { origin: ATTACKER_ORIGIN },
+          FORM_BODIES[enctype](crossSiteFields[route])
+        );
+
+        expect(setCookies(response)).toEqual([]);
+        expect(response.status).toBe(415);
+        expect(await response.json()).toMatchObject({
+          statusCode: 415,
+          error: 'Unsupported Media Type',
+        });
+      }
+    );
+  });
 });
