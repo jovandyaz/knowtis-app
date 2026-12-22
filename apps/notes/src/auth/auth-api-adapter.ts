@@ -26,10 +26,10 @@ import {
   getAnonymousUserId,
 } from './anonymous-identity';
 import { createAnonymousSession } from './anonymous-session';
-import { reloadApp } from './reload-app';
 import {
   followTokenOwner,
   watchOtherTabs,
+  yieldToOtherTab,
   type SessionContext,
 } from './session-owner';
 
@@ -196,8 +196,7 @@ export function createAuthApiAdapter(
     const isTakenByAnotherTab = watchOtherTabs();
     const response = await withSameSessionOwner((request) => {
       if (isTakenByAnotherTab()) {
-        reloadApp();
-        throw new Error('Another tab replaced the session of this one');
+        yieldToOtherTab();
       }
       return createAnonymousSession(
         tokenStorage,

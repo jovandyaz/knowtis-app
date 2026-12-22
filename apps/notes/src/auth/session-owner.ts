@@ -73,45 +73,71 @@ async function readSessionOwner(
   }
 }
 
+async function resolveTokenOwner(
+  httpClient: IHttpClient,
+  shown: AuthUserProfile | null,
+  accessToken: string,
+  request: SessionRequest
+): Promise<AuthUserProfile> {
+  const knownId = shown?.id ?? getAnonymousUserId();
+  if (knownId !== null && knownId === parseTokenSubject(accessToken)) {
+    return shown ?? guestProfile(knownId);
+  }
+  return readSessionOwner(httpClient, accessToken, request);
+}
+
+/** Another tab holds the session now. This one reloads to open as the user that
+ *  tab persisted, and whatever asked for the session fails. No reload when
+ *  `ownerId` is not the persisted user: a browser that stores nothing would
+ *  reload forever. */
+export function yieldToOtherTab(ownerId = persistedUserId()): never {
+  if (ownerId === persistedUserId()) {
+    reloadApp();
+  }
+  throw new Error('Another tab replaced the session of this one');
+}
+
+function showOwner(
+  { tokenStorage, authStore, refreshTokenVault }: SessionContext,
+  shown: AuthUserProfile | null,
+  owner: AuthUserProfile
+): void {
+  const isReplaced = shown !== null && shown.id !== owner.id;
+  if (isReplaced) {
+    tokenStorage.clearTokens();
+  }
+  if (owner !== shown) {
+    authStore.getState().setUser(owner);
+  }
+  if (owner.isAnonymous) {
+    persistAnonymousMarker(owner.id);
+  } else {
+    clearAnonymousSession();
+  }
+  if (isReplaced && !refreshTokenVault) {
+    yieldToOtherTab(owner.id);
+  }
+}
+
 /** Shows whoever the token of a refresh belongs to. The stored credential can
  *  change hands behind the user on screen: another tab signs in, or the app dies
- *  between writing the Keychain and web storage. A tab that showed someone else
- *  reloads, and the request that asked for the refresh fails with it. */
-export function followTokenOwner({
-  httpClient,
-  tokenStorage,
-  authStore,
-  refreshTokenVault,
-}: SessionContext): ConfirmSessionOwner {
+ *  between writing the Keychain and web storage. The user on screen is the one
+ *  at the time of this call, so call it when the refresh is asked for: a sign-out
+ *  while the refresh waits or runs then shows, and fails it. */
+export function followTokenOwner(context: SessionContext): ConfirmSessionOwner {
+  const { httpClient, authStore } = context;
   const { user: shown } = authStore.getState();
 
   return async (accessToken, request) => {
-    const knownId = shown?.id ?? getAnonymousUserId();
-    const owner =
-      knownId !== null && knownId === parseTokenSubject(accessToken)
-        ? (shown ?? guestProfile(knownId))
-        : await readSessionOwner(httpClient, accessToken, request);
-
+    const owner = await resolveTokenOwner(
+      httpClient,
+      shown,
+      accessToken,
+      request
+    );
     if (shown && !authStore.getState().user) {
       throw new Error('The user signed out during the refresh');
     }
-    const isReplaced = shown !== null && shown.id !== owner.id;
-    if (isReplaced) {
-      tokenStorage.clearTokens();
-    }
-    if (owner !== shown) {
-      authStore.getState().setUser(owner);
-    }
-    if (owner.isAnonymous) {
-      persistAnonymousMarker(owner.id);
-    } else {
-      clearAnonymousSession();
-    }
-    if (isReplaced && !refreshTokenVault) {
-      if (persistedUserId() === owner.id) {
-        reloadApp();
-      }
-      throw new Error('Another tab replaced the session of this one');
-    }
+    showOwner(context, shown, owner);
   };
 }
