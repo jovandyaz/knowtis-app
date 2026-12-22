@@ -99,12 +99,15 @@ describe('purgeVaultOnFirstLaunch', () => {
     await expect(purgeVaultOnFirstLaunch(vault).read()).resolves.toBeNull();
   });
 
-  it('fails the operation without clearing when the marker cannot be read', async () => {
+  it('fails the operation without clearing when the marker cannot be read, and reads it again next time', async () => {
     const failure = new Error('bridge unavailable');
     preferences.plugin.get.mockRejectedValueOnce(failure);
-    const { vault } = createVault();
+    preferences.values.set(MARKER_KEY, '1');
+    const { vault } = createVault('current-install-rt');
+    const guarded = purgeVaultOnFirstLaunch(vault);
 
-    await expect(purgeVaultOnFirstLaunch(vault).read()).rejects.toBe(failure);
+    await expect(guarded.read()).rejects.toBe(failure);
+    await expect(guarded.read()).resolves.toBe('current-install-rt');
     expect(vault.clear).not.toHaveBeenCalled();
   });
 
@@ -128,13 +131,12 @@ describe('purgeVaultOnFirstLaunch', () => {
     expect(calls[0]).toBe('clear');
   });
 
-  it('fails the operation and retries the purge when clearing fails', async () => {
+  it('hands out no token it could not purge, and tries again', async () => {
     const { vault } = createVault();
-    const failure = new Error('Keychain error -25308');
-    vault.clear.mockRejectedValueOnce(failure);
+    vault.clear.mockRejectedValueOnce(new Error('Keychain error -25308'));
     const guarded = purgeVaultOnFirstLaunch(vault);
 
-    await expect(guarded.read()).rejects.toBe(failure);
+    await expect(guarded.read()).resolves.toBeNull();
     expect(vault.read).not.toHaveBeenCalled();
     expect(preferences.values.has(MARKER_KEY)).toBe(false);
 
@@ -149,6 +151,7 @@ describe('clearing a vault the Keychain refuses to clear', () => {
 
   beforeEach(() => {
     preferences.values.set(MARKER_KEY, '1');
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   });
 
   it('keeps this install known once the token is gone', async () => {
@@ -170,8 +173,9 @@ describe('clearing a vault the Keychain refuses to clear', () => {
     await guarded.read();
     vault.clear.mockRejectedValueOnce(failure);
 
-    await expect(guarded.clear()).rejects.toBe(failure);
+    await guarded.clear();
 
+    expect(console.warn).toHaveBeenCalledWith(expect.any(String), failure);
     await expect(guarded.read()).resolves.toBeNull();
   });
 
@@ -179,7 +183,7 @@ describe('clearing a vault the Keychain refuses to clear', () => {
     const { vault } = createVault('signed-out-rt');
     vault.clear.mockRejectedValueOnce(failure);
 
-    await expect(purgeVaultOnFirstLaunch(vault).clear()).rejects.toBe(failure);
+    await purgeVaultOnFirstLaunch(vault).clear();
 
     await expect(purgeVaultOnFirstLaunch(vault).read()).resolves.toBeNull();
   });
@@ -193,18 +197,38 @@ describe('clearing a vault the Keychain refuses to clear', () => {
     await expect(purgeVaultOnFirstLaunch(vault).read()).resolves.toBeNull();
   });
 
-  it('keeps the token of the session that opened afterwards', async () => {
+  it.each([
+    ['once', 'mockRejectedValueOnce'],
+    ['every time', 'mockRejectedValue'],
+  ] as const)(
+    'keeps the token of the next session when the Keychain refuses %s',
+    async (_label, refuse) => {
+      const { vault } = createVault('signed-out-rt');
+      vault.clear[refuse](failure);
+      const guarded = purgeVaultOnFirstLaunch(vault);
+      await guarded.clear();
+      await expect(guarded.read()).resolves.toBeNull();
+
+      await guarded.write('new-session-rt');
+
+      await expect(guarded.read()).resolves.toBe('new-session-rt');
+      await expect(purgeVaultOnFirstLaunch(vault).read()).resolves.toBe(
+        'new-session-rt'
+      );
+    }
+  );
+
+  it('keeps the signed-out token out of reach when the next one cannot be stored', async () => {
     const { vault } = createVault('signed-out-rt');
+    vault.clear.mockRejectedValue(failure);
     const guarded = purgeVaultOnFirstLaunch(vault);
-    vault.clear.mockRejectedValueOnce(failure);
-    await expect(guarded.clear()).rejects.toBe(failure);
+    await guarded.clear();
+    vault.write.mockRejectedValueOnce(failure);
 
-    await guarded.write('new-session-rt');
+    await expect(guarded.write('new-session-rt')).rejects.toBe(failure);
 
-    await expect(guarded.read()).resolves.toBe('new-session-rt');
-    await expect(purgeVaultOnFirstLaunch(vault).read()).resolves.toBe(
-      'new-session-rt'
-    );
+    await expect(guarded.read()).resolves.toBeNull();
+    await expect(purgeVaultOnFirstLaunch(vault).read()).resolves.toBeNull();
   });
 
   it('hands out no token to a read that overlaps the failed clear', async () => {
@@ -215,32 +239,33 @@ describe('clearing a vault the Keychain refuses to clear', () => {
     const clearing = guarded.clear();
     const reading = guarded.read();
 
-    await expect(clearing).rejects.toBe(failure);
-    await expect(reading).rejects.toBe(failure);
+    await clearing;
+    await expect(reading).resolves.toBeNull();
     await expect(guarded.read()).resolves.toBeNull();
   });
 
   it('still deletes the token when the marker cannot be removed', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const bridge = new Error('bridge unavailable');
     preferences.plugin.remove.mockRejectedValueOnce(bridge);
     const { vault } = createVault('signed-out-rt');
 
     await purgeVaultOnFirstLaunch(vault).clear();
 
-    expect(warn).toHaveBeenCalledWith(expect.any(String), bridge);
+    expect(console.warn).toHaveBeenCalledWith(expect.any(String), bridge);
     await expect(vault.read()).resolves.toBeNull();
   });
 
   it('reports both failures when neither the marker nor the token goes', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const bridge = new Error('bridge unavailable');
     preferences.plugin.remove.mockRejectedValueOnce(bridge);
     const { vault } = createVault('signed-out-rt');
     vault.clear.mockRejectedValueOnce(failure);
 
-    await expect(purgeVaultOnFirstLaunch(vault).clear()).rejects.toBe(failure);
+    await expect(purgeVaultOnFirstLaunch(vault).clear()).rejects.toThrow(
+      'Neither the launch marker nor the token could be removed'
+    );
 
-    expect(warn).toHaveBeenCalledWith(expect.any(String), bridge);
+    expect(console.warn).toHaveBeenCalledWith(expect.any(String), bridge);
+    expect(console.warn).toHaveBeenCalledWith(expect.any(String), failure);
   });
 });

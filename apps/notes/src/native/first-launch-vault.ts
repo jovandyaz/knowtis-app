@@ -4,63 +4,90 @@ import type { RefreshTokenVault } from '@knowtis/api-client';
 
 const LAUNCH_MARKER_KEY = 'knowtis-launched';
 
-async function clearAndMark(vault: RefreshTokenVault): Promise<void> {
-  await vault.clear();
-  await Preferences.set({ key: LAUNCH_MARKER_KEY, value: '1' });
+function setMarker(): Promise<void> {
+  return Preferences.set({ key: LAUNCH_MARKER_KEY, value: '1' });
 }
 
-async function clearIfUnmarked(vault: RefreshTokenVault): Promise<void> {
-  const { value } = await Preferences.get({ key: LAUNCH_MARKER_KEY });
-  if (!value) {
-    await clearAndMark(vault);
-  }
-}
-
-async function unmarkAndClear(vault: RefreshTokenVault): Promise<void> {
+async function removeMarker(): Promise<boolean> {
   try {
     await Preferences.remove({ key: LAUNCH_MARKER_KEY });
+    return true;
   } catch (error) {
     console.warn('[FirstLaunchVault] Launch marker not removed:', error);
+    return false;
   }
-  await clearAndMark(vault);
+}
+
+async function purge(vault: RefreshTokenVault): Promise<boolean> {
+  try {
+    await vault.clear();
+  } catch (error) {
+    console.warn('[FirstLaunchVault] The Keychain kept an old token:', error);
+    return false;
+  }
+  await setMarker();
+  return true;
+}
+
+async function purgeUnlessMarked(vault: RefreshTokenVault): Promise<boolean> {
+  const { value } = await Preferences.get({ key: LAUNCH_MARKER_KEY });
+  return value ? true : purge(vault);
+}
+
+async function unmarkAndPurge(vault: RefreshTokenVault): Promise<boolean> {
+  const unmarked = await removeMarker();
+  const purged = await purge(vault);
+  if (!unmarked && !purged) {
+    throw new Error('Neither the launch marker nor the token could be removed');
+  }
+  return purged;
 }
 
 /**
- * Without the marker, whatever the Keychain holds is purged before it is used.
- * It is missing on a fresh install, because Keychain items outlive an uninstall
- * while `UserDefaults` does not, and after a `clear` that did not finish, so a
- * signed-out token the Keychain failed to delete never opens a session again.
- * The marker cannot live in web storage: iOS may clear it, and that would delete
- * the token of a live session.
+ * Without the marker, the Keychain may hold a token that is not this install's
+ * session, so no read returns it: a previous install's, because Keychain items
+ * outlive an uninstall while `UserDefaults` does not, or a signed-out one the
+ * Keychain failed to delete. A write replaces that token and marks the new one.
+ * The marker cannot live in web storage: iOS may clear it, and that would lock
+ * out the token of a live session.
  */
 export function purgeVaultOnFirstLaunch(
   vault: RefreshTokenVault
 ): RefreshTokenVault {
-  let purge: Promise<void> | undefined;
+  let settled: Promise<boolean> | undefined;
 
-  function track(clearing: Promise<void>): Promise<void> {
-    purge = clearing.catch((error: unknown) => {
-      purge = undefined;
-      throw error;
-    });
-    return purge;
+  function settle(work: Promise<boolean>): Promise<boolean> {
+    const forget = () => {
+      if (settled === work) {
+        settled = undefined;
+      }
+    };
+    settled = work;
+    work.then((isOurs) => {
+      if (!isOurs) {
+        forget();
+      }
+    }, forget);
+    return work;
   }
 
-  function purged(): Promise<void> {
-    return purge ?? track(clearIfUnmarked(vault));
+  function holdsOurToken(): Promise<boolean> {
+    return settled ?? settle(purgeUnlessMarked(vault));
   }
 
   return {
     async read() {
-      await purged();
-      return vault.read();
+      return (await holdsOurToken()) ? vault.read() : null;
     },
     async write(token) {
-      await purged();
+      const isMarked = await holdsOurToken();
       await vault.write(token);
+      if (!isMarked) {
+        await setMarker();
+      }
     },
-    clear() {
-      return track(unmarkAndClear(vault));
+    async clear() {
+      await settle(unmarkAndPurge(vault));
     },
   };
 }
