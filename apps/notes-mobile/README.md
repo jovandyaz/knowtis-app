@@ -9,7 +9,7 @@ A Capacitor 9 shell around a `mobile` build of [`apps/notes`](../notes). The web
 
 ## Commands
 
-> **Sign in before the first update of an older build.** Builds from before `@capacitor/preferences` was added have no launch marker that this one can read, so the first update signs the app out. An account only has to sign in again. A guest must sign in on the old build **before** updating, which moves the notes to the account; otherwise the notes are lost. Later updates keep the session.
+> **Sign in before the first update of an older build.** Builds from before `@capacitor/preferences` was added have no launch marker that this one can read, so the first update signs the app out. An account only has to sign in again. A guest must create an account or sign in on the old build **before** updating, which moves the notes to the account; otherwise the notes are lost. Later updates keep the session.
 
 | Command                             | What it does                                                                                                                   |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
