@@ -1,8 +1,17 @@
 import type { ModelPricing } from '@jovandyaz/llm-router';
+import { Logger } from '@nestjs/common';
 import type { LanguageModel, ToolSet } from 'ai';
 import { simulateReadableStream, tool } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from 'vitest';
 import { z } from 'zod';
 
 import { createExecutionContext } from '../../../ai/testing/create-execution-context';
@@ -76,7 +85,7 @@ interface RunOptions {
   pricing?: ModelPricing;
 }
 
-function setup(calls: Record<string, StreamPart[][]>) {
+function setup(calls: Record<string, (StreamPart | Error)[][]>) {
   const config = createMockConfig({
     OPENAI_API_KEY: 'test-openai-key',
     AI_AGENT_MAX_MS: 120_000,
@@ -103,15 +112,25 @@ function setup(calls: Record<string, StreamPart[][]>) {
             throw new Error(`unexpected call to ${model}`);
           }
           return {
-            stream: simulateReadableStream<StreamPart>({
+            stream: simulateReadableStream<StreamPart | Error>({
               chunks: [{ type: 'stream-start', warnings: [] }, ...parts],
-            }),
+            }).pipeThrough(
+              new TransformStream<StreamPart | Error, StreamPart>({
+                transform(part, controller) {
+                  if (part instanceof Error) {
+                    controller.error(part);
+                  } else {
+                    controller.enqueue(part);
+                  }
+                },
+              })
+            ),
           };
         },
       });
     }
   );
-  const searchNotes = vi.fn(async () => []);
+  const searchNotes = vi.fn(async (): Promise<unknown[]> => []);
   const tools: ToolSet = {
     searchNotes: tool({
       inputSchema: z.object({}),
@@ -162,7 +181,12 @@ function textOf(events: AgentEvent[]): string {
 }
 
 describe('a provider error sent inside a 200 stream', () => {
+  let warn: MockInstance<Logger['warn']>;
+
   beforeEach(() => {
+    warn = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
   });
 
@@ -383,6 +407,55 @@ describe('a provider error sent inside a 200 stream', () => {
       type: 'error',
       usage: { inputTokens: INPUT_TOKENS, outputTokens: OUTPUT_TOKENS },
     });
+  });
+
+  it.each([
+    ['succeeded', async () => []],
+    [
+      'failed',
+      async () => {
+        throw new Error('tool failure');
+      },
+    ],
+  ])(
+    'never switches models after a first call whose tool ran and %s',
+    async (_, execute) => {
+      const { run, served, searchNotes } = setup({
+        [MODEL]: [[TOOL_CALL, finish('tool-calls'), PROVIDER_FAILURE]],
+        [FALLBACK]: [[TOOL_CALL, finish('tool-calls')], FULL_ANSWER],
+      });
+      searchNotes.mockImplementation(execute);
+
+      await run();
+
+      expect(served).not.toContain(FALLBACK);
+      expect(searchNotes).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('gives up on a BYOK turn that is overloaded twice', async () => {
+    const overloaded = [PROVIDER_FAILURE, finish('error')];
+    const { run, served } = setup({ [MODEL]: [overloaded, overloaded] });
+
+    const events = await run({ byokApiKey: 'user-key' });
+
+    expect(served).toEqual([MODEL, MODEL]);
+    expect(events.at(-1)).toMatchObject({ type: 'error' });
+  });
+
+  it('warns when a call that had answered fails without reporting usage', async () => {
+    const { run } = setup({
+      [MODEL]: [[...text(PARTIAL), new Error('socket reset')]],
+    });
+
+    expect((await run()).at(-1)).toMatchObject({ type: 'error' });
+
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'agent.turn.usage_incomplete',
+        model: MODEL,
+      })
+    );
   });
 
   it('does not retry a BYOK turn whose error is not an overload', async () => {

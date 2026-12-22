@@ -379,10 +379,12 @@ export async function* runStepCall(
           break;
         case 'tool-result':
           health.toolsRan += 1;
+          turn.progressed = true;
           break;
         case 'tool-error':
           if (!invalidToolCalls.has(part.toolCallId)) {
             health.toolsRan += 1;
+            turn.progressed = true;
           }
           health.toolErrors += 1;
           logger.warn({

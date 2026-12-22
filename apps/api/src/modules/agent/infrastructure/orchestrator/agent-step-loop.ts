@@ -336,14 +336,14 @@ export async function* runAgentStepLoop(
     }
   };
 
-  const warnIfUsageIncomplete = (usage: LanguageModelUsage) => {
-    if (!hasCompleteUsage(usage)) {
+  const warnIfUsageIncomplete = (usage: LanguageModelUsage | undefined) => {
+    if (!usage || !hasCompleteUsage(usage)) {
       logger.warn({
         event: 'agent.turn.usage_incomplete',
         userId,
         model: currentModel,
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
+        inputTokens: usage?.inputTokens,
+        outputTokens: usage?.outputTokens,
       });
     }
   };
@@ -467,6 +467,8 @@ export async function* runAgentStepLoop(
               input.pricingFor(currentModel),
               result.usage
             );
+          }
+          if (result.usage || result.health.parts > 0) {
             warnIfUsageIncomplete(result.usage);
           }
           const keyFailure =
