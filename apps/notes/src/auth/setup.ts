@@ -75,7 +75,17 @@ const initAnonymousSessionWithVault: InitAuthDeps['initAnonymousSession'] = (
   );
 
 function handleSessionExpired(): void {
-  performSessionLogout({
+  void performSessionLogout({
+    authApi,
+    authStore,
+    tokenStorage,
+    redirect: redirectToLoginWithReload,
+  });
+}
+
+function handleLogoutInAnotherTab(): void {
+  void performSessionLogout({
+    authApi: null,
     authStore,
     tokenStorage,
     redirect: redirectToLoginWithReload,
@@ -92,7 +102,7 @@ function invalidateProfileQuery(): void {
 
 createCrossTabSync({
   storageKey: AUTH_STORAGE_KEY,
-  onLogoutDetected: handleSessionExpired,
+  onLogoutDetected: handleLogoutInAnotherTab,
   onVerifiedUserDetected: (verified) => {
     syncVerifiedUserFromOtherTab(verified, {
       user: authStore.getState().user,

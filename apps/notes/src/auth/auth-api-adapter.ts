@@ -15,6 +15,7 @@ import {
   classifyRefreshFailure,
   markSessionOwnerChange,
   refreshSessionTokens,
+  sessionRequestOptions,
   withSameSessionOwner,
   withSessionLock,
   writeRefreshToken,
@@ -89,20 +90,29 @@ export function createAuthApiAdapter(
     const response = await httpClient.post<AuthResponse>(
       path,
       { ...input, ...anonymousMigrationFields() },
-      { skipAuth: true }
+      sessionRequestOptions()
     );
     await startSession(response);
     return response;
   }
 
-  async function logoutBody(): Promise<{ refreshToken?: string }> {
-    const refreshToken = await refreshTokenVault?.read();
-    return refreshToken ? { refreshToken } : {};
+  async function readTokenToRevoke(): Promise<string | null> {
+    try {
+      return (await refreshTokenVault?.read()) ?? null;
+    } catch (error) {
+      console.warn('[AuthApiAdapter] Token to revoke not readable:', error);
+      return null;
+    }
   }
 
   async function endSession(): Promise<void> {
+    const refreshToken = await readTokenToRevoke();
     try {
-      await httpClient.post('/auth/logout', await logoutBody());
+      await httpClient.post(
+        '/auth/logout',
+        refreshToken ? { refreshToken } : {},
+        sessionRequestOptions()
+      );
     } catch (error) {
       console.warn(
         '[AuthApiAdapter] Server logout call failed (ignored):',
@@ -110,7 +120,11 @@ export function createAuthApiAdapter(
       );
     }
     tokenStorage.clearTokens();
-    await refreshTokenVault?.clear();
+    try {
+      await refreshTokenVault?.clear();
+    } catch (error) {
+      console.warn('[AuthApiAdapter] Token left in the vault:', error);
+    }
     markSessionOwnerChange();
   }
 

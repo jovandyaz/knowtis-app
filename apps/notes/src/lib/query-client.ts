@@ -1,6 +1,12 @@
 import { QueryCache, QueryClient } from '@tanstack/react-query';
 
-import { authStore, redirectToLoginWithReload } from '@/auth';
+import {
+  authApi,
+  authStore,
+  performSessionLogout,
+  redirectToLoginWithReload,
+  tokenStorage,
+} from '@/auth';
 
 import { ApiClientError, isClientError } from '@knowtis/api-client';
 
@@ -9,8 +15,12 @@ const MAX_QUERY_RETRIES = 1;
 function handleAuthFailure(): void {
   const user = authStore.getState().user;
   if (user && !user.isAnonymous) {
-    authStore.getState().logout();
-    redirectToLoginWithReload();
+    void performSessionLogout({
+      authApi,
+      authStore,
+      tokenStorage,
+      redirect: redirectToLoginWithReload,
+    });
   }
 }
 

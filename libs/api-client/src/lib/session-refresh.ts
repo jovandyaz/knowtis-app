@@ -7,6 +7,7 @@ import { classifyRefreshFailure } from './refresh-failure';
 /** Web Lock name shared by every operation on the session credential so they
  *  serialize across tabs of the same browser. */
 const SESSION_LOCK_NAME = 'knowtis-auth-refresh';
+const SESSION_REQUEST_TIMEOUT_MS = 30_000;
 
 let inflightRefresh: Promise<AuthTokens> | null = null;
 let sessionQueue: Promise<unknown> = Promise.resolve();
@@ -65,6 +66,19 @@ export function withSameSessionOwner<T>(task: () => Promise<T>): Promise<T> {
   });
 }
 
+/** What every request made under the session lock needs: a 401 must not start a
+ *  refresh that waits for that same lock, and a server that never answers must
+ *  not keep the user from signing out. */
+export function sessionRequestOptions(): {
+  skipAuth: true;
+  signal: AbortSignal;
+} {
+  return {
+    skipAuth: true,
+    signal: AbortSignal.timeout(SESSION_REQUEST_TIMEOUT_MS),
+  };
+}
+
 /** In-tab single-flight plus the session lock, so concurrent callers and
  *  sibling tabs never consume the rotating refresh token twice. */
 export function refreshSessionTokens(
@@ -85,6 +99,8 @@ export function refreshSessionTokens(
   return inflightRefresh;
 }
 
+/** Has no timeout: the cookie of an abandoned refresh is already spent, and only
+ *  a native session recovers from presenting it again. */
 async function rotateCookieTokens(
   httpClient: IHttpClient,
   tokenStorage: TokenStorage
@@ -114,7 +130,7 @@ async function rotateVaultTokens(
     tokens = await httpClient.post<AuthTokens>(
       '/auth/refresh',
       { refreshToken },
-      { skipAuth: true }
+      sessionRequestOptions()
     );
   } catch (error) {
     if (classifyRefreshFailure(error) === 'rejected') {

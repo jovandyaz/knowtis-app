@@ -17,6 +17,8 @@ vi.mock('@knowtis/api-client', async (importOriginal) => {
   return { ...actual, httpClient: { post: vi.fn() } };
 });
 
+const TIMED_REQUEST = { skipAuth: true, signal: expect.any(AbortSignal) };
+
 function stubNavigatorLocks(
   request: (name: string, callback: () => Promise<unknown>) => Promise<unknown>
 ): () => void {
@@ -145,7 +147,7 @@ describe('initAnonymousSession — demotion guard', () => {
     expect(vi.mocked(httpClient.post)).toHaveBeenCalledWith(
       '/auth/anonymous',
       {},
-      { skipAuth: true }
+      TIMED_REQUEST
     );
     expect(state.setUser).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'new-anon', isAnonymous: true })
@@ -259,7 +261,7 @@ describe('initAnonymousSession — demotion guard', () => {
     expect(vi.mocked(httpClient.post)).toHaveBeenCalledWith(
       '/auth/anonymous',
       { anonymousToken: 'legacy-jwt' },
-      { skipAuth: true }
+      TIMED_REQUEST
     );
     expect(tokenStorage.setAccessToken).toHaveBeenCalledWith('fresh-at');
     const stored = localStorage.getItem(ANON_STORAGE_KEY);
@@ -299,7 +301,7 @@ describe('initAnonymousSession — demotion guard', () => {
     expect(vi.mocked(httpClient.post)).toHaveBeenCalledWith(
       '/auth/anonymous',
       {},
-      { skipAuth: true }
+      TIMED_REQUEST
     );
     expect(state.setUser).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'replacement-anon', isAnonymous: true })
@@ -335,7 +337,7 @@ describe('initAnonymousSession — demotion guard', () => {
     expect(vi.mocked(httpClient.post)).toHaveBeenCalledWith(
       '/auth/anonymous',
       {},
-      { skipAuth: true }
+      TIMED_REQUEST
     );
     expect(state.setUser).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'replacement-anon', isAnonymous: true })
@@ -572,7 +574,7 @@ describe('initAnonymousSession — demotion guard', () => {
     expect(vi.mocked(httpClient.post)).toHaveBeenCalledWith(
       '/auth/anonymous',
       {},
-      { skipAuth: true }
+      TIMED_REQUEST
     );
     expect(vi.mocked(httpClient.post)).not.toHaveBeenCalledWith(
       '/auth/refresh',
@@ -638,7 +640,7 @@ describe('initAnonymousSession with a refresh-token vault', () => {
     expect(vi.mocked(httpClient.post)).toHaveBeenCalledWith(
       '/auth/refresh',
       { refreshToken: 'stored-rt' },
-      { skipAuth: true }
+      TIMED_REQUEST
     );
     expect(vault.write).toHaveBeenCalledWith('rotated-rt');
     expect(state.setUser).toHaveBeenCalledWith(

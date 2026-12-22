@@ -94,6 +94,28 @@ function createGate() {
   return { opened, open: () => open() };
 }
 
+function untilAborted(signal: AbortSignal | null | undefined): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason));
+  });
+}
+
+function stubTimeouts() {
+  const expirations: (() => void)[] = [];
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+    const controller = new AbortController();
+    expirations.push(() =>
+      controller.abort(new DOMException('signal timed out', 'TimeoutError'))
+    );
+    return controller.signal;
+  });
+  return async function expireRequest(index: number): Promise<void> {
+    await vi.waitFor(() => expect(expirations.length).toBeGreaterThan(index));
+    await letPendingWorkRun();
+    expirations[index]?.();
+  };
+}
+
 function letPendingWorkRun(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -151,7 +173,10 @@ beforeEach(() => {
       path,
       body: init.body ? JSON.parse(init.body as string) : {},
     });
-    const { status, body } = await replies[path]();
+    const { status, body } = await Promise.race([
+      replies[path](),
+      untilAborted(init.signal),
+    ]);
     return new Response(body ? JSON.stringify(body) : null, { status });
   });
 });
@@ -297,4 +322,83 @@ describe.each([
     ]);
     expect(vault.stored()).toBe('guest-rt');
   });
+});
+
+describe('a server that never answers', () => {
+  const never = () => new Promise<Reply>(() => undefined);
+
+  it('signs out once the refresh it waits for and its own request time out', async () => {
+    const expireRequest = stubTimeouts();
+    const vault = createStatefulVault('stored-rt');
+    const adapter = createAdapter(vault);
+    replies['/auth/refresh'] = never;
+    replies['/auth/logout'] = never;
+
+    const refresh = adapter.refreshToken().catch((error: unknown) => error);
+    const logout = adapter.logout();
+    await expireRequest(0);
+    await expireRequest(1);
+
+    await expect(logout).resolves.toBeUndefined();
+    expect(classifyRefreshFailure(await refresh)).toBe('unavailable');
+    expect(vault.stored()).toBeNull();
+  });
+
+  it.each(['login', 'register'] as const)(
+    'fails a %s that times out and frees the next operation',
+    async (action) => {
+      const expireRequest = stubTimeouts();
+      const vault = createStatefulVault('stored-rt');
+      const adapter = createAdapter(vault);
+      replies[`/auth/${action}`] = never;
+
+      const signIn = adapter[action](CREDENTIALS);
+      const logout = adapter.logout();
+      await Promise.all([
+        expect(signIn).rejects.toMatchObject({ status: 0 }),
+        expireRequest(0),
+      ]);
+      await logout;
+
+      expect(bodiesSentTo('/auth/logout')).toEqual([
+        { refreshToken: 'stored-rt' },
+      ]);
+    }
+  );
+
+  it('ends a first boot whose guest is never created', async () => {
+    const expireRequest = stubTimeouts();
+    replies['/auth/anonymous'] = never;
+
+    const boot = initAnonymousSession(
+      tokenStorage,
+      authStore,
+      createStatefulVault(null)
+    );
+    await expireRequest(0);
+    await boot;
+
+    expect(authStore.getState().isLoading).toBe(false);
+    expect(authStore.getState().user).toBeNull();
+  });
+});
+
+describe('a logout that left its token in the vault', () => {
+  it.each(['login', 'guest'] as const)(
+    'is covered by the next %s, which replaces the token',
+    async (next) => {
+      const vault = createStatefulVault('stored-rt');
+      const adapter = createAdapter(vault);
+      vault.clear.mockRejectedValueOnce(new Error('Keychain error -25308'));
+
+      await adapter.logout();
+      expect(vault.stored()).toBe('stored-rt');
+      replies['/auth/refresh'] = () => REUSED;
+      await (next === 'login'
+        ? adapter.login(CREDENTIALS)
+        : initAnonymousSession(tokenStorage, authStore, vault));
+
+      expect(vault.stored()).toBe(`${next}-rt`);
+    }
+  );
 });

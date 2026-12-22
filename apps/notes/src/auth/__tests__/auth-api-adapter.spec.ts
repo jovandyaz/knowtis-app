@@ -104,6 +104,8 @@ const AUTH_TOKENS: AuthTokens = {
   refreshToken: 'new-rt',
 };
 
+const TIMED_REQUEST = { skipAuth: true, signal: expect.any(AbortSignal) };
+
 describe('createAuthApiAdapter', () => {
   let httpClient: ReturnType<typeof createMockHttpClient>;
   let tokenStorage: ReturnType<typeof createMockTokenStorage>;
@@ -118,6 +120,7 @@ describe('createAuthApiAdapter', () => {
 
   afterEach(() => {
     localStorage.clear();
+    vi.restoreAllMocks();
   });
 
   it('registers a refresh token callback on creation', () => {
@@ -145,7 +148,7 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/login',
         { email: 'a@b.com', password: 'pass' },
-        { skipAuth: true }
+        TIMED_REQUEST
       );
       expect(tokenStorage.setAccessToken).toHaveBeenCalledWith('at');
       expect(result).toBe(AUTH_RESPONSE);
@@ -170,7 +173,7 @@ describe('createAuthApiAdapter', () => {
           anonymousUserId: 'anon-1',
           anonymousToken: 'anon-jwt',
         }),
-        { skipAuth: true }
+        TIMED_REQUEST
       );
       expect(localStorage.getItem(ANON_STORAGE_KEY)).toBeNull();
     });
@@ -190,7 +193,7 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/login',
         { email: 'a@b.com', password: 'pass' },
-        { skipAuth: true }
+        TIMED_REQUEST
       );
     });
 
@@ -208,7 +211,7 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/login',
         { email: 'a@b.com', password: 'pass' },
-        { skipAuth: true }
+        TIMED_REQUEST
       );
     });
 
@@ -230,7 +233,7 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/login',
         { email: 'a@b.com', password: 'pass' },
-        { skipAuth: true }
+        TIMED_REQUEST
       );
     });
   });
@@ -253,7 +256,7 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/register',
         { email: 'a@b.com', name: 'Test', password: 'pass' },
-        { skipAuth: true }
+        TIMED_REQUEST
       );
       expect(tokenStorage.setAccessToken).toHaveBeenCalledWith('at');
       expect(result).toBe(AUTH_RESPONSE);
@@ -283,7 +286,7 @@ describe('createAuthApiAdapter', () => {
           anonymousUserId: 'anon-1',
           anonymousToken: 'anon-jwt',
         }),
-        { skipAuth: true }
+        TIMED_REQUEST
       );
       expect(localStorage.getItem(ANON_STORAGE_KEY)).toBeNull();
     });
@@ -297,7 +300,7 @@ describe('createAuthApiAdapter', () => {
         authStore,
       });
       const baseInput = { email: 'a@b.com', name: 'Test', password: 'pass' };
-      const baseExpected = { skipAuth: true };
+      const baseExpected = TIMED_REQUEST;
 
       seedAnonymousSession('{not-json', { stringified: true });
       await adapter.register(baseInput);
@@ -340,7 +343,11 @@ describe('createAuthApiAdapter', () => {
 
       await adapter.logout();
 
-      expect(httpClient.post).toHaveBeenCalledWith('/auth/logout', {});
+      expect(httpClient.post).toHaveBeenCalledWith(
+        '/auth/logout',
+        {},
+        TIMED_REQUEST
+      );
       expect(tokenStorage.clearTokens).toHaveBeenCalledOnce();
     });
 
@@ -687,9 +694,11 @@ describe('createAuthApiAdapter', () => {
 
       await adapter.logout();
 
-      expect(httpClient.post).toHaveBeenCalledWith('/auth/logout', {
-        refreshToken: 'stored-rt',
-      });
+      expect(httpClient.post).toHaveBeenCalledWith(
+        '/auth/logout',
+        { refreshToken: 'stored-rt' },
+        TIMED_REQUEST
+      );
       expect(refreshTokenVault.clear).toHaveBeenCalledOnce();
       expect(tokenStorage.clearTokens).toHaveBeenCalledOnce();
     });
@@ -705,6 +714,50 @@ describe('createAuthApiAdapter', () => {
       expect(tokenStorage.clearTokens).toHaveBeenCalledOnce();
     });
 
+    it('signs out when the Keychain cannot be read', async () => {
+      const failure = new Error('Keychain error -25308');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      refreshTokenVault.read.mockRejectedValue(failure);
+      httpClient.post.mockResolvedValue(undefined);
+      const adapter = createNativeAdapter();
+
+      await expect(adapter.logout()).resolves.toBeUndefined();
+
+      expect(warn).toHaveBeenCalledWith(expect.any(String), failure);
+      expect(refreshTokenVault.clear).toHaveBeenCalledOnce();
+      expect(tokenStorage.clearTokens).toHaveBeenCalledOnce();
+    });
+
+    it('signs out when the Keychain cannot delete the token', async () => {
+      const failure = new Error('Keychain error -25308');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      refreshTokenVault.clear.mockRejectedValue(failure);
+      httpClient.post.mockResolvedValue(undefined);
+      const adapter = createNativeAdapter();
+
+      await expect(adapter.logout()).resolves.toBeUndefined();
+
+      expect(warn).toHaveBeenCalledWith(expect.any(String), failure);
+      expect(tokenStorage.clearTokens).toHaveBeenCalledOnce();
+    });
+
+    it('logs each of the three failures of one logout', async () => {
+      const failures = [
+        new Error('Keychain read'),
+        new ApiClientError('Network', 0),
+        new Error('Keychain delete'),
+      ] as const;
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      refreshTokenVault.read.mockRejectedValue(failures[0]);
+      httpClient.post.mockRejectedValue(failures[1]);
+      refreshTokenVault.clear.mockRejectedValue(failures[2]);
+      const adapter = createNativeAdapter();
+
+      await expect(adapter.logout()).resolves.toBeUndefined();
+
+      expect(warn.mock.calls.map(([, failure]) => failure)).toEqual(failures);
+    });
+
     it('logout posts an empty body when the vault holds no token', async () => {
       refreshTokenVault.read.mockResolvedValue(null);
       httpClient.post.mockResolvedValue(undefined);
@@ -712,7 +765,11 @@ describe('createAuthApiAdapter', () => {
 
       await adapter.logout();
 
-      expect(httpClient.post).toHaveBeenCalledWith('/auth/logout', {});
+      expect(httpClient.post).toHaveBeenCalledWith(
+        '/auth/logout',
+        {},
+        TIMED_REQUEST
+      );
       expect(refreshTokenVault.clear).toHaveBeenCalledOnce();
     });
 
@@ -725,7 +782,7 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/refresh',
         { refreshToken: 'stored-rt' },
-        { skipAuth: true }
+        TIMED_REQUEST
       );
       expect(refreshTokenVault.write).toHaveBeenCalledWith('new-rt');
     });

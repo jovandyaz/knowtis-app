@@ -63,6 +63,7 @@ function createGate() {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe.each([
@@ -203,9 +204,22 @@ describe('refreshSessionTokens with a refresh-token vault', () => {
     expect(post).toHaveBeenCalledWith(
       '/auth/refresh',
       { refreshToken: 'stored-rt' },
-      { skipAuth: true }
+      { skipAuth: true, signal: expect.any(AbortSignal) }
     );
     expect(tokenStorage.setAccessToken).toHaveBeenCalledWith('new-access');
+  });
+
+  it('stops waiting for the server after 30 seconds', async () => {
+    vi.stubGlobal('navigator', {});
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const { client, post } = rotatingHttpClient();
+
+    await refreshSessionTokens(client, createTokenStorage(), createVault());
+
+    expect(timeout).toHaveBeenCalledWith(30_000);
+    expect(post.mock.calls[0][2]).toMatchObject({
+      signal: timeout.mock.results[0]?.value,
+    });
   });
 
   it('writes the rotated token before resolving', async () => {

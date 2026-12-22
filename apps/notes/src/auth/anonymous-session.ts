@@ -9,6 +9,7 @@ import {
   httpClient,
   markSessionOwnerChange,
   refreshSessionTokens,
+  sessionRequestOptions,
   withSameSessionOwner,
   writeRefreshToken,
   type RefreshFailure,
@@ -68,7 +69,7 @@ export async function createAnonymousSession(
   const response = await httpClient.post<AnonymousSessionResponse>(
     '/auth/anonymous',
     legacyToken ? { anonymousToken: legacyToken } : {},
-    { skipAuth: true }
+    sessionRequestOptions()
   );
   if (refreshTokenVault) {
     await writeRefreshToken(refreshTokenVault, response.refreshToken);
