@@ -6,7 +6,8 @@ function readClaims(token: string): Record<string, unknown> | null {
     }
 
     const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const payload: unknown = JSON.parse(atob(base64));
+    const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    const payload: unknown = JSON.parse(new TextDecoder().decode(bytes));
 
     return typeof payload === 'object' && payload !== null
       ? { ...payload }

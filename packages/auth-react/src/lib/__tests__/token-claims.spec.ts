@@ -23,6 +23,12 @@ describe('parseTokenSubject', () => {
     expect(parseTokenSubject(token)).toBe('user-1');
   });
 
+  it('reads a subject outside ASCII', () => {
+    const payload = Buffer.from('{"sub":"josé-名前"}').toString('base64url');
+
+    expect(parseTokenSubject(`header.${payload}.signature`)).toBe('josé-名前');
+  });
+
   it.each([
     ['a token without a subject', createJwt({ exp: 1 })],
     ['a subject that is not text', createJwt({ sub: 7 })],
