@@ -5,6 +5,7 @@ import {
   useAuthStore,
   useTokenStorage,
 } from '../provider/auth-provider';
+import type { TokenStorage } from '../storage/token-storage';
 import type { AuthStoreInstance } from '../store/auth.store';
 import type { AuthState } from '../store/auth.store.types';
 import type { AuthApiAdapter } from '../types';
@@ -30,13 +31,16 @@ function selectRegisteredUserId({
 }
 
 /**
- * Rejects only while the user it refreshes for is still signed in: a failure
- * that arrives later says nothing about the session that replaced theirs.
+ * Rejects only while the session it refreshes is still the current one: once
+ * the user changed or a new token arrived, a late failure says nothing about
+ * the session that replaced it.
  */
-async function refreshForCurrentUser(
+async function refreshCurrentSession(
   api: AuthApiAdapter,
-  store: AuthStoreInstance
+  store: AuthStoreInstance,
+  tokenStorage: TokenStorage
 ): Promise<void> {
+  const token = tokenStorage.getAccessToken();
   const userId = selectRegisteredUserId(store.getState());
   let userChanged = false;
   const unsubscribe = store.subscribe((state) => {
@@ -46,7 +50,9 @@ async function refreshForCurrentUser(
   try {
     await api.refreshToken();
   } catch (error) {
-    if (!userChanged) {
+    const latestToken = tokenStorage.getAccessToken();
+    const receivedNewToken = latestToken !== null && latestToken !== token;
+    if (!userChanged && !receivedNewToken) {
       throw error;
     }
   } finally {
@@ -114,7 +120,11 @@ export function useSessionManager(
 
     let cancelled = false;
 
-    refreshForCurrentUser(apiRef.current, storeRef.current)
+    refreshCurrentSession(
+      apiRef.current,
+      storeRef.current,
+      tokenStorageRef.current
+    )
       .then(() => {
         // A store write persists the whole state, so a needless one could
         // overwrite the login another tab stored meanwhile.
@@ -156,11 +166,13 @@ export function useSessionManager(
       );
 
       return setTimeout(() => {
-        refreshForCurrentUser(api, store).catch((error: unknown) => {
-          if (isTerminalRef.current(error)) {
-            store.getState().logout();
+        refreshCurrentSession(api, store, tokenStorage).catch(
+          (error: unknown) => {
+            if (isTerminalRef.current(error)) {
+              store.getState().logout();
+            }
           }
-        });
+        );
       }, delay);
     }
 
@@ -198,11 +210,13 @@ export function useSessionManager(
         expiresAt !== null && expiresAt - Date.now() < refreshMarginRef.current;
 
       if (tokenMissing || tokenExpiringSoon) {
-        refreshForCurrentUser(api, store).catch((error: unknown) => {
-          if (isTerminalRef.current(error)) {
-            store.getState().logout();
+        refreshCurrentSession(api, store, tokenStorage).catch(
+          (error: unknown) => {
+            if (isTerminalRef.current(error)) {
+              store.getState().logout();
+            }
           }
-        });
+        );
       }
     }
 

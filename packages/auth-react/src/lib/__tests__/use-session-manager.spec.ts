@@ -480,6 +480,29 @@ describe('useSessionManager', () => {
           expect(session.tokenStorage.hasTokens()).toBe(true);
         });
 
+        it('keeps the account signed in when it signed in again without a sign-out', async () => {
+          const { refreshToken, fail } = deferredRefresh();
+          const session = setup({ refreshToken });
+          await startRefresh(session);
+
+          signIn(session, accountA);
+          await fail();
+
+          expect(session.store.getState().user).toEqual(accountA);
+          expect(session.tokenStorage.hasTokens()).toBe(true);
+        });
+
+        it('signs the account out when its token was only cleared meanwhile', async () => {
+          const { refreshToken, fail } = deferredRefresh();
+          const session = setup({ refreshToken });
+          await startRefresh(session);
+
+          act(() => session.tokenStorage.clearTokens());
+          await fail();
+
+          expect(session.store.getState().user).toBeNull();
+        });
+
         it('does not overwrite the login another tab stored after the sign-out', async () => {
           const { refreshToken, fail } = deferredRefresh();
           const session = setup({ refreshToken });
