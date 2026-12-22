@@ -94,7 +94,7 @@ export class DrizzleSessionRepository implements SessionRepository {
     data: RotateSessionData
   ): Promise<Result<RotationOutcome, AuthDomainError>> {
     try {
-      return ok(await this.db.transaction((tx) => this.rotateIn(tx, data)));
+      return ok(await this.lockingTransaction((tx) => this.rotateIn(tx, data)));
     } catch (error) {
       this.logger.error({
         operation: 'rotateSession',
@@ -110,7 +110,7 @@ export class DrizzleSessionRepository implements SessionRepository {
   }
 
   async deleteByFamilyId(familyId: string): Promise<boolean> {
-    return this.db.transaction(async (tx) => {
+    return this.lockingTransaction(async (tx) => {
       await this.lockFamily(tx, familyId);
       const deleted = await tx
         .delete(sessions)
@@ -121,7 +121,7 @@ export class DrizzleSessionRepository implements SessionRepository {
   }
 
   async deleteAllByUserId(userId: string): Promise<void> {
-    await this.db.transaction(async (tx) => {
+    await this.lockingTransaction(async (tx) => {
       await this.lockOutRotations(tx, userId);
       await tx.delete(sessions).where(eq(sessions.userId, userId));
     });
@@ -131,7 +131,7 @@ export class DrizzleSessionRepository implements SessionRepository {
     userId: string,
     familyId: string
   ): Promise<void> {
-    await this.db.transaction(async (tx) => {
+    await this.lockingTransaction(async (tx) => {
       await this.lockOutRotations(tx, userId);
       await tx
         .delete(sessions)
@@ -143,6 +143,16 @@ export class DrizzleSessionRepository implements SessionRepository {
 
   async deleteExpired(now: Date): Promise<void> {
     await this.db.delete(sessions).where(lt(sessions.expiresAt, now));
+  }
+
+  /** A request that waits on a lock holds a pooled connection, so it gives up instead of starving the pool. */
+  private lockingTransaction<T>(
+    work: (tx: Transaction) => Promise<T>
+  ): Promise<T> {
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`set local lock_timeout = '5s'`);
+      return work(tx);
+    });
   }
 
   private async rotateIn(

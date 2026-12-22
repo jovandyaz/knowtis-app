@@ -1,6 +1,8 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
 import { AuthErrorCodes } from '@jovandyaz/auth/server';
 import { Logger } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { eq, inArray } from 'drizzle-orm';
 import {
@@ -14,6 +16,7 @@ import {
 } from 'vitest';
 
 import { validateEnv } from '../../../../config/env.config';
+import { databaseDiagnostics } from '../../../../core/errors/database-diagnostics';
 import {
   DATABASE_CONNECTION,
   DatabaseModule,
@@ -23,6 +26,7 @@ import {
 } from '../../../../database';
 import { isUniqueViolation } from '../../../../database/unique-violation';
 import { DB_AVAILABLE } from '../../../../test-support/database';
+import { LockStage } from '../../../../test-support/lock-stage';
 import { DrizzleSessionRepository } from './drizzle-session.repository';
 
 const DB_USER_ID = '00000000-0000-4000-8000-000000000161';
@@ -37,6 +41,10 @@ const SECRET_IP_ADDRESS = '203.0.113.77';
 const SESSION_EXPIRES_AT = new Date('2099-01-01T00:00:00.000Z');
 const REFRESH_TOKEN_HASH_INDEX = 'sessions_refresh_token_hash_idx';
 const COLLIDING_HASH = 'colliding-refresh-token-hash';
+const LOCK_NOT_AVAILABLE = '55P03';
+const HANG_AFTER_MS = 8_000;
+
+const sqlStateOf = (error: unknown) => databaseDiagnostics(error).sqlState;
 
 describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
   let moduleRef: TestingModule;
@@ -329,6 +337,62 @@ describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
     expect(JSON.stringify(log.mock.calls)).toContain(REFRESH_TOKEN_HASH_INDEX);
     expect(JSON.stringify(log.mock.calls)).not.toContain(COLLIDING_HASH);
   });
+
+  it(
+    'gives up on a lock nobody releases instead of holding its connection',
+    async () => {
+      vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      await insertSessionRow('presented-hash');
+      const stage = new LockStage(
+        moduleRef.get(ConfigService).getOrThrow<string>('DATABASE_URL')
+      );
+      const lock = await stage.hold(async (tx) => {
+        await tx`SELECT id FROM users WHERE id = ${DB_USER_ID} FOR UPDATE`;
+        await tx`SELECT pg_advisory_xact_lock(hashtextextended(${CURRENT_FAMILY_ID}, 0))`;
+      });
+
+      try {
+        const answers = await Promise.all(
+          [
+            repo
+              .rotate({
+                presentedTokenHash: 'presented-hash',
+                graceMs: 30_000,
+                recoverUnconfirmed: false,
+                successor: {
+                  userId: DB_USER_ID,
+                  familyId: CURRENT_FAMILY_ID,
+                  refreshTokenHash: 'successor-hash',
+                  expiresAt: SESSION_EXPIRES_AT,
+                },
+              })
+              .then((rotation) => rotation._unsafeUnwrapErr().code),
+            repo.deleteByFamilyId(CURRENT_FAMILY_ID).catch(sqlStateOf),
+            repo.deleteAllByUserId(DB_USER_ID).catch(sqlStateOf),
+            repo
+              .deleteAllByUserIdExceptFamily(DB_USER_ID, STALE_FAMILY_ID)
+              .catch(sqlStateOf),
+          ].map((answer) =>
+            Promise.race([answer, delay(HANG_AFTER_MS, 'still waiting')])
+          )
+        );
+
+        expect(answers).toEqual([
+          AuthErrorCodes.INTERNAL_ERROR,
+          LOCK_NOT_AVAILABLE,
+          LOCK_NOT_AVAILABLE,
+          LOCK_NOT_AVAILABLE,
+        ]);
+      } finally {
+        await lock.release();
+        await stage.close();
+      }
+      expect(await repo.findByRefreshTokenHash('presented-hash')).toMatchObject(
+        { rotatedAt: null }
+      );
+    },
+    2 * HANG_AFTER_MS
+  );
 
   describe('a session the database rejects', () => {
     const createForMissingUser = () =>
