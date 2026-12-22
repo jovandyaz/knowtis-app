@@ -539,7 +539,7 @@ Full reference: [AUTH.md](./AUTH.md).
 
 Login and register (`apps/api/src/modules/auth/auth-session.controller.ts`) return `{ user, tokens: { accessToken } }` in the body and set the refresh token as an HttpOnly cookie scoped to `path=/api/v1/auth` — `rid` for the notes app, `rid_bo` for the backoffice (`modules/auth/utils/cookie.utils.ts`), so the two frontends never share a session. Requests carry `Authorization: Bearer <accessToken>`. `POST /api/v1/auth/refresh` reads the cookie, rotates the session, sets a new cookie, and returns `{ accessToken }`. `GET /api/v1/auth/me` returns `{ user: req.user }` straight from the JWT guard (`auth-account.controller.ts`).
 
-On the client, `libs/api-client/src/lib/session-refresh.ts` makes refresh single-flight within a tab and serializes it across tabs with the Web Lock `knowtis-auth-refresh`, so a rotating refresh token is never consumed twice. There is no request queue; a 401 triggers one refresh and the failed request is retried.
+On the client, `libs/api-client/src/lib/session-refresh.ts` runs refresh, login, register, logout and guest creation one at a time: in a queue within the tab, and across tabs with the Web Lock `knowtis-auth-refresh`. A rotating refresh token is therefore never consumed twice, and no operation overwrites a newer session. Refreshes that overlap in a tab share one request. A 401 triggers one refresh, then the failed request is retried. Detail: [AUTH.md, Session ownership](./AUTH.md#session-ownership).
 
 ---
 
