@@ -63,15 +63,17 @@ export function errorMessage(error: unknown, redact: boolean): string {
 }
 
 // A call that fails inside a 200 stream still ends the step normally for the SDK.
-// `other` is a failure only after an error: a provider also uses it for reasons it
-// cannot map. After an error the model got past, the step closes with its reason.
+// `other` is a failure after an error, or with no raw reason: the SDK closes a stream
+// that lost its finish part that way. A reason it cannot map keeps its raw one.
 function endedByProviderError(
   finishReason: string | null,
+  rawFinishReason: string | undefined,
   streamError: unknown
 ): boolean {
   return (
     FAILED_FINISH_REASONS.has(finishReason) ||
-    (finishReason === FINISH_REASON_OTHER && streamError !== undefined)
+    (finishReason === FINISH_REASON_OTHER &&
+      (streamError !== undefined || rawFinishReason === undefined))
   );
 }
 
@@ -235,6 +237,7 @@ export async function* runStepCall(
   let lastPartAt = callStartedAt;
 
   let streamError: unknown;
+  let rawFinishReason: string | undefined;
   const invalidToolCalls = new Set<string>();
   let toolChoiceViolation: ToolChoiceViolationError | undefined;
   let result;
@@ -393,6 +396,7 @@ export async function* runStepCall(
         case 'finish':
           health.finishReason =
             toolChoiceViolation?.finishReason ?? part.finishReason;
+          rawFinishReason = part.rawFinishReason;
           break;
         default:
           break;
@@ -426,7 +430,9 @@ export async function* runStepCall(
     if (stalled) {
       return { kind: STEP_CALL_KIND.STALLED, health, callStartedAt };
     }
-    if (endedByProviderError(health.finishReason, streamError)) {
+    if (
+      endedByProviderError(health.finishReason, rawFinishReason, streamError)
+    ) {
       return {
         kind: STEP_CALL_KIND.ERRORED,
         cause: streamError ?? new Error('The provider cut the response short'),

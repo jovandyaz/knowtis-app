@@ -40,6 +40,7 @@ import {
   costRunsOut,
   nextInputTokens,
   segmentEndAfterToolStep,
+  tokensRunOut,
   type SegmentEnd,
   type SegmentState,
 } from './segment-close';
@@ -310,7 +311,7 @@ export async function* runAgentStepLoop(
         return undefined;
       }
       const state = segmentStateOn(candidate, completedSteps, 0);
-      if (segmentEnd === null && !costRunsOut(state)) {
+      if (segmentEnd === null && !tokensRunOut(state) && !costRunsOut(state)) {
         return candidate;
       }
       const cap = closingSynthesisCap(state, params.budgets.maxOutputTokens);

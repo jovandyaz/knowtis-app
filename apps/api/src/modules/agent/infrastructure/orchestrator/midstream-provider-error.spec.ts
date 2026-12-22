@@ -35,11 +35,12 @@ const PROVIDER_FAILURE = {
 function finish(
   unified: FinishReason,
   inputTokens = INPUT_TOKENS,
-  cache = { read: 0, write: 0 }
+  cache = { read: 0, write: 0 },
+  raw?: string
 ): StreamPart {
   return {
     type: 'finish',
-    finishReason: { unified, raw: undefined },
+    finishReason: { unified, raw },
     usage: {
       inputTokens: {
         total: inputTokens,
@@ -305,24 +306,30 @@ describe('a provider error sent inside a 200 stream', () => {
     }
   );
 
-  it('charges the failed call to the turn budget before a rescue', async () => {
-    const { run, served } = setup({
-      [MODEL]: [
-        [TOOL_CALL, finish('tool-calls')],
-        [PROVIDER_FAILURE, finish('error', 1_000_000)],
-      ],
-      [FALLBACK]: [FULL_ANSWER],
-    });
+  it.each([
+    { budget: 'USD', maxTurnTokens: 10_000_000, maxTurnCostUsd: 0.5 },
+    { budget: 'token', maxTurnTokens: 500_000, maxTurnCostUsd: 10 },
+  ])(
+    'charges the failed call to the $budget budget before a rescue',
+    async ({ maxTurnTokens, maxTurnCostUsd }) => {
+      const { run, served } = setup({
+        [MODEL]: [
+          [TOOL_CALL, finish('tool-calls')],
+          [PROVIDER_FAILURE, finish('error', 1_000_000)],
+        ],
+        [FALLBACK]: [FULL_ANSWER],
+      });
 
-    const events = await run({
-      maxTurnTokens: 10_000_000,
-      maxTurnCostUsd: 0.5,
-      pricing: { inputCostPerToken: 1e-6, outputCostPerToken: 1e-6 },
-    });
+      const events = await run({
+        maxTurnTokens,
+        maxTurnCostUsd,
+        pricing: { inputCostPerToken: 1e-6, outputCostPerToken: 1e-6 },
+      });
 
-    expect(served).toEqual([MODEL, MODEL]);
-    expect(events.at(-1)).toMatchObject({ type: 'error' });
-  });
+      expect(served).toEqual([MODEL, MODEL]);
+      expect(events.at(-1)).toMatchObject({ type: 'error' });
+    }
+  );
 
   it.each([
     { budget: 'USD', maxTurnTokens: 10_000_000, maxTurnCostUsd: 0.5 },
@@ -407,7 +414,7 @@ describe('a provider error sent inside a 200 stream', () => {
     ]);
   });
 
-  it.each<FinishReason>(['error', 'interrupted'])(
+  it.each<FinishReason>(['error', 'interrupted', 'other'])(
     'reports a step that ends as %s without an error part',
     async (closing) => {
       const { run, recordFailure } = setup({
@@ -422,9 +429,38 @@ describe('a provider error sent inside a 200 stream', () => {
     }
   );
 
+  it.each([
+    ['closes as other', [finish('other')]],
+    ['has no finish part', [{ type: 'text-start', id: 't1' } as const]],
+  ])('answers with the next model when a cut stream %s', async (_, cut) => {
+    const { run, served } = setup({
+      [MODEL]: [cut],
+      [FALLBACK]: [FULL_ANSWER],
+    });
+
+    const events = await run();
+
+    expect(served).toEqual([MODEL, FALLBACK]);
+    expect(textOf(events)).toBe(ANSWER);
+  });
+
+  it('reports partial text whose stream has no finish part', async () => {
+    const { run } = setup({ [MODEL]: [text(PARTIAL)] });
+
+    const events = await run();
+
+    expect(textOf(events)).toBe(PARTIAL);
+    expect(events.at(-1)).toMatchObject({ type: 'error' });
+  });
+
   it('completes a step whose provider gave a reason the SDK cannot map', async () => {
     const { run } = setup({
-      [MODEL]: [[...text(ANSWER), finish('other')]],
+      [MODEL]: [
+        [
+          ...text(ANSWER),
+          finish('other', INPUT_TOKENS, undefined, 'provider_specific'),
+        ],
+      ],
     });
 
     expect((await run()).at(-1)).toMatchObject({
