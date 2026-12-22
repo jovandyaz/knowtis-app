@@ -1,10 +1,36 @@
-import { parseTokenExpiry } from '../utils/token-expiry';
+import { parseTokenExpiry, parseTokenSubject } from '../utils/token-claims';
 
 function createJwt(payload: Record<string, unknown>): string {
   const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const body = btoa(JSON.stringify(payload));
+  const body = btoa(JSON.stringify(payload))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
   return `${header}.${body}.fake-signature`;
 }
+
+const BASE64URL_ONLY_PAYLOAD = { sub: 'user-1', email: 'a~~~>?@b.com' };
+
+describe('parseTokenSubject', () => {
+  it('names the user a token was issued to', () => {
+    expect(parseTokenSubject(createJwt({ sub: 'user-1' }))).toBe('user-1');
+  });
+
+  it('reads a payload whose encoding is only valid as base64url', () => {
+    const token = createJwt(BASE64URL_ONLY_PAYLOAD);
+
+    expect(token.split('.')[1]).toMatch(/[-_]/);
+    expect(parseTokenSubject(token)).toBe('user-1');
+  });
+
+  it.each([
+    ['a token without a subject', createJwt({ exp: 1 })],
+    ['a subject that is not text', createJwt({ sub: 7 })],
+    ['something that is no token', 'opaque'],
+  ])('names nobody for %s', (_label, token) => {
+    expect(parseTokenSubject(token)).toBeNull();
+  });
+});
 
 describe('parseTokenExpiry', () => {
   it('should extract exp claim and convert to milliseconds', () => {
