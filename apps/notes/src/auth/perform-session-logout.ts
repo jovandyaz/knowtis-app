@@ -29,11 +29,11 @@ async function signOut({
   redirect,
 }: PerformSessionLogoutDeps): Promise<void> {
   const { user } = authStore.getState();
-  authStore.getState().logout();
-  if (user?.isAnonymous) {
-    return;
-  }
   if (user) {
+    authStore.getState().logout();
+    if (user.isAnonymous) {
+      return;
+    }
     await authApi?.logout();
   }
   redirect?.();

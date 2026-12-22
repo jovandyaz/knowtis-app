@@ -103,6 +103,19 @@ describe('performSessionLogout', () => {
     expect(redirect).toHaveBeenCalledOnce();
   });
 
+  it('writes nothing over the login of another tab when nobody is signed in here', async () => {
+    const elsewhere = JSON.stringify({
+      state: { user: REGISTERED, isAuthenticated: true },
+      version: 0,
+    });
+    localStorage.setItem('test-auth', elsewhere);
+
+    await performSessionLogout({ authApi: { logout }, authStore, redirect });
+
+    expect(localStorage.getItem('test-auth')).toBe(elsewhere);
+    expect(redirect).toHaveBeenCalledOnce();
+  });
+
   it('leaves the server alone when another tab already logged out', async () => {
     authStore.getState().setUser(REGISTERED);
 
