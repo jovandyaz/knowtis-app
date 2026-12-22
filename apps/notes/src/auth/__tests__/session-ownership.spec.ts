@@ -749,15 +749,50 @@ describe('a login in another tab', () => {
     expect(sent).toEqual([]);
   });
 
-  it('keeps its cookie when this tab waited to boot', async () => {
+  it('opens a tab that waited to boot as that account', async () => {
+    replies['/auth/refresh'] = () => rotatedFor('user-2');
+
     await whileAnotherTabSignsIn(OTHER, () =>
       initAnonymousSession(tokenStorage, authStore)
     );
+    authStore.getState().setLoading(false);
 
-    expect(sent).toEqual([]);
-    expect(reloadApp).toHaveBeenCalledOnce();
+    expect(sentPaths()).toEqual(['/auth/refresh']);
+    expect(authStore.getState().user?.id).toBe('user-2');
     expect(persistedUserId()).toBe('user-2');
+    expect(tokenStorage.hasTokens()).toBe(true);
+    expect(reloadApp).not.toHaveBeenCalled();
   });
+
+  it('opens a tab that read storage just before it as that account', async () => {
+    signInElsewhere(OTHER);
+    replies['/auth/refresh'] = () => rotatedFor('user-2');
+
+    await initAnonymousSession(tokenStorage, authStore);
+
+    expect(sentPaths()).toEqual(['/auth/refresh']);
+    expect(authStore.getState().user?.id).toBe('user-2');
+  });
+
+  it.each([
+    ['still persisted', () => undefined],
+    ['overwritten by this tab', () => authStore.getState().setUser(GUEST)],
+  ])(
+    'keeps its cookie when a tab that shows a guest boots, %s',
+    async (_label, overwrite) => {
+      authStore.getState().setUser(GUEST);
+      signInElsewhere(OTHER);
+      overwrite();
+      replies['/auth/refresh'] = () => rotatedFor('user-2');
+      replies['/auth/me'] = () => profileOf(OTHER);
+
+      await initAnonymousSession(tokenStorage, authStore);
+
+      expect(sentPaths()).toEqual(['/auth/refresh', '/auth/me']);
+      expect(persistedUserId()).toBe('user-2');
+      expect(reloadApp).toHaveBeenCalledOnce();
+    }
+  );
 
   it('shares the guest that another tab created while this one waited to boot', async () => {
     await whileAnotherTabSignsIn(GUEST, () =>

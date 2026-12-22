@@ -22,8 +22,7 @@ import {
 } from './anonymous-identity';
 import { AUTH_STORAGE_KEY } from './constants';
 import { SessionExpiredError } from './init-auth';
-import { reloadApp } from './reload-app';
-import { followTokenOwner, watchOtherTabs } from './session-owner';
+import { adoptPersistedUser, followTokenOwner } from './session-owner';
 
 export interface AnonymousSessionResponse {
   user: { id: string; name: string; isAnonymous: boolean };
@@ -84,11 +83,11 @@ export async function initAnonymousSession(
   if (hasSession(tokenStorage, authStore)) {
     return;
   }
-  const isTakenByAnotherTab = watchOtherTabs();
   inflightBoot ??= withSessionLock(async (request) => {
     if (hasSession(tokenStorage, authStore)) {
       return;
     }
+    await adoptPersistedUser(authStore);
     const isRestored = await restoreStoredSession(
       tokenStorage,
       authStore,
@@ -96,10 +95,6 @@ export async function initAnonymousSession(
       refreshTokenVault
     );
     if (isRestored) {
-      return;
-    }
-    if (isTakenByAnotherTab()) {
-      reloadApp();
       return;
     }
     clearAnonymousSession();
@@ -126,9 +121,10 @@ export async function initAnonymousSession(
   return inflightBoot;
 }
 
-/** Resolves false when there is nothing to restore or the API refuses it. iOS
- *  can clear web storage while the Keychain keeps the token, so on native the
- *  token is worth trying without a marker. */
+/** Resolves false when there is nothing to restore or the API refuses it. A new
+ *  guest replaces the credential for good, so the stored one is tried first
+ *  whenever a user is known, and on native also without one: iOS can clear web
+ *  storage while the Keychain keeps the token. */
 async function restoreStoredSession(
   tokenStorage: TokenStorage,
   authStore: AuthStoreInstance,
@@ -136,7 +132,8 @@ async function restoreStoredSession(
   refreshTokenVault: RefreshTokenVault | undefined
 ): Promise<boolean> {
   const marker = readStoredMarker();
-  if (!marker && (!refreshTokenVault || wasPreviouslyRegistered())) {
+  const isUserKnown = marker !== null || authStore.getState().user !== null;
+  if (!isUserKnown && !refreshTokenVault) {
     return false;
   }
   try {

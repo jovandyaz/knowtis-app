@@ -34,15 +34,25 @@ function persistedUserId(): string | null {
   return typeof id === 'string' ? id : null;
 }
 
+/** Another tab can sign in after this one read the storage. With nobody on
+ *  screen yet, this tab opens as that user. */
+export async function adoptPersistedUser(
+  authStore: AuthStoreInstance
+): Promise<void> {
+  if (
+    !authStore.getState().user &&
+    readPersistedAuth(AUTH_STORAGE_KEY)?.isAuthenticated
+  ) {
+    await authStore.persist.rehydrate();
+  }
+}
+
 /** Call it before waiting for the session lock. Under the lock, the result tells
- *  whether another tab signed in meanwhile, so the credential is not this
+ *  whether another tab changed the user meanwhile, so the credential is not this
  *  tab's to replace or to end: the owner counter of the lock sees one tab only. */
 export function watchOtherTabs(): () => boolean {
   const before = persistedUserId();
-  return () => {
-    const persisted = persistedUserId();
-    return persisted !== null && persisted !== before;
-  };
+  return () => persistedUserId() !== before;
 }
 
 /** The refresh that opened the token worked, so no answer here, not even a 4xx,
