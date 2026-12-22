@@ -6,9 +6,12 @@ const plugin = vi.hoisted(() => ({
   remove: vi.fn(),
 }));
 
+const preferences = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn() }));
+
 vi.mock('capacitor-secure-storage-plugin', () => ({
   SecureStoragePlugin: plugin,
 }));
+vi.mock('@capacitor/preferences', () => ({ Preferences: preferences }));
 
 const fetchMock = vi.fn();
 
@@ -47,6 +50,7 @@ describe('auth setup per platform', () => {
     });
     plugin.get.mockResolvedValue({ value: 'stored-rt' });
     plugin.set.mockResolvedValue({ value: true });
+    preferences.get.mockResolvedValue({ value: null });
   });
 
   afterEach(() => {
@@ -57,7 +61,7 @@ describe('auth setup per platform', () => {
   });
 
   it('identifies the iOS app and refreshes with the token from the Keychain', async () => {
-    localStorage.setItem('knowtis-launched', '1');
+    preferences.get.mockResolvedValue({ value: '1' });
     const { authApi } = await loadSetupOn('ios');
 
     await authApi.refreshToken();
@@ -104,6 +108,7 @@ describe('auth setup per platform', () => {
       expect(request.body).toEqual({});
       expect(plugin.get).not.toHaveBeenCalled();
       expect(plugin.set).not.toHaveBeenCalled();
+      expect(preferences.get).not.toHaveBeenCalled();
     }
   );
 });

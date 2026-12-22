@@ -657,6 +657,7 @@ describe('createAuthApiAdapter', () => {
     it.each(['login', 'register'] as const)(
       '%s writes the refresh token from the body to the vault',
       async (action) => {
+        refreshTokenVault.read.mockResolvedValue(null);
         httpClient.post.mockResolvedValue(AUTH_RESPONSE);
         const adapter = createNativeAdapter();
 
@@ -674,6 +675,7 @@ describe('createAuthApiAdapter', () => {
     it.each(['login', 'register'] as const)(
       '%s refuses a response that carries no refresh token',
       async (action) => {
+        refreshTokenVault.read.mockResolvedValue(null);
         httpClient.post.mockResolvedValue({
           user: AUTH_RESPONSE.user,
           tokens: { accessToken: 'at' },

@@ -1,6 +1,7 @@
 import {
   readPersistedAuth,
   type AuthStoreInstance,
+  type AuthUserProfile,
   type TokenStorage,
 } from '@jovandyaz/auth-react';
 
@@ -12,6 +13,7 @@ import {
   sessionRequestOptions,
   withSameSessionOwner,
   writeRefreshToken,
+  type IHttpClient,
   type RefreshFailure,
   type RefreshTokenVault,
 } from '@knowtis/api-client';
@@ -81,8 +83,23 @@ export async function createAnonymousSession(
   return response;
 }
 
-/** Restores or creates an anonymous session; throws SessionExpiredError if the
- *  persisted snapshot was a registered user (avoids silent demotion). */
+/** Whose session `accessToken` opened. A 401 here starts no refresh, so it can
+ *  run under the session lock. */
+export async function fetchSessionUser(
+  client: IHttpClient,
+  accessToken: string
+): Promise<AuthUserProfile> {
+  const { user } = await client.get<{ user: AuthUserProfile }>('/auth/me', {
+    ...sessionRequestOptions(),
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  return user;
+}
+
+/** Restores the stored session or creates an anonymous one. The restored one is
+ *  registered when a native app finds an account's token in its vault. Throws
+ *  SessionExpiredError if the persisted snapshot was a registered user (avoids
+ *  silent demotion). */
 export async function initAnonymousSession(
   tokenStorage: TokenStorage,
   authStore: AuthStoreInstance,
@@ -94,31 +111,19 @@ export async function initAnonymousSession(
     return;
   }
 
-  const stored = readStoredMarker();
-  if (stored) {
-    const legacyToken = stored.legacyAccessToken;
-    const outcome = legacyToken
-      ? await migrateLegacySession(
-          legacyToken,
-          tokenStorage,
-          authStore,
-          refreshTokenVault
-        )
-      : await restoreSessionViaRefresh(
-          stored,
-          tokenStorage,
-          authStore,
-          refreshTokenVault
-        );
-    if (outcome === 'restored') {
-      return;
-    }
-    if (outcome === 'unavailable') {
-      authStore.getState().setLoading(false);
-      return;
-    }
-    safeLocalStorage.removeItem(ANON_STORAGE_KEY);
+  const outcome = await restoreStoredSession(
+    tokenStorage,
+    authStore,
+    refreshTokenVault
+  );
+  if (outcome === 'restored') {
+    return;
   }
+  if (outcome === 'unavailable') {
+    authStore.getState().setLoading(false);
+    return;
+  }
+  safeLocalStorage.removeItem(ANON_STORAGE_KEY);
 
   const latest = authStore.getState();
   if (latest.isAuthenticated && !latest.user?.isAnonymous) {
@@ -137,6 +142,34 @@ export async function initAnonymousSession(
     console.warn('[AnonymousSession] Failed to create session:', error);
     authStore.getState().setLoading(false);
   }
+}
+
+async function restoreStoredSession(
+  tokenStorage: TokenStorage,
+  authStore: AuthStoreInstance,
+  refreshTokenVault: RefreshTokenVault | undefined
+): Promise<RestoreOutcome> {
+  const marker = readStoredMarker();
+  if (marker?.legacyAccessToken) {
+    return migrateLegacySession(
+      marker.legacyAccessToken,
+      tokenStorage,
+      authStore,
+      refreshTokenVault
+    );
+  }
+  if (marker) {
+    return restoreSessionViaRefresh(
+      marker,
+      tokenStorage,
+      authStore,
+      refreshTokenVault
+    );
+  }
+  if (refreshTokenVault && !wasPreviouslyRegistered()) {
+    return restoreSessionFromVault(tokenStorage, authStore, refreshTokenVault);
+  }
+  return 'rejected';
 }
 
 async function migrateLegacySession(
@@ -177,6 +210,42 @@ async function restoreSessionViaRefresh(
   } catch (error) {
     console.warn('[AnonymousSession] Session refresh failed:', error);
     return classifyRefreshFailure(error);
+  }
+}
+
+/** iOS can clear web storage while the Keychain keeps the token, so only the API
+ *  knows whose session it is. Once the refresh worked the credential is good,
+ *  and a profile that cannot be read says nothing against it. */
+async function restoreSessionFromVault(
+  tokenStorage: TokenStorage,
+  authStore: AuthStoreInstance,
+  refreshTokenVault: RefreshTokenVault
+): Promise<RestoreOutcome> {
+  let accessToken: string;
+  try {
+    ({ accessToken } = await refreshSessionTokens(
+      httpClient,
+      tokenStorage,
+      refreshTokenVault
+    ));
+  } catch (error) {
+    console.warn('[AnonymousSession] No session restored:', error);
+    return classifyRefreshFailure(error);
+  }
+  try {
+    const user = await fetchSessionUser(httpClient, accessToken);
+    const current = authStore.getState().user;
+    if (current && !current.isAnonymous) {
+      return 'restored';
+    }
+    authStore.getState().setUser(user);
+    if (user.isAnonymous) {
+      persistAnonymousMarker(user.id);
+    }
+    return 'restored';
+  } catch (error) {
+    console.warn('[AnonymousSession] Restored session not readable:', error);
+    return 'unavailable';
   }
 }
 

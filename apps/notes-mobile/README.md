@@ -25,7 +25,7 @@ The bundle's env lives in this project. `.env.mobile` sets every public `VITE_*`
 
 The app keeps Capacitor's default iOS origin, `capacitor://localhost`, and the browser's `fetch`. The API recognises the iOS app by that exact `Origin` together with `Knowtis-Client: ios`, so do not set `server.url`, `server.hostname`, `server.iosScheme` or `CapacitorHttp` here.
 
-Keychain items outlive an uninstall, so the app clears its refresh token on the first launch after an install (`apps/notes/src/native/first-launch-vault.ts`).
+Keychain items outlive an uninstall, so the app clears its refresh token on the first launch after an install (`apps/notes/src/native/first-launch-vault.ts`). The marker of that first launch lives in `UserDefaults` through `@capacitor/preferences`, because iOS can clear the web view's storage while the app is still installed. When that happens the app signs back in from the Keychain token, as a guest or as an account.
 
 ## Install on your iPhone (free Personal Team)
 

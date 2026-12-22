@@ -68,6 +68,9 @@ importers:
       '@capacitor/keyboard':
         specifier: 9.0.0
         version: 9.0.0(@capacitor/core@9.2.0)
+      '@capacitor/preferences':
+        specifier: 9.0.2
+        version: 9.0.2(@capacitor/core@9.2.0)
       '@casl/ability':
         specifier: ^6.8.0
         version: 6.8.1
@@ -2141,6 +2144,11 @@ packages:
 
   '@capacitor/keyboard@9.0.0':
     resolution: {integrity: sha512-A/JPuJgqAlBVvcN6e/xVcblVMmzq7GWyPE3/bd4SrnpOs9w+M22MHPV0qMuv61+xQRLcm17bQDWh0rXShvnpTw==}
+    peerDependencies:
+      '@capacitor/core': '>=9.0.0'
+
+  '@capacitor/preferences@9.0.2':
+    resolution: {integrity: sha512-erygUSk9qOgDEmaKlxPGCtKjbVDnaO+EOBeNJCIycS5ohGKMipMz2pfCqPNQwqFT+DUVMVIZU11nq9t/h+k9pQ==}
     peerDependencies:
       '@capacitor/core': '>=9.0.0'
 
@@ -18623,6 +18631,10 @@ snapshots:
       '@capacitor/core': 9.2.0
 
   '@capacitor/keyboard@9.0.0(@capacitor/core@9.2.0)':
+    dependencies:
+      '@capacitor/core': 9.2.0
+
+  '@capacitor/preferences@9.0.2(@capacitor/core@9.2.0)':
     dependencies:
       '@capacitor/core': 9.2.0
 

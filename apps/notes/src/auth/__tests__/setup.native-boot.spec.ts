@@ -1,0 +1,254 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { ANON_STORAGE_KEY } from '../constants';
+
+const KEYCHAIN_KEY = 'knowtis.refresh_token';
+const LAUNCH_KEY = 'knowtis-launched';
+
+const device = vi.hoisted(() => ({
+  keychain: new Map<string, string>(),
+  preferences: new Map<string, string>(),
+}));
+
+vi.mock('@capacitor/core', () => ({
+  Capacitor: { isNativePlatform: () => true, getPlatform: () => 'ios' },
+}));
+vi.mock('@capacitor/preferences', () => ({
+  Preferences: {
+    get: async ({ key }: { key: string }) => ({
+      value: device.preferences.get(key) ?? null,
+    }),
+    set: async ({ key, value }: { key: string; value: string }) => {
+      device.preferences.set(key, value);
+    },
+  },
+}));
+vi.mock('capacitor-secure-storage-plugin', () => {
+  function existing(key: string): string {
+    const value = device.keychain.get(key);
+    if (value === undefined) {
+      throw new Error('Item with given key does not exist');
+    }
+    return value;
+  }
+  return {
+    SecureStoragePlugin: {
+      get: async ({ key }: { key: string }) => ({ value: existing(key) }),
+      set: async ({ key, value }: { key: string; value: string }) => {
+        device.keychain.set(key, value);
+      },
+      remove: async ({ key }: { key: string }) => {
+        existing(key);
+        device.keychain.delete(key);
+      },
+    },
+  };
+});
+
+const GUEST = {
+  id: 'guest-1',
+  email: 'anon-1@anonymous.knowtis.local',
+  name: 'Guest',
+  avatarUrl: null,
+  isAnonymous: true,
+};
+const REGISTERED = {
+  id: 'user-1',
+  email: 'jane@knowtis.app',
+  name: 'Jane',
+  avatarUrl: null,
+  isAnonymous: false,
+};
+const CREDENTIALS = { email: 'jane@knowtis.app', password: 'pass' };
+
+let replies: Record<string, { status: number; body: unknown }>;
+let sent: { path: string; body: unknown; authorization: string | undefined }[];
+
+function sentPaths(): string[] {
+  return sent.map(({ path }) => path);
+}
+
+function launchApp() {
+  vi.resetModules();
+  return import('../setup');
+}
+
+function markedGuest(): string | undefined {
+  const marker = localStorage.getItem(ANON_STORAGE_KEY);
+  return marker ? JSON.parse(marker).userId : undefined;
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  device.keychain.clear();
+  device.preferences.clear();
+  sent = [];
+  replies = {
+    '/auth/refresh': {
+      status: 200,
+      body: { accessToken: 'rotated-at', refreshToken: 'rotated-rt' },
+    },
+    '/auth/me': { status: 200, body: { user: GUEST } },
+    '/auth/anonymous': {
+      status: 201,
+      body: {
+        user: { id: 'guest-2', name: 'Guest', isAnonymous: true },
+        accessToken: 'guest-at',
+        refreshToken: 'guest-rt',
+      },
+    },
+    '/auth/login': {
+      status: 200,
+      body: {
+        user: REGISTERED,
+        tokens: { accessToken: 'login-at', refreshToken: 'login-rt' },
+      },
+    },
+  };
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname.replace('/api/v1', '');
+    const headers = init.headers as Record<string, string>;
+    sent.push({
+      path,
+      body: init.body ? JSON.parse(init.body as string) : undefined,
+      authorization: headers['Authorization'],
+    });
+    const { status, body } = replies[path];
+    return new Response(JSON.stringify(body), { status });
+  });
+});
+
+afterEach(() => {
+  localStorage.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('opening the iOS app after iOS cleared web storage', () => {
+  beforeEach(() => {
+    device.preferences.set(LAUNCH_KEY, '1');
+    device.keychain.set(KEYCHAIN_KEY, 'stored-rt');
+  });
+
+  it('restores the same guest', async () => {
+    const { authStore, initAuth, tokenStorage } = await launchApp();
+
+    await initAuth();
+
+    expect(sent).toEqual([
+      expect.objectContaining({
+        path: '/auth/refresh',
+        body: { refreshToken: 'stored-rt' },
+      }),
+      expect.objectContaining({
+        path: '/auth/me',
+        authorization: 'Bearer rotated-at',
+      }),
+    ]);
+    expect(authStore.getState().user).toEqual(GUEST);
+    expect(markedGuest()).toBe('guest-1');
+    expect(tokenStorage.getAccessToken()).toBe('rotated-at');
+    expect(device.keychain.get(KEYCHAIN_KEY)).toBe('rotated-rt');
+  });
+
+  it('restores a registered user', async () => {
+    replies['/auth/me'].body = { user: REGISTERED };
+    const { authStore, initAuth } = await launchApp();
+
+    await initAuth();
+
+    expect(authStore.getState().user).toEqual(REGISTERED);
+    expect(authStore.getState().isAuthenticated).toBe(true);
+    expect(markedGuest()).toBeUndefined();
+    expect(sentPaths()).toEqual(['/auth/refresh', '/auth/me']);
+  });
+
+  it.each([
+    ['the refresh', '/auth/refresh'],
+    ['the profile', '/auth/me'],
+  ])(
+    'creates no guest and keeps the Keychain token when %s cannot be reached',
+    async (_label, path) => {
+      replies[path] = { status: 503, body: {} };
+      const { authStore, initAuth } = await launchApp();
+
+      await initAuth();
+
+      expect(sentPaths()).not.toContain('/auth/anonymous');
+      expect(authStore.getState().user).toBeNull();
+      expect(authStore.getState().isLoading).toBe(false);
+      expect(device.keychain.has(KEYCHAIN_KEY)).toBe(true);
+    }
+  );
+
+  it('creates no guest over a session whose profile the API refuses', async () => {
+    replies['/auth/me'] = { status: 401, body: {} };
+    const { initAuth } = await launchApp();
+
+    await initAuth();
+
+    expect(sentPaths()).not.toContain('/auth/anonymous');
+    expect(device.keychain.get(KEYCHAIN_KEY)).toBe('rotated-rt');
+  });
+
+  it('starts a new guest once the API rejects the stored token', async () => {
+    replies['/auth/refresh'] = {
+      status: 401,
+      body: { code: 'TOKEN_REUSE_DETECTED' },
+    };
+    const { authStore, initAuth } = await launchApp();
+
+    await initAuth();
+
+    expect(authStore.getState().user?.id).toBe('guest-2');
+    expect(device.keychain.get(KEYCHAIN_KEY)).toBe('guest-rt');
+  });
+
+  it('moves the notes of a guest who logs in after a boot that failed', async () => {
+    replies['/auth/refresh'].status = 503;
+    const { authApi, initAuth } = await launchApp();
+    await initAuth();
+    replies['/auth/refresh'].status = 200;
+    sent = [];
+
+    await authApi.login(CREDENTIALS);
+
+    expect(sentPaths()).toEqual(['/auth/refresh', '/auth/me', '/auth/login']);
+    expect(sent[2].body).toEqual({
+      ...CREDENTIALS,
+      anonymousUserId: 'guest-1',
+      anonymousToken: 'rotated-at',
+    });
+    expect(device.keychain.get(KEYCHAIN_KEY)).toBe('login-rt');
+  });
+
+  it('claims no guest when the stored session belongs to an account', async () => {
+    replies['/auth/me'].body = { user: REGISTERED };
+    const { authApi, authStore } = await launchApp();
+
+    await authApi.login(CREDENTIALS);
+
+    expect(sent.at(-1)?.body).toEqual(CREDENTIALS);
+    expect(authStore.getState().user).toBeNull();
+  });
+});
+
+describe('opening the iOS app for the first time', () => {
+  it.each([
+    ['after a reinstall that left a token in the Keychain', 'previous-rt'],
+    ['on a new device', undefined],
+  ])('creates a guest %s', async (_label, leftover) => {
+    if (leftover) {
+      device.keychain.set(KEYCHAIN_KEY, leftover);
+    }
+    const { authStore, initAuth } = await launchApp();
+
+    await initAuth();
+
+    expect(sentPaths()).toEqual(['/auth/anonymous']);
+    expect(authStore.getState().user?.id).toBe('guest-2');
+    expect(device.keychain.get(KEYCHAIN_KEY)).toBe('guest-rt');
+    expect(device.preferences.has(LAUNCH_KEY)).toBe(true);
+  });
+});

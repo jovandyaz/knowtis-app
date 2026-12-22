@@ -245,6 +245,7 @@ describe.each([
   });
 
   it('keeps the token of a login that races a refresh', async () => {
+    authStore.getState().setUser(REGISTERED);
     const vault = createStatefulVault('stored-rt');
     const adapter = createAdapter(vault);
     const gate = createGate();
@@ -316,6 +317,25 @@ describe.each([
     expect(authStore.getState().user?.id).toBe('guest-2');
   });
 
+  it('keeps the user of a login that finished while the boot read the old profile', async () => {
+    const gate = createGate();
+    replies['/auth/me'] = () =>
+      gate.opened.then(() => ({ status: 200, body: { user: GUEST } }));
+
+    const boot = initAnonymousSession(
+      tokenStorage,
+      authStore,
+      createStatefulVault('stored-rt')
+    );
+    await vi.waitFor(() => expect(sentPaths()).toContain('/auth/me'));
+    authStore.getState().setUser(REGISTERED);
+    gate.open();
+    await boot;
+
+    expect(authStore.getState().user?.id).toBe('user-1');
+    expect(getAnonymousUserId()).toBeNull();
+  });
+
   it('finishes a boot that exchanges a legacy guest marker', async () => {
     localStorage.setItem(
       ANON_STORAGE_KEY,
@@ -359,6 +379,7 @@ describe('a server that never answers', () => {
   it.each(['login', 'register'] as const)(
     'fails a %s that times out and frees the next operation',
     async (action) => {
+      authStore.getState().setUser(REGISTERED);
       const expireRequest = stubTimeouts();
       const vault = createStatefulVault('stored-rt');
       const adapter = createAdapter(vault);
@@ -547,6 +568,8 @@ describe('a guest whose login the API refuses', () => {
       'no notes were waiting',
       () => {
         localStorage.clear();
+        authStore.getState().logout();
+        vault = createStatefulVault(null);
         replies['/auth/register'] = () => UNAVAILABLE;
       },
     ],

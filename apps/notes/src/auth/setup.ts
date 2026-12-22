@@ -49,10 +49,7 @@ function configureNativeClient(): RefreshTokenVault | undefined {
     return undefined;
   }
   httpClient.setDefaultHeaders({ 'Knowtis-Client': 'ios' });
-  return purgeVaultOnFirstLaunch(
-    createKeychainRefreshTokenVault(),
-    localStorage
-  );
+  return purgeVaultOnFirstLaunch(createKeychainRefreshTokenVault());
 }
 
 const refreshTokenVault = configureNativeClient();

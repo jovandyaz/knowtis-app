@@ -28,7 +28,9 @@ import {
 import {
   clearAnonymousSession,
   createAnonymousSession,
+  fetchSessionUser,
   getAnonymousUserId,
+  persistAnonymousMarker,
 } from './anonymous-session';
 
 interface CreateAuthApiAdapterDeps {
@@ -37,6 +39,11 @@ interface CreateAuthApiAdapterDeps {
   authStore: AuthStoreInstance;
   refreshTokenVault?: RefreshTokenVault | undefined;
   onSessionLost?: () => void;
+}
+
+interface MigrationFields {
+  anonymousUserId: string;
+  anonymousToken: string;
 }
 
 const DEFAULT_LOGIN_PATH = '/login';
@@ -72,11 +79,7 @@ export function createAuthApiAdapter(
     onSessionLost = defaultOnSessionLost,
   } = deps;
 
-  async function guestAccessToken(): Promise<string | null> {
-    const accessToken = tokenStorage.getAccessToken();
-    if (accessToken) {
-      return accessToken;
-    }
+  async function refreshStoredSession(): Promise<string | null> {
     try {
       const tokens = await rotateSessionTokens(
         httpClient,
@@ -92,19 +95,33 @@ export function createAuthApiAdapter(
     }
   }
 
+  async function unmarkedGuestFields(): Promise<MigrationFields | null> {
+    const anonymousToken = await refreshStoredSession();
+    if (!anonymousToken) {
+      return null;
+    }
+    const owner = await fetchSessionUser(httpClient, anonymousToken);
+    if (!owner.isAnonymous) {
+      return null;
+    }
+    persistAnonymousMarker(owner.id);
+    return { anonymousUserId: owner.id, anonymousToken };
+  }
+
   /** The guest's notes move only with a token that proves whose they are. A
    *  session that opened without one would replace the guest's credential and
    *  lose them, so a refresh that cannot be judged fails the login. */
-  async function anonymousMigrationFields(): Promise<{
-    anonymousUserId: string;
-    anonymousToken: string;
-  } | null> {
+  async function anonymousMigrationFields(): Promise<MigrationFields | null> {
     const { user } = authStore.getState();
-    const anonymousUserId = getAnonymousUserId();
-    if (!anonymousUserId || (user && !user.isAnonymous)) {
+    if (user && !user.isAnonymous) {
       return null;
     }
-    const anonymousToken = await guestAccessToken();
+    const anonymousUserId = getAnonymousUserId();
+    if (!anonymousUserId) {
+      return refreshTokenVault ? unmarkedGuestFields() : null;
+    }
+    const anonymousToken =
+      tokenStorage.getAccessToken() ?? (await refreshStoredSession());
     return anonymousToken ? { anonymousUserId, anonymousToken } : null;
   }
 
