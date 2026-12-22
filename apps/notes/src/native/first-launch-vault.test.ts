@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { RefreshTokenVault } from '@knowtis/api-client';
 
@@ -17,6 +17,9 @@ const preferences = vi.hoisted(() => {
       set: vi.fn(async ({ key, value }: { key: string; value: string }) => {
         values.set(key, value);
       }),
+      remove: vi.fn(async ({ key }: { key: string }) => {
+        values.delete(key);
+      }),
     },
   };
 });
@@ -27,6 +30,10 @@ vi.mock('@capacitor/preferences', () => ({
 
 beforeEach(() => {
   preferences.values.clear();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 function createVault(stored: string | null = 'previous-install-rt') {
@@ -134,5 +141,106 @@ describe('purgeVaultOnFirstLaunch', () => {
     await expect(guarded.read()).resolves.toBeNull();
     expect(vault.clear).toHaveBeenCalledTimes(2);
     expect(preferences.values.has(MARKER_KEY)).toBe(true);
+  });
+});
+
+describe('clearing a vault the Keychain refuses to clear', () => {
+  const failure = new Error('Keychain error -25308');
+
+  beforeEach(() => {
+    preferences.values.set(MARKER_KEY, '1');
+  });
+
+  it('keeps this install known once the token is gone', async () => {
+    const { vault, calls } = createVault('signed-out-rt');
+    const guarded = purgeVaultOnFirstLaunch(vault);
+
+    await guarded.clear();
+    await guarded.write('new-session-rt');
+
+    expect(calls).toEqual(['clear', 'write']);
+    await expect(purgeVaultOnFirstLaunch(vault).read()).resolves.toBe(
+      'new-session-rt'
+    );
+  });
+
+  it('purges the token before the next read of this process', async () => {
+    const { vault } = createVault('signed-out-rt');
+    const guarded = purgeVaultOnFirstLaunch(vault);
+    await guarded.read();
+    vault.clear.mockRejectedValueOnce(failure);
+
+    await expect(guarded.clear()).rejects.toBe(failure);
+
+    await expect(guarded.read()).resolves.toBeNull();
+  });
+
+  it('purges the token before the first read after a relaunch', async () => {
+    const { vault } = createVault('signed-out-rt');
+    vault.clear.mockRejectedValueOnce(failure);
+
+    await expect(purgeVaultOnFirstLaunch(vault).clear()).rejects.toBe(failure);
+
+    await expect(purgeVaultOnFirstLaunch(vault).read()).resolves.toBeNull();
+  });
+
+  it('purges the token when the app died before deleting it', async () => {
+    const { vault } = createVault('signed-out-rt');
+    vault.clear.mockReturnValueOnce(new Promise(() => undefined));
+    void purgeVaultOnFirstLaunch(vault).clear();
+    await vi.waitFor(() => expect(vault.clear).toHaveBeenCalledOnce());
+
+    await expect(purgeVaultOnFirstLaunch(vault).read()).resolves.toBeNull();
+  });
+
+  it('keeps the token of the session that opened afterwards', async () => {
+    const { vault } = createVault('signed-out-rt');
+    const guarded = purgeVaultOnFirstLaunch(vault);
+    vault.clear.mockRejectedValueOnce(failure);
+    await expect(guarded.clear()).rejects.toBe(failure);
+
+    await guarded.write('new-session-rt');
+
+    await expect(guarded.read()).resolves.toBe('new-session-rt');
+    await expect(purgeVaultOnFirstLaunch(vault).read()).resolves.toBe(
+      'new-session-rt'
+    );
+  });
+
+  it('hands out no token to a read that overlaps the failed clear', async () => {
+    const { vault } = createVault('signed-out-rt');
+    const guarded = purgeVaultOnFirstLaunch(vault);
+    vault.clear.mockRejectedValueOnce(failure);
+
+    const clearing = guarded.clear();
+    const reading = guarded.read();
+
+    await expect(clearing).rejects.toBe(failure);
+    await expect(reading).rejects.toBe(failure);
+    await expect(guarded.read()).resolves.toBeNull();
+  });
+
+  it('still deletes the token when the marker cannot be removed', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const bridge = new Error('bridge unavailable');
+    preferences.plugin.remove.mockRejectedValueOnce(bridge);
+    const { vault } = createVault('signed-out-rt');
+
+    await purgeVaultOnFirstLaunch(vault).clear();
+
+    expect(warn).toHaveBeenCalledWith(expect.any(String), bridge);
+    await expect(vault.read()).resolves.toBeNull();
+  });
+
+  it('reports both failures when neither the marker nor the token goes', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const bridge = new Error('bridge unavailable');
+    preferences.plugin.remove.mockRejectedValueOnce(bridge);
+    const { vault } = createVault('signed-out-rt');
+    vault.clear.mockRejectedValueOnce(failure);
+
+    await expect(purgeVaultOnFirstLaunch(vault).clear()).rejects.toBe(failure);
+
+    expect(warn).toHaveBeenCalledWith(expect.any(String), bridge);
   });
 });

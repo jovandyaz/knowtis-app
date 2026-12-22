@@ -8,6 +8,7 @@ const LAUNCH_KEY = 'knowtis-launched';
 const device = vi.hoisted(() => ({
   keychain: new Map<string, string>(),
   preferences: new Map<string, string>(),
+  keychainRefusesDeletes: false,
 }));
 
 vi.mock('@capacitor/core', () => ({
@@ -20,6 +21,9 @@ vi.mock('@capacitor/preferences', () => ({
     }),
     set: async ({ key, value }: { key: string; value: string }) => {
       device.preferences.set(key, value);
+    },
+    remove: async ({ key }: { key: string }) => {
+      device.preferences.delete(key);
     },
   },
 }));
@@ -39,6 +43,9 @@ vi.mock('capacitor-secure-storage-plugin', () => {
       },
       remove: async ({ key }: { key: string }) => {
         existing(key);
+        if (device.keychainRefusesDeletes) {
+          throw new Error('Keychain error -25308');
+        }
         device.keychain.delete(key);
       },
     },
@@ -82,6 +89,7 @@ beforeEach(() => {
   localStorage.clear();
   device.keychain.clear();
   device.preferences.clear();
+  device.keychainRefusesDeletes = false;
   sent = [];
   replies = {
     '/auth/refresh': {
@@ -97,6 +105,7 @@ beforeEach(() => {
         refreshToken: 'guest-rt',
       },
     },
+    '/auth/logout': { status: 503, body: {} },
     '/auth/login': {
       status: 200,
       body: {
@@ -250,5 +259,89 @@ describe('opening the iOS app for the first time', () => {
     expect(authStore.getState().user?.id).toBe('guest-2');
     expect(device.keychain.get(KEYCHAIN_KEY)).toBe('guest-rt');
     expect(device.preferences.has(LAUNCH_KEY)).toBe(true);
+  });
+});
+
+describe('after a logout that neither the Keychain nor the server completed', () => {
+  async function signOutInVain() {
+    replies['/auth/me'].body = { user: REGISTERED };
+    const app = await launchApp();
+    await app.initAuth();
+    expect(app.authStore.getState().user).toEqual(REGISTERED);
+    device.keychainRefusesDeletes = true;
+    await app.performSessionLogout({
+      authApi: app.authApi,
+      authStore: app.authStore,
+      tokenStorage: app.tokenStorage,
+    });
+    expect(sentPaths().at(-1)).toBe('/auth/logout');
+    expect(device.keychain.get(KEYCHAIN_KEY)).toBe('rotated-rt');
+    device.keychainRefusesDeletes = false;
+    sent = [];
+    return app;
+  }
+
+  beforeEach(() => {
+    device.preferences.set(LAUNCH_KEY, '1');
+    device.keychain.set(KEYCHAIN_KEY, 'stored-rt');
+  });
+
+  it('opens as a new guest after a relaunch', async () => {
+    await signOutInVain();
+    const { authStore, initAuth } = await launchApp();
+
+    await initAuth();
+
+    expect(sentPaths()).toEqual(['/auth/anonymous']);
+    expect(authStore.getState().user?.id).toBe('guest-2');
+    expect(device.keychain.get(KEYCHAIN_KEY)).toBe('guest-rt');
+  });
+
+  it('restores nothing while the Keychain keeps refusing', async () => {
+    await signOutInVain();
+    device.keychainRefusesDeletes = true;
+    const { authStore, initAuth } = await launchApp();
+
+    await initAuth();
+
+    expect(sent).toEqual([]);
+    expect(authStore.getState().user).toBeNull();
+  });
+
+  it.each(['initAuth', 'ensureGuestSession'] as const)(
+    'gives %s of the same process a new guest',
+    async (open) => {
+      const app = await signOutInVain();
+
+      await app[open]();
+
+      expect(sentPaths()).toEqual(['/auth/anonymous']);
+      expect(app.authStore.getState().user?.id).toBe('guest-2');
+    }
+  );
+
+  it('takes no guest from the leftover token at the next login', async () => {
+    const { authApi } = await signOutInVain();
+
+    await authApi.login(CREDENTIALS);
+
+    expect(sent).toEqual([
+      expect.objectContaining({ path: '/auth/login', body: CREDENTIALS }),
+    ]);
+  });
+
+  it('keeps the session of the next login through a relaunch', async () => {
+    const { authApi } = await signOutInVain();
+    await authApi.login(CREDENTIALS);
+    sent = [];
+    const { authStore, initAuth } = await launchApp();
+
+    await initAuth();
+
+    expect(sent[0]).toMatchObject({
+      path: '/auth/refresh',
+      body: { refreshToken: 'login-rt' },
+    });
+    expect(authStore.getState().user).toEqual(REGISTERED);
   });
 });

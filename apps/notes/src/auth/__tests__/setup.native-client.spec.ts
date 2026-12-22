@@ -6,7 +6,11 @@ const plugin = vi.hoisted(() => ({
   remove: vi.fn(),
 }));
 
-const preferences = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn() }));
+const preferences = vi.hoisted(() => ({
+  get: vi.fn(),
+  set: vi.fn(),
+  remove: vi.fn(),
+}));
 
 vi.mock('capacitor-secure-storage-plugin', () => ({
   SecureStoragePlugin: plugin,
