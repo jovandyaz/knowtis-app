@@ -16,7 +16,6 @@ import {
 } from 'vitest';
 
 import { validateEnv } from '../../../../config/env.config';
-import { databaseDiagnostics } from '../../../../core/errors/database-diagnostics';
 import {
   DATABASE_CONNECTION,
   DatabaseModule,
@@ -41,10 +40,7 @@ const SECRET_IP_ADDRESS = '203.0.113.77';
 const SESSION_EXPIRES_AT = new Date('2099-01-01T00:00:00.000Z');
 const REFRESH_TOKEN_HASH_INDEX = 'sessions_refresh_token_hash_idx';
 const COLLIDING_HASH = 'colliding-refresh-token-hash';
-const LOCK_NOT_AVAILABLE = '55P03';
 const HANG_AFTER_MS = 8_000;
-
-const sqlStateOf = (error: unknown) => databaseDiagnostics(error).sqlState;
 
 describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
   let moduleRef: TestingModule;
@@ -339,7 +335,7 @@ describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
   });
 
   it(
-    'gives up on a lock nobody releases instead of holding its connection',
+    'gives up a rotation that cannot get its locks, and lets a revocation wait for them',
     async () => {
       vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
       await insertSessionRow('presented-hash');
@@ -352,44 +348,45 @@ describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
       });
 
       try {
-        const answers = await Promise.all(
-          [
-            repo
-              .rotate({
-                presentedTokenHash: 'presented-hash',
-                graceMs: 30_000,
-                recoverUnconfirmed: false,
-                successor: {
-                  userId: DB_USER_ID,
-                  familyId: CURRENT_FAMILY_ID,
-                  refreshTokenHash: 'successor-hash',
-                  expiresAt: SESSION_EXPIRES_AT,
-                },
-              })
-              .then((rotation) => rotation._unsafeUnwrapErr().code),
-            repo.deleteByFamilyId(CURRENT_FAMILY_ID).catch(sqlStateOf),
-            repo.deleteAllByUserId(DB_USER_ID).catch(sqlStateOf),
-            repo
-              .deleteAllByUserIdExceptFamily(DB_USER_ID, STALE_FAMILY_ID)
-              .catch(sqlStateOf),
-          ].map((answer) =>
-            Promise.race([answer, delay(HANG_AFTER_MS, 'still waiting')])
-          )
-        );
-
-        expect(answers).toEqual([
-          AuthErrorCodes.INTERNAL_ERROR,
-          LOCK_NOT_AVAILABLE,
-          LOCK_NOT_AVAILABLE,
-          LOCK_NOT_AVAILABLE,
+        const revocations = Promise.allSettled([
+          repo.deleteByFamilyId(CURRENT_FAMILY_ID),
+          repo.deleteAllByUserId(DB_USER_ID),
+          repo.deleteAllByUserIdExceptFamily(DB_USER_ID, STALE_FAMILY_ID),
         ]);
+        await lock.untilQueued(3);
+
+        const rotation = await Promise.race([
+          repo.rotate({
+            presentedTokenHash: 'presented-hash',
+            graceMs: 30_000,
+            recoverUnconfirmed: false,
+            successor: {
+              userId: DB_USER_ID,
+              familyId: CURRENT_FAMILY_ID,
+              refreshTokenHash: 'successor-hash',
+              expiresAt: SESSION_EXPIRES_AT,
+            },
+          }),
+          delay(HANG_AFTER_MS, null),
+        ]);
+        expect(rotation?._unsafeUnwrapErr().code).toBe(
+          AuthErrorCodes.INTERNAL_ERROR
+        );
+        expect(
+          await repo.findByRefreshTokenHash('presented-hash')
+        ).toMatchObject({ rotatedAt: null });
+
+        await lock.release();
+        expect((await revocations).map(({ status }) => status)).toEqual([
+          'fulfilled',
+          'fulfilled',
+          'fulfilled',
+        ]);
+        expect(await repo.findByRefreshTokenHash('presented-hash')).toBeNull();
       } finally {
         await lock.release();
         await stage.close();
       }
-      expect(await repo.findByRefreshTokenHash('presented-hash')).toMatchObject(
-        { rotatedAt: null }
-      );
     },
     2 * HANG_AFTER_MS
   );

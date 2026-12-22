@@ -8,6 +8,7 @@ type TakeLock = (tx: postgres.TransactionSql) => Promise<unknown>;
 
 export interface HeldLock {
   readonly pid: number;
+  untilQueued(count: number): Promise<void>;
   release(): Promise<void>;
 }
 
@@ -32,8 +33,10 @@ export class LockStage {
       await released.promise;
     });
     holding.catch(held.reject);
+    const pid = await held.promise;
     return {
-      pid: await held.promise,
+      pid,
+      untilQueued: (count) => this.untilQueued(pid, count),
       release: async () => {
         released.resolve(undefined);
         await holding;

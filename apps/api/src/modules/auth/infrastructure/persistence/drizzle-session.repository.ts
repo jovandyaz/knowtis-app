@@ -94,7 +94,7 @@ export class DrizzleSessionRepository implements SessionRepository {
     data: RotateSessionData
   ): Promise<Result<RotationOutcome, AuthDomainError>> {
     try {
-      return ok(await this.lockingTransaction((tx) => this.rotateIn(tx, data)));
+      return ok(await this.db.transaction((tx) => this.rotateIn(tx, data)));
     } catch (error) {
       this.logger.error({
         operation: 'rotateSession',
@@ -110,7 +110,7 @@ export class DrizzleSessionRepository implements SessionRepository {
   }
 
   async deleteByFamilyId(familyId: string): Promise<boolean> {
-    return this.lockingTransaction(async (tx) => {
+    return this.db.transaction(async (tx) => {
       await this.lockFamily(tx, familyId);
       const deleted = await tx
         .delete(sessions)
@@ -121,7 +121,7 @@ export class DrizzleSessionRepository implements SessionRepository {
   }
 
   async deleteAllByUserId(userId: string): Promise<void> {
-    await this.lockingTransaction(async (tx) => {
+    await this.db.transaction(async (tx) => {
       await this.lockOutRotations(tx, userId);
       await tx.delete(sessions).where(eq(sessions.userId, userId));
     });
@@ -131,7 +131,7 @@ export class DrizzleSessionRepository implements SessionRepository {
     userId: string,
     familyId: string
   ): Promise<void> {
-    await this.lockingTransaction(async (tx) => {
+    await this.db.transaction(async (tx) => {
       await this.lockOutRotations(tx, userId);
       await tx
         .delete(sessions)
@@ -145,21 +145,16 @@ export class DrizzleSessionRepository implements SessionRepository {
     await this.db.delete(sessions).where(lt(sessions.expiresAt, now));
   }
 
-  /** A request that waits on a lock holds a pooled connection, so it gives up instead of starving the pool. */
-  private lockingTransaction<T>(
-    work: (tx: Transaction) => Promise<T>
-  ): Promise<T> {
-    return this.db.transaction(async (tx) => {
-      await tx.execute(sql`set local lock_timeout = '5s'`);
-      return work(tx);
-    });
-  }
-
   private async rotateIn(
     tx: Transaction,
     data: RotateSessionData
   ): Promise<RotationOutcome> {
     const { userId, familyId } = data.successor;
+
+    // Queued refreshes would drain the pool. Only a rotation may give up: its
+    // token stays live to try again, while a revocation cut short leaves
+    // sessions open.
+    await tx.execute(sql`set local lock_timeout = '5s'`);
 
     // Taken before any session is read or locked, the order a revoke-all and a
     // guest merge use: one already in flight is waited out here, so the reads
