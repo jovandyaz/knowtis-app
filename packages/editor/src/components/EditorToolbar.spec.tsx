@@ -270,18 +270,20 @@ describe.each([
       vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(platform);
     });
 
-    it('writes each tooltip shortcut in the platform notation', async () => {
-      mount(TOOLBAR_FOLD_WIDTHS.early);
+    it.each(Object.entries(SHORTCUT_HINTS))(
+      'writes the %s tooltip shortcut in the platform notation',
+      async (name, hints) => {
+        mount(TOOLBAR_FOLD_WIDTHS.early);
 
-      for (const [name, hints] of Object.entries(SHORTCUT_HINTS)) {
         act(() => {
           screen.getByRole('button', { name }).focus();
         });
+
         expect(await screen.findByRole('tooltip')).toHaveTextContent(
           `${name} (${hints[notation]})`
         );
       }
-    });
+    );
 
     it('labels the link control without a shortcut it does not have', async () => {
       mount(TOOLBAR_FOLD_WIDTHS.early);
@@ -312,6 +314,26 @@ describe.each([
     });
   }
 );
+
+describe('EditorToolbar tooltips', () => {
+  it('closes the tooltip of the control that loses focus', async () => {
+    mount(TOOLBAR_FOLD_WIDTHS.early);
+    act(() => {
+      control(KEY.bold).focus();
+    });
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(KEY.bold);
+
+    act(() => {
+      control(KEY.link).focus();
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole('tooltip').map((tooltip) => tooltip.textContent)
+      ).toEqual([KEY.link])
+    );
+  });
+});
 
 describe('EditorToolbar overflow menu', () => {
   it('runs the tool action when a menu item is selected', async () => {
