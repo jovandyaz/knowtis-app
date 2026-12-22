@@ -21,7 +21,7 @@ Inside this monorepo, import through the `tsconfig.base.json` alias `@jovandyaz/
 From `src/index.ts`:
 
 - **Module:** `AuthNestjsModule.registerAsync(options: AuthModuleAsyncOptions)`. `AuthModuleAsyncOptions`: `useFactory` (returns `AuthSecretsOptions`, resolved at boot from the `inject` tokens), `inject?`, `imports?` (modules the port classes and the factory's `inject` tokens come from), and the port classes `userRepository`, `sessionRepository`, `tokenService`, `passwordHasher`, optional `emailService` (+ `useExistingEmailService` to bind with `useExisting`), `emailVerificationTokenRepository`, `passwordResetTokenRepository`. `AuthSecretsOptions`: `tokenConfig` (`TokenConfig`: `accessTokenSecret`, `refreshTokenSecret`, `accessTokenExpiresIn?` default `'15m'`, `refreshTokenExpiresIn?`, `additionalPublicKeys?` PEM keys for ES256 verification), `tokenHashKey` (32 bytes, base64).
-- **Ports (consumer implements):** `UserRepository` (`UserEntity`, `CreateUserData`), `SessionRepository` (`SessionEntity`, `CreateSessionData`), `TokenService` (`JwtPayload`, `GenerateTokensOptions`), `PasswordHasher` (returns `Result<_, AuthDomainError>`, unlike the plain-promise hasher in `@jovandyaz/auth/server`), `EmailService`, `EmailVerificationTokenRepository` (`EmailVerificationTokenEntity`, `CreateEmailVerificationTokenData`), `PasswordResetTokenRepository` (`PasswordResetTokenEntity`, `CreatePasswordResetTokenData`).
+- **Ports (consumer implements):** `UserRepository` (`UserEntity`, `CreateUserData`), `SessionRepository` (`SessionEntity`, `CreateSessionData`, `RotateSessionData`, `RotationOutcome`), `TokenService` (`JwtPayload`, `GenerateTokensOptions`), `PasswordHasher` (returns `Result<_, AuthDomainError>`, unlike the plain-promise hasher in `@jovandyaz/auth/server`), `EmailService`, `EmailVerificationTokenRepository` (`EmailVerificationTokenEntity`, `CreateEmailVerificationTokenData`), `PasswordResetTokenRepository` (`PasswordResetTokenEntity`, `CreatePasswordResetTokenData`).
 - **DI tokens:** `USER_REPOSITORY`, `SESSION_REPOSITORY`, `TOKEN_SERVICE`, `PASSWORD_HASHER`, `TOKEN_HASHER`, `EMAIL_SERVICE`, `EMAIL_VERIFICATION_TOKEN_REPOSITORY`, `PASSWORD_RESET_TOKEN_REPOSITORY`, `AUTH_MODULE_OPTIONS` (the factory's resolved `AuthSecretsOptions`); JWT claim constants `JWT_ISSUER` (`knowtis-api`), `JWT_AUDIENCE_ACCESS` (`knowtis:access`), `JWT_AUDIENCE_REFRESH` (`knowtis:refresh`).
 - **Services:** `TokenHasher` (built by the module from `tokenHashKey`; throws at construction if the key does not decode to 32 bytes), `createSessionWithTokens(deps, params)` (mints a token pair for a `familyId` and persists the session: `SESSION_EXPIRY_MS` on the web, the native idle and absolute lifetimes when `params.client` is `'native'`, the idle one alone for a native guest).
 - **Handlers** (all return `Result<T, AuthDomainError>`): `LoginUserHandler` (`ValidateUserInput`, `ValidatedUser`, `LoginUserOutput`), `RegisterUserHandler` (`RegisterUserInput`, `RegisterUserOutput`), `RefreshTokensHandler`, `LogoutUserHandler`, `ForgotPasswordHandler` (`ForgotPasswordInput`), `ResetPasswordHandler` (`ResetPasswordInput`), `VerifyEmailHandler` (`VerifyEmailInput`), `VerifyEmailCodeHandler` (`VerifyEmailCodeInput`), `ResendVerificationHandler` (`ResendVerificationInput`).
@@ -29,6 +29,13 @@ From `src/index.ts`:
 - **Strategies:** `JwtStrategy`, `LocalStrategy`.
 - **HTTP:** `AUTH_ERROR_STATUS_MAP` (`AuthErrorCode` to `HttpStatus`).
 - **Logging:** `AuthAuditListener` (`@OnEvent` handlers for every `AuthEventName`).
+
+### SessionRepository contract
+
+- `rotate(data)` must decide and write atomically, serialized with every other `rotate` and `deleteByFamilyId` of the same family. It returns `rotated` (the presented session was live), `grace` (rotated less than `graceMs` ago), `recovered` (rotated earlier, `recoverUnconfirmed` is set and no other session of the family was rotated since), `reused` or `missing`. On the last two it has already deleted the family and stored nothing.
+- `deleteAllByUserId` and `deleteAllByUserIdExceptFamily` must not miss the successor of a rotation in flight.
+- `RefreshTokensHandler` sets `recoverUnconfirmed` only for tokens whose signed claims say `client: 'native'`. `LogoutUserHandler` deletes the whole family.
+- `deleteExpired(now)` is housekeeping for the app to schedule; no handler calls it.
 
 ### JwtStrategy behaviour
 
