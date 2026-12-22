@@ -14,6 +14,7 @@ import { Test, type TestingModule } from '@nestjs/testing';
 import { hash } from 'bcryptjs';
 import { eq } from 'drizzle-orm';
 import type { Result } from 'neverthrow';
+import type { TransactionSql } from 'postgres';
 import {
   afterAll,
   afterEach,
@@ -217,6 +218,38 @@ describe.runIf(DB_AVAILABLE)('password reset (database)', () => {
       expect(await sessionCount()).toBe(0);
     });
 
+    it.each([
+      {
+        moment: 'the whole reset is one step ahead of it',
+        ahead: async (tx: TransactionSql) => {
+          await tx`UPDATE users SET password_hash = 'new-hash' WHERE id = ${USER_ID}`;
+          await tx`SELECT id FROM users WHERE id = ${USER_ID} FOR UPDATE`;
+          await tx`DELETE FROM sessions WHERE user_id = ${USER_ID}`;
+        },
+      },
+      {
+        moment: 'the new password is not committed yet',
+        ahead: (tx: TransactionSql) =>
+          tx`UPDATE users SET password_hash = 'new-hash' WHERE id = ${USER_ID}`,
+      },
+    ])(
+      'refuses a login that waited for the user row when $moment',
+      async ({ ahead }) => {
+        const verified = await verify(OLD_PASSWORD);
+        const lock = await stage.hold(ahead);
+
+        const login = loginHandler.login(verified);
+        try {
+          await lock.untilQueued(1);
+        } finally {
+          await lock.release();
+        }
+
+        expect(outcome(await login)).toBe(AuthErrorCodes.INVALID_CREDENTIALS);
+        expect(await sessionCount()).toBe(0);
+      }
+    );
+
     it('refuses a login that arrives while the reset is revoking', async () => {
       const verified = await verify(OLD_PASSWORD);
       await openSession();
@@ -227,7 +260,8 @@ describe.runIf(DB_AVAILABLE)('password reset (database)', () => {
           WHERE refresh_token_hash = ${OPEN_SESSION_HASH}
           FOR UPDATE`,
         reset,
-        () => loginHandler.login(verified)
+        () => loginHandler.login(verified),
+        { secondMayAnswerFirst: true }
       );
 
       expect(outcome(login)).toBe(AuthErrorCodes.INVALID_CREDENTIALS);

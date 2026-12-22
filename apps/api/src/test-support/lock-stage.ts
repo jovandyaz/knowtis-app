@@ -44,21 +44,30 @@ export class LockStage {
     };
   }
 
-  /** Releases the lock once `first` waits on it and `second` waits behind them or has already answered. */
+  /**
+   * Releases the lock once `first` waits on it and `second` waits behind them,
+   * and fails when either never waits. Only a `second` whose answer needs no
+   * lock may skip its wait, with `secondMayAnswerFirst`.
+   */
   async overlap<A, B>(
     take: TakeLock,
     first: () => Promise<A>,
-    second: () => Promise<B>
+    second: () => Promise<B>,
+    { secondMayAnswerFirst = false } = {}
   ): Promise<[A, B]> {
     const lock = await this.hold(take);
     try {
       const firstRequest = first();
-      await this.untilQueued(lock.pid, 1);
+      await lock.untilQueued(1);
       let answered = false;
       const secondRequest = second().finally(() => {
         answered = true;
       });
-      await this.untilQueued(lock.pid, 2, () => answered);
+      await this.untilQueued(
+        lock.pid,
+        2,
+        () => secondMayAnswerFirst && answered
+      );
       await lock.release();
       return await Promise.all([firstRequest, secondRequest]);
     } finally {

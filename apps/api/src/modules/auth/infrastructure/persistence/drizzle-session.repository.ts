@@ -61,13 +61,16 @@ export class DrizzleSessionRepository implements SessionRepository {
   ): Promise<Result<SessionEntity, AuthDomainError>> {
     try {
       const session = await this.db.transaction(async (tx) => {
+        // A key share would not do: it ignores a password change, so after a
+        // wait it returns the row as the statement first saw it, old hash
+        // included.
         const [owner] = await tx
           .select({ id: users.id })
           .from(users)
           .where(
             and(eq(users.id, data.userId), eq(users.passwordHash, passwordHash))
           )
-          .for('key share');
+          .for('share');
         if (!owner) {
           return null;
         }
