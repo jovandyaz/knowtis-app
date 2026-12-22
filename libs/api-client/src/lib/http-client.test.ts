@@ -224,6 +224,19 @@ describe('HttpClient', () => {
       ).toBeUndefined();
     });
 
+    it('fails like an unanswered request when the body never finishes', async () => {
+      const stalled = new ReadableStream({
+        start: (body) =>
+          body.error(new DOMException('signal timed out', 'TimeoutError')),
+      });
+      mockFetch.mockResolvedValue(new Response(stalled, { status: 200 }));
+
+      const error = await captureError(client.post('/auth/refresh', {}));
+
+      expect(error).toBeInstanceOf(ApiClientError);
+      expect(error.status).toBe(0);
+    });
+
     it('should handle 204 No Content', async () => {
       mockFetch.mockResolvedValue({
         ok: true,

@@ -9,6 +9,7 @@ import { classifyRefreshFailure } from './refresh-failure';
 const SESSION_LOCK_NAME = 'knowtis-auth-refresh';
 const SESSION_OPERATION_TIMEOUT_MS = 30_000;
 const COOKIE_REFRESH_TIMEOUT_MS = 10_000;
+const SPENT_COOKIE_GRACE_MS = 30_000;
 const NO_RESPONSE = 0;
 const AUTH_ERROR_CODES: ReadonlySet<string | undefined> = new Set(
   Object.values(AuthErrorCodes)
@@ -148,15 +149,17 @@ export async function rotateSessionTokens(
 }
 
 /** A refresh nobody answered may still have spent the cookie. The API accepts it
- *  again for 30 seconds, so both attempts together stay well inside them. */
+ *  again for 30 seconds and then takes it for a stolen one, so the retry goes
+ *  out only if it ends within them: a suspended tab notices its timeout late. */
 async function rotateCookie(httpClient: IHttpClient): Promise<AuthTokens> {
+  const sentAt = Date.now();
   try {
     return await postCookieRefresh(httpClient);
   } catch (error) {
-    if (
-      ApiClientError.isApiClientError(error) &&
-      error.status === NO_RESPONSE
-    ) {
+    const isUnanswered =
+      ApiClientError.isApiClientError(error) && error.status === NO_RESPONSE;
+    const retryEndsAt = Date.now() + COOKIE_REFRESH_TIMEOUT_MS;
+    if (isUnanswered && retryEndsAt < sentAt + SPENT_COOKIE_GRACE_MS) {
       return postCookieRefresh(httpClient);
     }
     throw error;

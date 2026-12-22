@@ -374,6 +374,22 @@ describe('a cookie refresh the server never answers', () => {
     expect(tokenStorage.setAccessToken).toHaveBeenCalledWith('new-access');
   });
 
+  it.each([
+    ['is repeated while the API still accepts the cookie', 19_999, 2],
+    ['is not repeated once the cookie would read as stolen', 20_000, 1],
+  ])('%s, %i ms after it was sent', async (_label, ms, sent) => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const { expireAttempt, post, refresh } = cookieRefresh();
+    await vi.waitFor(() => expect(post).toHaveBeenCalledOnce());
+    post.mockRejectedValue(new ApiClientError('No answer', 0) as never);
+
+    now.mockReturnValue(1_000_000 + ms);
+    await expireAttempt(1);
+
+    expect(classifyRefreshFailure(await refresh)).toBe('unavailable');
+    expect(post).toHaveBeenCalledTimes(sent);
+  });
+
   it.each([401, 429, 503])('is not repeated after a %i', async (status) => {
     vi.stubGlobal('navigator', {});
     const refusal = new ApiClientError('No', status);
