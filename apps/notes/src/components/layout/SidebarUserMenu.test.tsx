@@ -2,7 +2,9 @@ import type { ReactElement } from 'react';
 
 import { useNavigate } from '@tanstack/react-router';
 
+import { AUTH_STORAGE_KEY } from '@/auth/constants';
 import { redirectToLoginWithReload } from '@/auth/redirect-to-login';
+import { reloadApp } from '@/auth/reload-app';
 import i18n from '@/lib/i18n';
 import { useSettingsStore } from '@/stores/settings.store';
 import {
@@ -23,6 +25,7 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('@/auth/redirect-to-login', () => ({
   redirectToLoginWithReload: vi.fn(),
 }));
+vi.mock('@/auth/reload-app', () => ({ reloadApp: vi.fn() }));
 
 function renderMenu(menu: ReactElement, api = createAuthApiMock()) {
   function SignedInOnly() {
@@ -34,6 +37,8 @@ function renderMenu(menu: ReactElement, api = createAuthApiMock()) {
 }
 
 beforeEach(async () => {
+  vi.clearAllMocks();
+  localStorage.clear();
   await i18n.changeLanguage('en');
   useSettingsStore.setState({ isOpen: false });
 });
@@ -97,5 +102,21 @@ describe('SidebarUserMenu', () => {
     );
     expect(api.logout).toHaveBeenCalledOnce();
     expect(screen.queryByRole('button', { name: 'Account: Ada' })).toBeNull();
+  });
+
+  it('opens as the account another tab signed in instead of logging it out', async () => {
+    const stored = JSON.stringify({
+      state: { user: { id: 'user-2' }, isAuthenticated: true },
+    });
+    localStorage.setItem(AUTH_STORAGE_KEY, stored);
+    const api = createAuthApiMock();
+    renderMenu(<SidebarUserMenu username="Ada" />, api);
+    await userEvent.click(screen.getByRole('button', { name: 'Account: Ada' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Log out' }));
+
+    expect(reloadApp).toHaveBeenCalledOnce();
+    expect(api.logout).not.toHaveBeenCalled();
+    expect(redirectToLoginWithReload).not.toHaveBeenCalled();
+    expect(localStorage.getItem(AUTH_STORAGE_KEY)).toBe(stored);
   });
 });

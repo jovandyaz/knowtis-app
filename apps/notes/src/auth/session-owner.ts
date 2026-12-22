@@ -35,6 +35,14 @@ function persistedUserId(): string | null {
   return typeof id === 'string' ? id : null;
 }
 
+/** Whether this browser belongs to somebody else than the user on screen. A tab
+ *  keeps its user when another one signs in as a different one, until its next
+ *  refresh. */
+export function isShownUserReplaced(authStore: AuthStoreInstance): boolean {
+  const ownerId = persistedUserId();
+  return ownerId !== null && ownerId !== authStore.getState().user?.id;
+}
+
 /** Another tab can sign in after this one read the storage. With nobody on
  *  screen yet, this tab opens as that user. */
 export async function adoptPersistedUser(

@@ -1,3 +1,5 @@
+import { AUTH_STORAGE_KEY } from '@/auth/constants';
+import { reloadApp } from '@/auth/reload-app';
 import {
   createAuthApiMock,
   createAuthWrapper,
@@ -23,13 +25,17 @@ vi.mock('@/stores/settings.store', () => ({
 vi.mock('@/auth/redirect-to-login', () => ({
   redirectToLoginWithReload: () => redirectSpy(),
 }));
+vi.mock('@/auth/reload-app', () => ({ reloadApp: vi.fn() }));
 
 function SignedInOnly() {
   return useAuthUser() ? <AccountSection /> : null;
 }
 
 describe('AccountSection logout', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+  });
 
   it('signs out at once and reloads into login when the session ended, so nothing in memory leaks to the next user', async () => {
     let endSession: () => void = () => undefined;
@@ -53,5 +59,24 @@ describe('AccountSection logout', () => {
     expect(redirectSpy).not.toHaveBeenCalled();
     endSession();
     await vi.waitFor(() => expect(redirectSpy).toHaveBeenCalledOnce());
+  });
+
+  it('opens as the account another tab signed in instead of logging it out', async () => {
+    localStorage.setItem(
+      AUTH_STORAGE_KEY,
+      JSON.stringify({
+        state: { user: { id: 'user-2' }, isAuthenticated: true },
+      })
+    );
+    const api = createAuthApiMock();
+    render(<SignedInOnly />, {
+      wrapper: createAuthWrapper(api, { user: HARNESS_PROFILE }),
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: /logOut/i }));
+
+    expect(reloadApp).toHaveBeenCalledOnce();
+    expect(api.logout).not.toHaveBeenCalled();
+    expect(redirectSpy).not.toHaveBeenCalled();
   });
 });

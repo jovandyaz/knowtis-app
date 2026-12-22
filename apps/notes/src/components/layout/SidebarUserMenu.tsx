@@ -2,10 +2,9 @@ import { useTranslation } from 'react-i18next';
 
 import { useNavigate } from '@tanstack/react-router';
 
-import { redirectToLoginWithReload } from '@/auth/redirect-to-login';
+import { useSignOut } from '@/auth/use-sign-out';
 import { ROUTES } from '@/config/routes.config';
 import { useSettingsStore } from '@/stores/settings.store';
-import { useLogout } from '@jovandyaz/auth-react';
 import { ChevronUp, LogIn, LogOut, Settings, UserPlus } from 'lucide-react';
 
 import {
@@ -28,13 +27,9 @@ export function SidebarUserMenu({
   isAnonymous = false,
 }: SidebarUserMenuProps) {
   const navigate = useNavigate();
-  const { mutateAsync: logout } = useLogout();
+  const signOut = useSignOut();
   const { t } = useTranslation('common');
   const openSettings = useSettingsStore((state) => state.open);
-
-  const handleLogout = () => {
-    void logout().finally(redirectToLoginWithReload);
-  };
 
   const displayName = isAnonymous ? t('anonymous.guest') : username;
   const initials = getInitials(displayName);
@@ -101,7 +96,7 @@ export function SidebarUserMenu({
               <DropdownMenuSeparator />
 
               <DropdownMenuItem
-                onClick={handleLogout}
+                onClick={signOut}
                 className="text-(--destructive) focus:text-(--destructive)"
               >
                 <LogOut className="h-4 w-4" />
