@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ANON_STORAGE_KEY } from '../constants';
+import { performSessionLogout } from '../perform-session-logout';
 
 const KEYCHAIN_KEY = 'knowtis.refresh_token';
 const LAUNCH_KEY = 'knowtis-launched';
@@ -269,10 +270,9 @@ describe('after a logout that neither the Keychain nor the server completed', ()
     await app.initAuth();
     expect(app.authStore.getState().user).toEqual(REGISTERED);
     device.keychainRefusesDeletes = true;
-    await app.performSessionLogout({
+    await performSessionLogout({
       authApi: app.authApi,
       authStore: app.authStore,
-      tokenStorage: app.tokenStorage,
     });
     expect(sentPaths().at(-1)).toBe('/auth/logout');
     expect(device.keychain.get(KEYCHAIN_KEY)).toBe('rotated-rt');
@@ -297,15 +297,15 @@ describe('after a logout that neither the Keychain nor the server completed', ()
     expect(device.keychain.get(KEYCHAIN_KEY)).toBe('guest-rt');
   });
 
-  it('restores nothing while the Keychain keeps refusing', async () => {
+  it('opens as a new guest while the Keychain keeps refusing', async () => {
     await signOutInVain();
     device.keychainRefusesDeletes = true;
     const { authStore, initAuth } = await launchApp();
 
     await initAuth();
 
-    expect(sent).toEqual([]);
-    expect(authStore.getState().user).toBeNull();
+    expect(sentPaths()).toEqual(['/auth/anonymous']);
+    expect(authStore.getState().user?.id).toBe('guest-2');
   });
 
   it.each(['initAuth', 'ensureGuestSession'] as const)(

@@ -3,13 +3,8 @@ import { useTranslation } from 'react-i18next';
 
 import { useNavigate } from '@tanstack/react-router';
 
-import {
-  authApi,
-  authStore,
-  performSessionLogout,
-  refreshAccessToken,
-  tokenStorage,
-} from '@/auth';
+import { performSessionLogout } from '@/auth/perform-session-logout';
+import { authApi, authStore, refreshAccessToken } from '@/auth/setup';
 import {
   getCollaborationServerUrl,
   isWebSocketEnabled,
@@ -374,7 +369,6 @@ export function CollaborativeEditor({
     void performSessionLogout({
       authApi,
       authStore,
-      tokenStorage,
       ...(shareToken
         ? {}
         : {

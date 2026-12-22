@@ -18,7 +18,7 @@ const REGISTERED = {
 describe('performSessionLogout', () => {
   let tokenStorage: TokenStorage;
   let authStore: AuthStoreInstance;
-  let endServerSession: () => void;
+  let endSession: () => void;
   const logout = vi.fn<() => Promise<void>>();
   const redirect = vi.fn();
 
@@ -28,7 +28,7 @@ describe('performSessionLogout', () => {
     logout.mockImplementation(
       () =>
         new Promise((resolve) => {
-          endServerSession = resolve;
+          endSession = resolve;
         })
     );
     tokenStorage = createTokenStorage();
@@ -36,23 +36,45 @@ describe('performSessionLogout', () => {
     authStore = createAuthStore({ tokenStorage, storageKey: 'test-auth' });
   });
 
-  it('ends the session of a registered user before it redirects', async () => {
+  it('signs a registered user out at once and redirects when the session ended', async () => {
     authStore.getState().setUser(REGISTERED);
 
     const leaving = performSessionLogout({
       authApi: { logout },
       authStore,
-      tokenStorage,
       redirect,
     });
 
     expect(logout).toHaveBeenCalledOnce();
     expect(tokenStorage.hasTokens()).toBe(false);
-    expect(redirect).not.toHaveBeenCalled();
-    endServerSession();
-    await leaving;
     expect(authStore.getState().user).toBeNull();
+    expect(redirect).not.toHaveBeenCalled();
+    endSession();
+    await leaving;
     expect(redirect).toHaveBeenCalledOnce();
+  });
+
+  it('ends one session, once, for requests that fail together', async () => {
+    authStore.getState().setUser(REGISTERED);
+    const leave = () =>
+      performSessionLogout({ authApi: { logout }, authStore, redirect });
+
+    const leaving = [leave(), leave(), leave()];
+    endSession();
+    await Promise.all(leaving);
+
+    expect(logout).toHaveBeenCalledOnce();
+    expect(redirect).toHaveBeenCalledOnce();
+  });
+
+  it('ends the next session too', async () => {
+    logout.mockResolvedValue(undefined);
+    for (const user of [REGISTERED, { ...REGISTERED, id: 'user-2' }]) {
+      authStore.getState().setUser(user);
+      await performSessionLogout({ authApi: { logout }, authStore, redirect });
+    }
+
+    expect(logout).toHaveBeenCalledTimes(2);
   });
 
   it('never ends the session of a guest, whose only credential it is', async () => {
@@ -61,7 +83,6 @@ describe('performSessionLogout', () => {
     await performSessionLogout({
       authApi: { logout },
       authStore,
-      tokenStorage,
       redirect,
     });
 
@@ -75,7 +96,6 @@ describe('performSessionLogout', () => {
     await performSessionLogout({
       authApi: { logout },
       authStore,
-      tokenStorage,
       redirect,
     });
 
@@ -89,7 +109,6 @@ describe('performSessionLogout', () => {
     await performSessionLogout({
       authApi: null,
       authStore,
-      tokenStorage,
       redirect,
     });
 

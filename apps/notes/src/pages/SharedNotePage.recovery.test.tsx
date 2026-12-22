@@ -67,14 +67,10 @@ vi.mock('@hocuspocus/provider', () => ({
     return provider;
   }),
 }));
-vi.mock('@/auth', () => ({
-  authStore: { getState: () => ({}) },
-  tokenStorage: {},
-  performSessionLogout: vi.fn(),
-  refreshAccessToken: vi.fn(),
-  redirectToLoginWithReload: vi.fn(),
-}));
 vi.mock('@/auth/setup', () => ({
+  authApi: {},
+  authStore: { getState: () => ({}) },
+  refreshAccessToken: vi.fn(),
   ensureGuestSession: () => Promise.resolve(true),
 }));
 vi.mock('@jovandyaz/auth-react', () => ({

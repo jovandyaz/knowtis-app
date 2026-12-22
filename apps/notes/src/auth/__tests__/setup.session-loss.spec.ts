@@ -55,6 +55,15 @@ describe('losing the session of a registered user', () => {
     }
   );
 
+  it('ends it once when both sockets give up together', async () => {
+    expireAgentSession?.();
+    expireAiSession?.();
+
+    await vi.waitFor(() => expect(redirectToLogin).toHaveBeenCalled());
+    expect(redirectToLogin).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it('asks nothing of the server when another tab logged out', async () => {
     window.dispatchEvent(
       new StorageEvent('storage', {

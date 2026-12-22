@@ -12,13 +12,13 @@ const auth = vi.hoisted(() => ({
   redirect: vi.fn(),
 }));
 
-vi.mock('@/auth', async () => ({
-  ...(await import('@/auth/perform-session-logout')),
+vi.mock('@/auth/setup', () => ({
   authApi: { logout: auth.endSession },
   authStore: {
     getState: () => ({ user: auth.user, logout: auth.logoutStore }),
   },
-  tokenStorage: { clearTokens: vi.fn() },
+}));
+vi.mock('@/auth/redirect-to-login', () => ({
   redirectToLoginWithReload: auth.redirect,
 }));
 
@@ -75,11 +75,11 @@ describe('a query the API answers with 401', () => {
 
     await failQueryWith(new ApiClientError('Unauthorized', 401));
 
+    expect(auth.logoutStore).toHaveBeenCalledOnce();
     expect(auth.endSession).toHaveBeenCalledOnce();
     expect(auth.redirect).not.toHaveBeenCalled();
     finishLogout();
     await vi.waitFor(() => expect(auth.redirect).toHaveBeenCalledOnce());
-    expect(auth.logoutStore).toHaveBeenCalledOnce();
   });
 
   it.each([

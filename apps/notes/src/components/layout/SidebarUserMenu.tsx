@@ -28,14 +28,12 @@ export function SidebarUserMenu({
   isAnonymous = false,
 }: SidebarUserMenuProps) {
   const navigate = useNavigate();
-  const { mutate: logout } = useLogout();
+  const { mutateAsync: logout } = useLogout();
   const { t } = useTranslation('common');
   const openSettings = useSettingsStore((state) => state.open);
 
   const handleLogout = () => {
-    logout(undefined, {
-      onSuccess: redirectToLoginWithReload,
-    });
+    void logout().finally(redirectToLoginWithReload);
   };
 
   const displayName = isAnonymous ? t('anonymous.guest') : username;

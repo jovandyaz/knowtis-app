@@ -11,16 +11,12 @@ import { SectionHeader } from '../SectionHeader';
 
 export function AccountSection() {
   const { t } = useTranslation('common');
-  const { mutate: logout } = useLogout();
+  const { mutateAsync: logout } = useLogout();
   const close = useSettingsStore((s) => s.close);
 
   const handleLogout = () => {
-    logout(undefined, {
-      onSuccess: () => {
-        close();
-        redirectToLoginWithReload();
-      },
-    });
+    close();
+    void logout().finally(redirectToLoginWithReload);
   };
 
   return (

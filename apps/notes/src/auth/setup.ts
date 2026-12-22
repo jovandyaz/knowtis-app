@@ -75,7 +75,6 @@ function handleSessionExpired(): void {
   void performSessionLogout({
     authApi,
     authStore,
-    tokenStorage,
     redirect: redirectToLoginWithReload,
   });
 }
@@ -84,13 +83,12 @@ function handleLogoutInAnotherTab(): void {
   void performSessionLogout({
     authApi: null,
     authStore,
-    tokenStorage,
     redirect: redirectToLoginWithReload,
   });
 }
 
-// `@/lib/query-client` imports this module through `@/auth`, so the query
-// client is loaded lazily to avoid an import cycle.
+// `@/lib/query-client` imports this module, so the query client is loaded
+// lazily to avoid an import cycle.
 function invalidateProfileQuery(): void {
   void import('@/lib/query-client').then(({ queryClient }) =>
     queryClient.invalidateQueries({ queryKey: authQueryKeys.profile() })
@@ -107,8 +105,6 @@ createCrossTabSync({
     });
   },
 });
-
-export { performSessionLogout } from './perform-session-logout';
 
 /** Restores the session or creates an anonymous one. Throws SessionExpiredError
  *  only when the refresh credential is rejected; a server or network failure

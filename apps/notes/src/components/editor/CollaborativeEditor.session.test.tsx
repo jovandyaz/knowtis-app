@@ -23,12 +23,13 @@ let accessChanged: (() => void) | undefined;
 let expireSession: (() => void) | undefined;
 let connectedAs: string | undefined;
 
-vi.mock('@/auth', () => ({
+vi.mock('@/auth/setup', () => ({
   authApi,
   authStore: { getState: () => ({}) },
-  tokenStorage: {},
-  performSessionLogout: (...a: unknown[]) => performSessionLogout(...a),
   refreshAccessToken: vi.fn(),
+}));
+vi.mock('@/auth/perform-session-logout', () => ({
+  performSessionLogout: (...a: unknown[]) => performSessionLogout(...a),
 }));
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => navigate,

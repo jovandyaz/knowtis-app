@@ -25,10 +25,9 @@ vi.mock('@knowtis/api-client', async (importOriginal) => ({
   imagesApi: { upload: vi.fn(), import: vi.fn() },
 }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
-vi.mock('@/auth', () => ({
+vi.mock('@/auth/setup', () => ({
+  authApi: {},
   authStore: { getState: () => ({}) },
-  tokenStorage: {},
-  performSessionLogout: vi.fn(),
   refreshAccessToken: vi.fn(),
 }));
 vi.mock('@tanstack/react-router', () => ({

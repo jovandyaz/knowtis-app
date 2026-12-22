@@ -1,34 +1,40 @@
-import type {
-  AuthApiAdapter,
-  AuthStoreInstance,
-  TokenStorage,
-} from '@jovandyaz/auth-react';
+import type { AuthApiAdapter, AuthStoreInstance } from '@jovandyaz/auth-react';
 
 interface PerformSessionLogoutDeps {
   /** `null` when another tab already logged out: the refresh cookie it shares
    *  with this one may belong to a newer login by now. */
   authApi: Pick<AuthApiAdapter, 'logout'> | null;
   authStore: AuthStoreInstance;
-  tokenStorage: TokenStorage;
   redirect?: (() => void) | undefined;
 }
 
-/** Signs the user out and redirects once the server session is over, because a
- *  reload would cut that request. A guest stays put and keeps the session: this
- *  also runs after a refresh that worked, and a guest has no other credential. */
-export async function performSessionLogout({
+let inflightLogout: Promise<void> | null = null;
+
+/** Signs the user out at once and redirects when the session of this device is
+ *  over, because a reload before that would bring it back. Requests that fail
+ *  together share one logout. A guest stays put and keeps the session: this also
+ *  runs after a refresh that worked, and a guest has no other credential. */
+export function performSessionLogout(
+  deps: PerformSessionLogoutDeps
+): Promise<void> {
+  inflightLogout ??= signOut(deps).finally(() => {
+    inflightLogout = null;
+  });
+  return inflightLogout;
+}
+
+async function signOut({
   authApi,
   authStore,
-  tokenStorage,
   redirect,
 }: PerformSessionLogoutDeps): Promise<void> {
   const { user } = authStore.getState();
-  tokenStorage.clearTokens();
-  if (user && !user.isAnonymous) {
+  authStore.getState().logout();
+  if (user?.isAnonymous) {
+    return;
+  }
+  if (user) {
     await authApi?.logout();
   }
-  authStore.getState().logout();
-  if (!user?.isAnonymous) {
-    redirect?.();
-  }
+  redirect?.();
 }
