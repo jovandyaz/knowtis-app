@@ -31,6 +31,7 @@ describe('reconnecting after an outage', () => {
     async (_name, openPool) => {
       const { options } = await openPool();
 
+      expect(options.backoff).toBeGreaterThan(0);
       expect(options.backoff).toBeLessThanOrEqual(1);
     }
   );
