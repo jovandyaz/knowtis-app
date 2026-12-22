@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import { accessTokenFor } from '@/test/access-token';
 import {
   afterEach,
@@ -80,6 +82,7 @@ const REGISTERED = {
 const CREDENTIALS = { email: 'jane@knowtis.app', password: 'pass' };
 const GUEST_AT = accessTokenFor(GUEST.id, 'rotated');
 
+const runningTest = new AsyncLocalStorage<number>();
 let currentTest = 0;
 let replies: Record<string, { status: number; body: unknown }>;
 let sent: { path: string; body: unknown; authorization: string | undefined }[];
@@ -98,10 +101,12 @@ function refreshedAs(userId: string) {
   };
 }
 
-/** A test that times out keeps running. If its launch ends that late, it stops
- *  here instead of using the device of the next test. */
+/** A test that times out keeps running. Its launch stops here if it ends that
+ *  late, and `fetch` leaves the app it launched without an answer, so neither
+ *  uses the device of the next test. */
 async function launchApp() {
   const launchedBy = currentTest;
+  runningTest.enterWith(launchedBy);
   vi.resetModules();
   const app = await import('../setup');
   if (launchedBy !== currentTest) {
@@ -151,6 +156,9 @@ beforeEach(() => {
   };
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (runningTest.getStore() !== currentTest) {
+      return new Promise(() => undefined);
+    }
     const path = new URL(url).pathname.replace('/api/v1', '');
     const headers = init.headers as Record<string, string>;
     sent.push({
