@@ -9,6 +9,8 @@ A Capacitor 9 shell around a `mobile` build of [`apps/notes`](../notes). The web
 
 ## Commands
 
+> **Sign in before the first update of an older build.** Builds from before `@capacitor/preferences` was added have no launch marker that this one can read, so the first update signs the app out. An account only has to sign in again. A guest must sign in on the old build **before** updating, which moves the notes to the account; otherwise the notes are lost. Later updates keep the session.
+
 | Command                             | What it does                                                                                                                   |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `pnpm nx run notes-mobile:sync:ios` | Runs `bundle` (the `apps/notes` Vite config in mode `mobile`, output `dist/apps/notes-mobile`), then `cap sync ios`.           |
@@ -39,7 +41,7 @@ No paid Apple Developer Program is needed. A free Apple Account signs the app fo
 6. Pick the iPhone as the run destination and press **Run**.
 7. The first launch is blocked until you trust the developer: **Settings > General > VPN & Device Management**, select your Apple Account and trust it.
 
-A free provisioning profile expires after about 7 days and the app stops opening. Reinstall it from Xcode (steps 2 and 6) at least once a week; reinstalling over the existing app keeps your session. A free account also allows at most 3 sideloaded apps on a device at once.
+A free provisioning profile expires after about 7 days and the app stops opening. Reinstall it from Xcode (steps 2 and 6) at least once a week; reinstalling over the existing app keeps your session, except in the [first update of an older build](#commands). A free account also allows at most 3 sideloaded apps on a device at once.
 
 ## iPhone friends
 
