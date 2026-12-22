@@ -23,6 +23,7 @@ import {
   Post,
   Req,
   Res,
+  ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -30,6 +31,7 @@ import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 
+import { stackOf } from '../../core/errors/stack-of';
 import { unwrapOrThrow } from '../../core/http/unwrap-or-throw';
 import { AnonymousAuthService } from './application/services/anonymous-auth.service';
 import {
@@ -138,6 +140,7 @@ export class AuthSessionController {
   @ApiOperation({ summary: 'Login with email and password' })
   @ApiResponse({ status: 200, description: 'Login successful, returns tokens' })
   @ApiResponse({ status: 401, description: 'Invalid credentials' })
+  @ApiResponse({ status: 503, description: 'Guest data could not be moved' })
   @Public()
   @Throttle({ default: { limit: 5, ttl: 900000 } })
   @UseGuards(LocalAuthGuard)
@@ -153,6 +156,10 @@ export class AuthSessionController {
     @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
     const isNative = isNativeClient(origin, clientHeader);
+    // Before the session opens, so a failed move refuses the login instead of
+    // leaving a client that has already dropped the guest's credential.
+    await this.migrateGuest(dto, user.id);
+
     const result = await this.loginHandler.login(
       {
         id: user.id,
@@ -165,26 +172,16 @@ export class AuthSessionController {
 
     const data = unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
 
-    const { anonymousUserId, anonymousToken } = dto;
-
-    if (anonymousUserId && anonymousToken) {
-      try {
-        await this.verifyAndMigrateAnonymousData(
-          anonymousUserId,
-          anonymousToken,
-          data.user.id as string
-        );
-      } catch (error) {
-        this.logger.warn('Anonymous data migration failed during login', error);
-      }
-    }
-
     return this.respondWithTokens(res, data, origin, isNative);
   }
 
   @ApiOperation({ summary: 'Register a new user account' })
   @ApiResponse({ status: 201, description: 'User registered successfully' })
   @ApiResponse({ status: 409, description: 'Email already registered' })
+  @ApiResponse({
+    status: 503,
+    description: 'Account created, but guest data could not be moved',
+  })
   @Public()
   @Throttle({ default: { limit: 3, ttl: 900000 } })
   @Post('register')
@@ -204,19 +201,11 @@ export class AuthSessionController {
     });
     const data = unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
 
-    if (dto.anonymousUserId && dto.anonymousToken) {
-      try {
-        await this.verifyAndMigrateAnonymousData(
-          dto.anonymousUserId,
-          dto.anonymousToken,
-          data.user.id
-        );
-      } catch (error) {
-        this.logger.warn(
-          'Anonymous data migration failed during registration',
-          error
-        );
-      }
+    try {
+      await this.migrateGuest(dto, data.user.id);
+    } catch (error) {
+      await this.discardSession(data.tokens.refreshToken);
+      throw error;
     }
 
     return this.respondWithTokens(res, data, origin, isNative);
@@ -305,12 +294,47 @@ export class AuthSessionController {
     unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
   }
 
+  private async discardSession(refreshToken: string): Promise<void> {
+    try {
+      await this.revokeSession(refreshToken);
+    } catch (error) {
+      this.logger.error('Unissued session not revoked', stackOf(error));
+    }
+  }
+
   private extractRefreshToken(
     req: Request,
     dto: RefreshTokenDto,
     cookieName: string
   ): string | undefined {
     return req.cookies?.[cookieName] ?? dto.refreshToken;
+  }
+
+  private async migrateGuest(
+    guest: Pick<LoginDto, 'anonymousUserId' | 'anonymousToken'>,
+    registeredUserId: string
+  ): Promise<void> {
+    if (!guest.anonymousUserId || !guest.anonymousToken) {
+      return;
+    }
+
+    try {
+      await this.verifyAndMigrateAnonymousData(
+        guest.anonymousUserId,
+        guest.anonymousToken,
+        registeredUserId
+      );
+    } catch (error) {
+      if (
+        error instanceof ForbiddenException ||
+        error instanceof BadRequestException
+      ) {
+        this.logger.warn(`Guest data not moved: ${error.message}`);
+        return;
+      }
+      this.logger.error('Guest data move failed', stackOf(error));
+      throw new ServiceUnavailableException('Guest data could not be moved');
+    }
   }
 
   private async verifyAndMigrateAnonymousData(
