@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 import {
   useAuthApi,
@@ -148,6 +148,14 @@ export function useSessionManager(
     };
   }, []);
 
+  const refreshOrLogout = useCallback((): void => {
+    refreshCurrentSession(api, store, tokenStorage).catch((error: unknown) => {
+      if (isTerminalRef.current(error)) {
+        store.getState().logout();
+      }
+    });
+  }, [api, store, tokenStorage]);
+
   // --- Proactive refresh timer ---
   useEffect(() => {
     if (!registeredUserId) {
@@ -165,15 +173,7 @@ export function useSessionManager(
         0
       );
 
-      return setTimeout(() => {
-        refreshCurrentSession(api, store, tokenStorage).catch(
-          (error: unknown) => {
-            if (isTerminalRef.current(error)) {
-              store.getState().logout();
-            }
-          }
-        );
-      }, delay);
+      return setTimeout(refreshOrLogout, delay);
     }
 
     let timerId = scheduleRefresh();
@@ -191,7 +191,7 @@ export function useSessionManager(
       }
       unsubscribe();
     };
-  }, [api, tokenStorage, store, registeredUserId]);
+  }, [registeredUserId, refreshOrLogout, tokenStorage]);
 
   // --- Visibility change handler ---
   useEffect(() => {
@@ -210,13 +210,7 @@ export function useSessionManager(
         expiresAt !== null && expiresAt - Date.now() < refreshMarginRef.current;
 
       if (tokenMissing || tokenExpiringSoon) {
-        refreshCurrentSession(api, store, tokenStorage).catch(
-          (error: unknown) => {
-            if (isTerminalRef.current(error)) {
-              store.getState().logout();
-            }
-          }
-        );
+        refreshOrLogout();
       }
     }
 
@@ -224,5 +218,5 @@ export function useSessionManager(
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [api, store, tokenStorage, registeredUserId]);
+  }, [registeredUserId, refreshOrLogout, tokenStorage]);
 }
