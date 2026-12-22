@@ -17,16 +17,19 @@ import {
 import { ok } from 'neverthrow';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { buildCorsOptions } from '../../../config/cors-origins';
+import {
+  buildAllowedOrigins,
+  buildCorsOptions,
+} from '../../../config/cors-origins';
 import { validateEnv } from '../../../config/env.config';
 import { createValidationPipe } from '../../../config/validation-pipe';
 import { GlobalExceptionFilter } from '../../../core/filters/http-exception.filter';
 import {
   DATABASE_CONNECTION,
   DatabaseModule,
-  users,
   type Database,
-} from '../../../database';
+} from '../../../database/database.module';
+import { users } from '../../../database/schema/users.schema';
 import { DB_AVAILABLE } from '../../../test-support/database';
 import { applyBodyParsersExcludingOauth } from '../../oauth/oidc-mount.middleware';
 import { applyCspReportBodyParser } from '../../security/csp-report-body-parser';
@@ -37,6 +40,7 @@ const ATTACKER_EMAIL = `e-${ATTACKER_ID}@test.local`;
 const REGISTERED_EMAIL = `registered-${ATTACKER_ID}@test.local`;
 const PASSWORD = 'Attacker-Passw0rd!';
 const FRONTEND_ORIGIN = 'https://knowtis.app';
+const SIBLING_ORIGIN = 'https://sibling.knowtis.app';
 const ATTACKER_ORIGIN = 'https://evil.example';
 
 const CREDENTIALS = { email: ATTACKER_EMAIL, password: PASSWORD };
@@ -161,7 +165,9 @@ describe.runIf(DB_AVAILABLE)('auth session routes over HTTP (database)', () => {
       prefix: 'v',
     });
     app.use(cookieParser());
-    app.enableCors(buildCorsOptions([FRONTEND_ORIGIN]));
+    app.enableCors(
+      buildCorsOptions(buildAllowedOrigins('production', FRONTEND_ORIGIN))
+    );
     app.useGlobalFilters(
       new GlobalExceptionFilter(),
       new I18nValidationExceptionFilter({ detailedErrors: false })
@@ -211,15 +217,40 @@ describe.runIf(DB_AVAILABLE)('auth session routes over HTTP (database)', () => {
     ]);
   });
 
-  it('mints an anonymous session with JSON', async () => {
-    const response = await postJson('anonymous', {});
-    const { user } = (await response.json()) as { user: { id: string } };
-    await db.delete(users).where(eq(users.id, user.id));
+  describe.each([
+    ['no body', undefined],
+    ['an empty object', '{}'],
+  ])('JSON declared with %s', (_label, body) => {
+    const headers = {
+      'content-type': 'application/json',
+      origin: FRONTEND_ORIGIN,
+    };
 
-    expect(response.status).toBe(201);
-    expect(setCookies(response)).toEqual([
-      expect.stringMatching(REFRESH_COOKIE),
-    ]);
+    it('mints an anonymous session', async () => {
+      const response = await post('anonymous', headers, body);
+      const { user } = (await response.json()) as { user: { id: string } };
+      await db.delete(users).where(eq(users.id, user.id));
+
+      expect(response.status).toBe(201);
+      expect(setCookies(response)).toEqual([
+        expect.stringMatching(REFRESH_COOKIE),
+      ]);
+    });
+
+    it('refreshes from the cookie alone', async () => {
+      const { refreshToken } = crossSiteFields.refresh;
+
+      const response = await post(
+        'refresh',
+        { ...headers, cookie: `rid=${refreshToken}` },
+        body
+      );
+
+      expect(response.status).toBe(200);
+      expect(setCookies(response)).toEqual([
+        expect.stringMatching(REFRESH_COOKIE),
+      ]);
+    });
   });
 
   it.each(['application/json; charset=utf-8', 'Application/JSON'])(
@@ -234,14 +265,35 @@ describe.runIf(DB_AVAILABLE)('auth session routes over HTTP (database)', () => {
     }
   );
 
-  it('logs out without a body or a content type', async () => {
-    const response = await post('logout', { origin: FRONTEND_ORIGIN });
+  it.each(SESSION_ROUTES)(
+    'refuses a bodyless post without a content type to /auth/%s',
+    async (route) => {
+      const response = await post(route, { origin: SIBLING_ORIGIN });
 
-    expect(response.status).toBe(204);
-    expect(setCookies(response)).toEqual([
-      expect.stringMatching(CLEARED_REFRESH_COOKIE),
-    ]);
-  });
+      expect(setCookies(response)).toEqual([]);
+      expect(response.status).toBe(415);
+    }
+  );
+
+  it.each([
+    [FRONTEND_ORIGIN, FRONTEND_ORIGIN],
+    [SIBLING_ORIGIN, null],
+    [ATTACKER_ORIGIN, null],
+  ])(
+    'answers the JSON preflight from %s by allowing origin %s',
+    async (origin, allowed) => {
+      const response = await fetch(`${baseUrl}/api/v1/auth/logout`, {
+        method: 'OPTIONS',
+        headers: {
+          origin,
+          'access-control-request-method': 'POST',
+          'access-control-request-headers': 'content-type',
+        },
+      });
+
+      expect(response.headers.get('access-control-allow-origin')).toBe(allowed);
+    }
+  );
 
   describe.each(FORM_ENCTYPES)('a cross-site %s form', (enctype) => {
     it.each(SESSION_ROUTES)(
