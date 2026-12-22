@@ -30,11 +30,7 @@ function selectRegisteredUserId({
   return isAuthenticated && user && !user.isAnonymous ? user.id : null;
 }
 
-/**
- * Rejects only while the session it refreshes is still the current one: once
- * the user changed or a new token arrived, a late failure says nothing about
- * the session that replaced it.
- */
+/** A late failure says nothing about the session that replaced this one. */
 async function refreshCurrentSession(
   api: AuthApiAdapter,
   store: AuthStoreInstance,
