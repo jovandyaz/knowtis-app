@@ -1,9 +1,4 @@
-import {
-  BadRequestException,
-  Inject,
-  Injectable,
-  Logger,
-} from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
 
 import {
@@ -13,6 +8,8 @@ import {
   users,
   type Database,
 } from '../../../../database';
+
+export type GuestMigrationOutcome = 'moved' | 'not_a_guest';
 
 @Injectable()
 export class DrizzleAnonymousDataMigrationRepository {
@@ -28,8 +25,8 @@ export class DrizzleAnonymousDataMigrationRepository {
   async migrateAnonymousData(
     anonymousUserId: string,
     registeredUserId: string
-  ): Promise<void> {
-    await this.db.transaction(async (tx) => {
+  ): Promise<GuestMigrationOutcome> {
+    return this.db.transaction(async (tx) => {
       // Locks the guest row before its notes, the order capped note writes take,
       // so a racing write waits out the merge instead of deadlocking it or adding
       // a note the delete below would cascade away.
@@ -41,7 +38,7 @@ export class DrizzleAnonymousDataMigrationRepository {
         .for('update');
 
       if (!anonUser) {
-        throw new BadRequestException('Source user is not an anonymous user');
+        return 'not_a_guest';
       }
 
       await tx
@@ -59,6 +56,7 @@ export class DrizzleAnonymousDataMigrationRepository {
       this.logger.log(
         `Migrated anonymous data from ${anonymousUserId} to ${registeredUserId}`
       );
+      return 'moved';
     });
   }
 }

@@ -285,12 +285,31 @@ describe.runIf(DB_AVAILABLE)('auth session routes (database)', () => {
   });
 
   it('logs in when the guest stopped being one after its proof was checked', async () => {
-    failMoveOnce(
-      new BadRequestException('Source user is not an anonymous user')
+    const service = app.get(AnonymousAuthService);
+    const verify = service.verifyMigrationProof.bind(service);
+    vi.spyOn(service, 'verifyMigrationProof').mockImplementationOnce(
+      async (token, userId) => {
+        const verified = await verify(token, userId);
+        await db
+          .update(users)
+          .set({ isAnonymous: false })
+          .where(eq(users.id, userId));
+        return verified;
+      }
     );
 
     expect((await logIn()).status).toBe(200);
     expect(await sessionCountOf(REGISTERED_ID)).toBe(1);
+    expect(await noteOwner()).toBe(guest.id);
+  });
+
+  it('refuses the login when the move fails with an HTTP exception', async () => {
+    failMoveOnce(
+      new BadRequestException('Source user is not an anonymous user')
+    );
+
+    await expectNothingIssued(await logIn());
+    expect(await sessionCountOf(REGISTERED_ID)).toBe(0);
   });
 
   describe('a rotated token that comes back over the other transport', () => {

@@ -14,7 +14,6 @@ import {
   BadRequestException,
   Body,
   Controller,
-  ForbiddenException,
   Headers,
   HttpCode,
   HttpStatus,
@@ -311,52 +310,39 @@ export class AuthSessionController {
   }
 
   private async migrateGuest(
-    guest: Pick<LoginDto, 'anonymousUserId' | 'anonymousToken'>,
+    {
+      anonymousUserId,
+      anonymousToken,
+    }: Pick<LoginDto, 'anonymousUserId' | 'anonymousToken'>,
     registeredUserId: string
   ): Promise<void> {
-    if (!guest.anonymousUserId || !guest.anonymousToken) {
+    if (!anonymousUserId || !anonymousToken) {
       return;
     }
 
     try {
-      await this.verifyAndMigrateAnonymousData(
-        guest.anonymousUserId,
-        guest.anonymousToken,
-        registeredUserId
+      const verified = await this.anonymousAuthService.verifyMigrationProof(
+        anonymousToken,
+        anonymousUserId
       );
-    } catch (error) {
-      if (
-        error instanceof ForbiddenException ||
-        error instanceof BadRequestException
-      ) {
-        this.logger.warn(`Guest data not moved: ${error.message}`);
+      if (!verified) {
+        this.logger.warn(
+          'Guest data not moved: the token does not prove the guest'
+        );
         return;
       }
+
+      const outcome = await this.anonymousDataMigration.migrateAnonymousData(
+        anonymousUserId,
+        registeredUserId
+      );
+      if (outcome === 'not_a_guest') {
+        this.logger.warn('Guest data not moved: its owner is not a guest');
+      }
+    } catch (error) {
       this.logger.error('Guest data move failed', stackOf(error));
       throw new ServiceUnavailableException('Guest data could not be moved');
     }
-  }
-
-  private async verifyAndMigrateAnonymousData(
-    anonymousUserId: string,
-    anonymousToken: string,
-    registeredUserId: string
-  ): Promise<void> {
-    const verified = await this.anonymousAuthService.verifyMigrationProof(
-      anonymousToken,
-      anonymousUserId
-    );
-
-    if (!verified) {
-      throw new ForbiddenException(
-        'Invalid anonymous token: cannot verify ownership of anonymous session'
-      );
-    }
-
-    await this.anonymousDataMigration.migrateAnonymousData(
-      anonymousUserId,
-      registeredUserId
-    );
   }
 
   private respondWithTokens(
