@@ -63,17 +63,15 @@ export function errorMessage(error: unknown, redact: boolean): string {
 }
 
 // A call that fails inside a 200 stream still ends the step normally for the SDK.
-// `other` is a failure only after an error or without a raw reason: OpenRouter
-// closes a cut stream that way, while a reason the SDK cannot map keeps its raw one.
+// `other` is a failure only after an error: a provider also uses it for reasons it
+// cannot map. After an error the model got past, the step closes with its reason.
 function endedByProviderError(
   finishReason: string | null,
-  rawFinishReason: string | undefined,
   streamError: unknown
 ): boolean {
   return (
     FAILED_FINISH_REASONS.has(finishReason) ||
-    (finishReason === FINISH_REASON_OTHER &&
-      (streamError !== undefined || rawFinishReason === undefined))
+    (finishReason === FINISH_REASON_OTHER && streamError !== undefined)
   );
 }
 
@@ -237,7 +235,7 @@ export async function* runStepCall(
   let lastPartAt = callStartedAt;
 
   let streamError: unknown;
-  let rawFinishReason: string | undefined;
+  const invalidToolCalls = new Set<string>();
   let toolChoiceViolation: ToolChoiceViolationError | undefined;
   let result;
   let firstPartReceived = false;
@@ -372,12 +370,17 @@ export async function* runStepCall(
         }
         case 'tool-call':
           health.toolCalls += 1;
+          if (part.invalid) {
+            invalidToolCalls.add(part.toolCallId);
+          }
           break;
         case 'tool-result':
           health.toolsRan += 1;
           break;
         case 'tool-error':
-          health.toolsRan += 1;
+          if (!invalidToolCalls.has(part.toolCallId)) {
+            health.toolsRan += 1;
+          }
           health.toolErrors += 1;
           logger.warn({
             event: 'agent.tool.error',
@@ -390,7 +393,6 @@ export async function* runStepCall(
         case 'finish':
           health.finishReason =
             toolChoiceViolation?.finishReason ?? part.finishReason;
-          rawFinishReason = part.rawFinishReason;
           break;
         default:
           break;
@@ -424,9 +426,7 @@ export async function* runStepCall(
     if (stalled) {
       return { kind: STEP_CALL_KIND.STALLED, health, callStartedAt };
     }
-    if (
-      endedByProviderError(health.finishReason, rawFinishReason, streamError)
-    ) {
+    if (endedByProviderError(health.finishReason, streamError)) {
       return {
         kind: STEP_CALL_KIND.ERRORED,
         cause: streamError ?? new Error('The provider cut the response short'),

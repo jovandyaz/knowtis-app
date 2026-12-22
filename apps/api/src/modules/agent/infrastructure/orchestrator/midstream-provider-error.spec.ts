@@ -35,17 +35,17 @@ const PROVIDER_FAILURE = {
 function finish(
   unified: FinishReason,
   inputTokens = INPUT_TOKENS,
-  raw?: string
+  cache = { read: 0, write: 0 }
 ): StreamPart {
   return {
     type: 'finish',
-    finishReason: { unified, raw },
+    finishReason: { unified, raw: undefined },
     usage: {
       inputTokens: {
         total: inputTokens,
-        noCache: inputTokens,
-        cacheRead: 0,
-        cacheWrite: 0,
+        noCache: inputTokens - cache.read - cache.write,
+        cacheRead: cache.read,
+        cacheWrite: cache.write,
       },
       outputTokens: { total: OUTPUT_TOKENS, text: OUTPUT_TOKENS, reasoning: 0 },
     },
@@ -60,12 +60,12 @@ function text(delta: string): StreamPart[] {
   ];
 }
 
-const TOOL_CALL: StreamPart = {
+const TOOL_CALL = {
   type: 'tool-call',
   toolCallId: 'call-1',
   toolName: 'searchNotes',
   input: '{}',
-};
+} satisfies StreamPart;
 const FULL_ANSWER = [...text(ANSWER), finish('stop')];
 
 interface RunOptions {
@@ -88,9 +88,13 @@ function setup(calls: Record<string, StreamPart[][]>) {
   });
   const { registry, chain } = createTestChain(config, FALLBACK);
   const served: string[] = [];
+  const unavailable = new Set<string>();
   vi.spyOn(registry, 'languageModel').mockImplementation(
-    (model: string): LanguageModel =>
-      new MockLanguageModelV4({
+    (model: string): LanguageModel => {
+      if (unavailable.has(model)) {
+        throw new Error(`${model} is not configured`);
+      }
+      return new MockLanguageModelV4({
         doStream: async () => {
           served.push(model);
           const parts = calls[model]?.shift();
@@ -103,7 +107,8 @@ function setup(calls: Record<string, StreamPart[][]>) {
             }),
           };
         },
-      })
+      });
+    }
   );
   const searchNotes = vi.fn(async () => []);
   const tools: ToolSet = {
@@ -142,6 +147,7 @@ function setup(calls: Record<string, StreamPart[][]>) {
   return {
     run,
     served,
+    unavailable,
     searchNotes,
     recordFailure: vi.spyOn(chain.cooldown, 'recordFailure'),
     recordSuccess: vi.spyOn(chain.cooldown, 'recordSuccess'),
@@ -209,7 +215,7 @@ describe('a provider error sent inside a 200 stream', () => {
       });
 
       it('fails a continuation step over and bills the failed call too', async () => {
-        const { run, served } = setup({
+        const { run, served, recordFailure } = setup({
           [MODEL]: [[TOOL_CALL, finish('tool-calls')], failed],
           [FALLBACK]: [FULL_ANSWER],
         });
@@ -225,6 +231,7 @@ describe('a provider error sent inside a 200 stream', () => {
             outputTokens: 3 * OUTPUT_TOKENS,
           },
         });
+        expect(recordFailure).toHaveBeenCalledExactlyOnceWith('anthropic');
       });
 
       it('retries a BYOK turn once on the same model', async () => {
@@ -246,6 +253,25 @@ describe('a provider error sent inside a 200 stream', () => {
         const toolCallThenFailed = [TOOL_CALL, ...failed];
         const { run, served, searchNotes } = setup({
           [MODEL]: [[TOOL_CALL, finish('tool-calls')], toolCallThenFailed],
+          [FALLBACK]: [FULL_ANSWER],
+        });
+
+        const events = await run();
+
+        expect(served).toEqual([MODEL, MODEL, FALLBACK]);
+        expect(searchNotes).toHaveBeenCalledTimes(1);
+        expect(events.at(-1)).toMatchObject({ type: 'done' });
+      });
+
+      it.each([
+        ['malformed arguments', { ...TOOL_CALL, input: '{"query' }],
+        ['an unknown tool', { ...TOOL_CALL, toolName: 'missing' }],
+      ])('switches models after a call with %s', async (_, invalidCall) => {
+        const { run, served, searchNotes } = setup({
+          [MODEL]: [
+            [TOOL_CALL, finish('tool-calls')],
+            [invalidCall, ...failed],
+          ],
           [FALLBACK]: [FULL_ANSWER],
         });
 
@@ -298,33 +324,57 @@ describe('a provider error sent inside a 200 stream', () => {
     expect(events.at(-1)).toMatchObject({ type: 'error' });
   });
 
-  it('charges a failed first call to the budget of the model that takes over', async () => {
-    const { run, served } = setup({
-      [MODEL]: [[PROVIDER_FAILURE, finish('error', 1_000_000)]],
-      [FALLBACK]: [[TOOL_CALL, finish('tool-calls')]],
-    });
+  it.each([
+    { budget: 'USD', maxTurnTokens: 10_000_000, maxTurnCostUsd: 0.5 },
+    { budget: 'token', maxTurnTokens: 500_000, maxTurnCostUsd: 10 },
+  ])(
+    'charges a failed first call to the $budget budget of the model that takes over',
+    async ({ maxTurnTokens, maxTurnCostUsd }) => {
+      const { run, served } = setup({
+        [MODEL]: [[PROVIDER_FAILURE, finish('error', 1_000_000)]],
+        [FALLBACK]: [[TOOL_CALL, finish('tool-calls')]],
+      });
 
-    const events = await run({
-      maxTurnTokens: 10_000_000,
-      maxTurnCostUsd: 0.5,
-      pricing: { inputCostPerToken: 1e-6, outputCostPerToken: 1e-6 },
-    });
+      const events = await run({
+        maxTurnTokens,
+        maxTurnCostUsd,
+        pricing: { inputCostPerToken: 1e-6, outputCostPerToken: 1e-6 },
+      });
 
-    expect(served).toEqual([MODEL, FALLBACK]);
-    expect(events.at(-1)).toMatchObject({
-      type: 'done',
-      stopReason: 'token_budget',
-    });
-  });
+      expect(served).toEqual([MODEL, FALLBACK]);
+      expect(events.at(-1)).toMatchObject({
+        type: 'done',
+        stopReason: 'token_budget',
+      });
+    }
+  );
 
   it('reports the cached input of a failed turn', async () => {
     const { run } = setup({
-      [MODEL]: [[...text(PARTIAL), PROVIDER_FAILURE, finish('error')]],
+      [MODEL]: [
+        [
+          ...text(PARTIAL),
+          PROVIDER_FAILURE,
+          finish('error', INPUT_TOKENS, { read: 4, write: 3 }),
+        ],
+      ],
     });
 
     expect((await run()).at(-1)).toMatchObject({
       type: 'error',
-      usage: { cacheReadTokens: 0, cacheWriteTokens: 0 },
+      usage: { cacheReadTokens: 4, cacheWriteTokens: 3 },
+    });
+  });
+
+  it('reports what the first model spent when the last one cannot start', async () => {
+    const { run, unavailable } = setup({
+      [MODEL]: [[PROVIDER_FAILURE, finish('error')]],
+    });
+    unavailable.add(FALLBACK);
+
+    expect((await run()).at(-1)).toMatchObject({
+      type: 'error',
+      usage: { inputTokens: INPUT_TOKENS, outputTokens: OUTPUT_TOKENS },
     });
   });
 
@@ -357,7 +407,7 @@ describe('a provider error sent inside a 200 stream', () => {
     ]);
   });
 
-  it.each<FinishReason>(['error', 'interrupted', 'other'])(
+  it.each<FinishReason>(['error', 'interrupted'])(
     'reports a step that ends as %s without an error part',
     async (closing) => {
       const { run, recordFailure } = setup({
@@ -372,23 +422,9 @@ describe('a provider error sent inside a 200 stream', () => {
     }
   );
 
-  it('answers with the next model when the stream is cut before any text', async () => {
-    const { run, served } = setup({
-      [MODEL]: [[finish('other')]],
-      [FALLBACK]: [FULL_ANSWER],
-    });
-
-    const events = await run();
-
-    expect(served).toEqual([MODEL, FALLBACK]);
-    expect(textOf(events)).toBe(ANSWER);
-  });
-
   it('completes a step whose provider gave a reason the SDK cannot map', async () => {
     const { run } = setup({
-      [MODEL]: [
-        [...text(ANSWER), finish('other', INPUT_TOKENS, 'provider_specific')],
-      ],
+      [MODEL]: [[...text(ANSWER), finish('other')]],
     });
 
     expect((await run()).at(-1)).toMatchObject({

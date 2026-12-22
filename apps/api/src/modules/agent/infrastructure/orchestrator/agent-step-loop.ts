@@ -115,8 +115,8 @@ function canRetrySilentStep(health: StreamHealth, attempt: number): boolean {
 }
 
 // A BYOK turn must never bill another key, so a 429/503 gets one more shot on
-// the same key and model instead of failing over. Only before anything reached
-// the client, so nothing streamed is duplicated. No backoff here: the retried
+// the same key and model instead of failing over. Only before any answer
+// text, so nothing the client keeps is duplicated. No backoff here: the retried
 // step re-enters streamText, whose maxRetries backs off exponentially within
 // each call.
 function canRetryTransientStep(
@@ -556,7 +556,7 @@ export async function* runAgentStepLoop(
               : toError(cause, byok),
             result.usage
               ? turnUsageEvent(turnUsage, currentModel)
-              : fromStream
+              : fromStream || turn.stepUsage.inputTokens > 0
                 ? bestEffortUsage(currentModel, turn.stepUsage)
                 : undefined
           );
