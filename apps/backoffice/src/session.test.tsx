@@ -23,6 +23,7 @@ const STORED_SESSION = JSON.stringify({
 const ERROR_SCREEN = 'Something went wrong';
 
 const answers: Record<string, Answer> = {};
+const requestedPaths: string[] = [];
 
 const status =
   (code: number): Answer =>
@@ -36,12 +37,32 @@ function serverIsUp(): void {
     Response.json({ user: { ...ADMIN, role: USER_ROLE.ADMIN } });
 }
 
+/** A test that timed out keeps running, and would render into the next one. */
+async function openPage(path: string, signal: AbortSignal) {
+  const router = await loadPage(path);
+  signal.throwIfAborted();
+  render(<RouterProvider router={router} />);
+  return router;
+}
+
+async function expectOnlyTheErrorScreen(): Promise<void> {
+  await waitFor(() =>
+    expect(screen.getByText(ERROR_SCREEN)).toBeInTheDocument()
+  );
+  expect(screen.queryByRole('navigation')).toBeNull();
+  expect(requestedPaths.filter((path) => path.startsWith('/admin'))).toEqual(
+    []
+  );
+}
+
 beforeEach(() => {
+  requestedPaths.length = 0;
   localStorage.setItem(AUTH_STORAGE_KEY, STORED_SESSION);
   serverIsUp();
   stubDesktopViewport();
   vi.stubGlobal('fetch', (url: string) => {
     const path = new URL(url).pathname.replace('/api/v1', '');
+    requestedPaths.push(path);
     return (answers[path] ?? status(404))();
   });
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -55,15 +76,14 @@ afterEach(() => {
 });
 
 describe('booting with a stored session', () => {
-  it('leaves a failed boot at the login page on the error screen, not on access denied', async () => {
+  it('leaves a failed boot at the login page on the error screen, not on access denied', async ({
+    signal,
+  }) => {
     answers['/auth/refresh'] = status(503);
 
-    const router = await loadPage(ROUTES.LOGIN);
-    render(<RouterProvider router={router} />);
+    const router = await openPage(ROUTES.LOGIN, signal);
 
-    await waitFor(() =>
-      expect(screen.getByText(ERROR_SCREEN)).toBeInTheDocument()
-    );
+    await expectOnlyTheErrorScreen();
     expect(router.state.location.pathname).toBe(ROUTES.ROOT);
   });
 
@@ -77,17 +97,14 @@ describe('booting with a stored session', () => {
       ],
     ];
 
-    it.each(outages)(
+    it.for(outages)(
       '%s, keeps the session and shows the error screen',
-      async (_outage, answer) => {
+      async ([, answer], { signal }) => {
         answers[endpoint] = answer;
 
-        const router = await loadPage(ROUTES.USERS);
-        render(<RouterProvider router={router} />);
+        const router = await openPage(ROUTES.USERS, signal);
 
-        await waitFor(() =>
-          expect(screen.getByText(ERROR_SCREEN)).toBeInTheDocument()
-        );
+        await expectOnlyTheErrorScreen();
         expect(router.state.location.pathname).toBe(ROUTES.USERS);
         expect(localStorage.getItem(AUTH_STORAGE_KEY)).toBe(STORED_SESSION);
       }
@@ -131,9 +148,8 @@ describe('on an admin page', () => {
     answers['/admin/users'] = status(401);
   }
 
-  async function openUsersPage() {
-    const router = await loadPage(ROUTES.USERS);
-    render(<RouterProvider router={router} />);
+  async function openUsersPage(signal: AbortSignal) {
+    await openPage(ROUTES.USERS, signal);
     await waitFor(() =>
       expect(screen.getByText(LISTED_USER)).toBeInTheDocument()
     );
@@ -194,10 +210,10 @@ describe('on an admin page', () => {
     ],
   ];
 
-  it.each(discoveries)(
+  it.for(discoveries)(
     'leaves for the login page when %s, without a server logout',
-    async (_discovery, discover) => {
-      const page = await openUsersPage();
+    async ([, discover], { signal }) => {
+      const page = await openUsersPage(signal);
       sessionDies();
 
       await act(async () => discover(page));
@@ -208,8 +224,10 @@ describe('on an admin page', () => {
     }
   );
 
-  it('stays when another login replaces the session at once', async () => {
-    const { authStore } = await openUsersPage();
+  it('stays when another login replaces the session at once', async ({
+    signal,
+  }) => {
+    const { authStore } = await openUsersPage(signal);
 
     act(() => {
       authStore.getState().logout();
@@ -220,8 +238,10 @@ describe('on an admin page', () => {
     expect(screen.getByText(LISTED_USER)).toBeInTheDocument();
   });
 
-  it('signs out once on the server and only goes to the login page', async () => {
-    await openUsersPage();
+  it('signs out once on the server and only goes to the login page', async ({
+    signal,
+  }) => {
+    await openUsersPage(signal);
 
     await act(async () =>
       screen.getByRole('button', { name: 'Sign out' }).click()
