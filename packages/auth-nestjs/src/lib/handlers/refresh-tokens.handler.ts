@@ -143,7 +143,7 @@ export class RefreshTokensHandler {
         this.logger.warn(
           `Refresh token reuse for user ${payload.sub}. Invalidating family ${session.familyId}.`
         );
-        return err(AuthErrors.tokenReuseDetected(payload.sub));
+        return err(AuthErrors.tokenReuseDetected());
       case 'recovered':
         this.logger.warn(
           `Recovered family ${session.familyId}: a rotated refresh token came back and its successor was never used.`
@@ -169,6 +169,6 @@ export class RefreshTokensHandler {
     this.logger.warn(
       `Refresh token reuse (no session) for user ${userId}. Invalidating family ${familyId}.`
     );
-    return err(AuthErrors.tokenReuseDetected(userId));
+    return err(AuthErrors.tokenReuseDetected());
   }
 }

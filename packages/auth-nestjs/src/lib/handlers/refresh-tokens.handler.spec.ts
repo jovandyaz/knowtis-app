@@ -169,7 +169,7 @@ describe('RefreshTokensHandler', () => {
       expect(deps.sessionRepository.deleteAllByUserId).not.toHaveBeenCalled();
       expect(deps.eventEmitter.emit).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining('Invalidating family fam-1')
+        expect.stringContaining('user user-1. Invalidating family fam-1')
       );
     }
   );
