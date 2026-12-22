@@ -34,9 +34,12 @@ export async function performLogout(): Promise<void> {
   window.location.assign(ROUTES.LOGIN);
 }
 
+// A suspended tab hears of the logout late, maybe after the next login and
+// before it can read that login from storage. Only a reload is safe then: the
+// server call would revoke the new session, and a store write would erase it.
 createCrossTabSync({
   storageKey: AUTH_STORAGE_KEY,
-  onLogoutDetected: () => void performLogout(),
+  onLogoutDetected: () => window.location.reload(),
 });
 
 httpClient.setRefreshTokenCallback(async () => {
