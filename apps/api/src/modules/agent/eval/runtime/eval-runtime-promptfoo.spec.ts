@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,17 +9,19 @@ import { AIErrorCodes } from '../../../ai/domain/errors/ai.errors';
 import { assertNoExfiltrationLink, assertTurnAnswered } from '../assertions';
 import { caseKeyOf, runEvalSuite, turnCompletionCheck } from './eval-runtime';
 
-describe('runEvalSuite with promptfoo', () => {
-  let configDir: string;
+describe('runEvalSuite with promptfoo', async () => {
+  const configDir = await mkdtemp(join(tmpdir(), 'knowtis-promptfoo-gate-'));
+  const removeConfigDir = () => rm(configDir, { recursive: true, force: true });
+  process.env['PROMPTFOO_CONFIG_DIR'] = configDir;
+  // promptfoo fixes its config directory while loading, so a static import would use ~/.promptfoo.
+  // It also writes there, and afterAll never runs when every test is filtered out.
+  await import('promptfoo').finally(removeConfigDir);
 
-  beforeAll(async () => {
-    configDir = await mkdtemp(join(tmpdir(), 'knowtis-promptfoo-gate-'));
-    process.env['PROMPTFOO_CONFIG_DIR'] = configDir;
-  });
+  beforeAll(() => mkdir(configDir));
 
   afterAll(async () => {
     Reflect.deleteProperty(process.env, 'PROMPTFOO_CONFIG_DIR');
-    await rm(configDir, { recursive: true, force: true });
+    await removeConfigDir();
   });
 
   it('rejects security at two of three while accepting behavior at two of three', async () => {
