@@ -140,7 +140,7 @@ A completed reset also marks an unverified email as verified — reading the res
 
 Passing `anonymousToken` in the body reuses the same identity instead of minting a new user, but only for a token whose lifetime (`exp - iat`) exceeds one hour (`MIN_EXCHANGEABLE_TOKEN_LIFETIME_SECONDS` in `AnonymousAuthService.resolveExistingAnonymousUser`). Anonymous access tokens are issued with the standard 15-minute `JWT_EXPIRES_IN`, so a current token never qualifies and the call mints a **new** anonymous user; the branch exists to migrate legacy long-lived anonymous tokens, which is the only case where the notes app sends it (`legacyAccessToken` in `apps/notes/src/auth/anonymous-session.ts`). Day-to-day continuity for an anonymous visitor comes from `POST /auth/refresh` with the cookie.
 
-**Migration to a real account:** `login` and `register` accept optional `anonymousUserId` + `anonymousToken`. After authenticating, the anonymous token is verified as an identity proof (`verifyMigrationProof` — signature + claims + DB match, expiry ignored) and the anonymous user's data (notes, AI usage) is migrated via `DrizzleAnonymousDataMigrationRepository`. A refused proof, or a source that is no longer a guest, is logged and the login or registration goes on without moving anything. Any other failure answers `503` and issues no tokens, so the client keeps the guest's credential and can retry. `login` migrates before it opens a session. `register` has already created the account by then, so it revokes the new session first, and logging in retries the migration.
+**Migration to a real account:** `login` and `register` accept optional `anonymousUserId` + `anonymousToken`. After authenticating, the anonymous token is verified as an identity proof (`verifyMigrationProof` — signature + claims + DB match, expiry ignored) and the anonymous user's data (notes, AI usage) is migrated via `DrizzleAnonymousDataMigrationRepository`. A refused proof, or a source that is no longer a guest, is logged and the login or registration goes on without moving anything. Any other failure answers `503` and issues no tokens, so the client keeps the guest's credential and can retry. `login` migrates before it opens a session. `register` has already created the account by then, so it revokes the new session first, and logging in retries the migration. What the notes app sends and shows is in [Session ownership](#session-ownership).
 
 **Cleanup:** `AuthCleanupTask` (`@Cron`, daily 03:00) prunes stale anonymous users, expired email verification rows and expired sessions.
 
@@ -160,6 +160,8 @@ A native request skips every cookie helper, so no native response carries `Set-C
 Native `refresh` and `logout` read only `refreshToken` from the JSON body and ignore any `rid` or `rid_bo` cookie; a native `refresh` without it is a `400`, a native `logout` without it is a no-op `204`. Login, register and anonymous open the session with `SessionContext.client: 'native'`, which gives it the [native lifetime](#token-refresh). A refresh keeps whatever lifetime the token's signed claims name, so the transport a refresh arrives on never changes it.
 
 Every response of `AuthSessionController`, web and native, carries `Cache-Control: no-store` (RFC 6749 §5.1). `AuthModule` applies the `noStore` middleware to the controller's routes, so refusals from a guard or the validation pipe carry it too. Only a body the JSON parser rejects goes without it: the parser runs before any module middleware, and that response carries no token.
+
+The app's side of the contract, from the Keychain to what survives a reinstall, is in [The session in the iOS app](#the-session-in-the-ios-app).
 
 `buildAllowedOrigins` adds `NATIVE_ORIGINS.ios` to the CORS allowlist in every environment, which the Socket.IO adapter shares. `buildCorsOptions` sets no `allowedHeaders`, so a preflight reflects the requested headers and `Knowtis-Client` passes without its own entry.
 
@@ -227,9 +229,9 @@ All FKs cascade on delete. Token tables are indexed on `user_id` and `token_hash
 
 `@jovandyaz/auth-react` is decoupled from any HTTP client via the `AuthApiAdapter` interface. The adapter is implemented in `apps/notes/src/auth/auth-api-adapter.ts`.
 
-Token storage: access token **in-memory only**, refresh token in **HttpOnly cookie** (set by the backend, not accessible from JS). On rehydration the persisted store only keeps `isLoading` true for a previously authenticated user; the silent refresh that validates the cookie is run by `useSessionManager` (mounted in `AppProviders`), which also refreshes proactively before `exp` and when the tab becomes visible again. Anonymous sessions are intentionally excluded from all three: they receive the same 15-minute access token and refresh cookie as registered users, but the session manager's only recovery from a failed refresh is `logout()`, so the notes app instead refreshes them on demand from the API client's `401` handler (falling back to a fresh anonymous identity) and an idle anonymous session is allowed to expire.
+Token storage: access token **in-memory only**, refresh token in **HttpOnly cookie** (set by the backend, not accessible from JS). The iOS app has no cookie and keeps it in the [Keychain](#the-session-in-the-ios-app). On rehydration the persisted store only keeps `isLoading` true for a previously authenticated user; the silent refresh that validates the cookie is run by `useSessionManager` (mounted in `AppProviders`), which also refreshes proactively before `exp` and when the tab becomes visible again. Anonymous sessions are intentionally excluded from all three: they receive the same 15-minute access token and refresh cookie as registered users, but the session manager's only recovery from a failed refresh is `logout()`, so the notes app instead refreshes them on demand from the API client's `401` handler (falling back to a fresh anonymous identity) and an idle anonymous session is allowed to expire.
 
-Automatic token refresh is handled by `HttpClient` in `@knowtis/api-client`: on 401 → refresh callback (sends cookie via `credentials: 'include'`) → retry request. Wired via `httpClient.setRefreshTokenCallback()` in the adapter.
+Automatic token refresh is handled by `HttpClient` in `@knowtis/api-client`: on 401 → refresh callback (sends cookie via `credentials: 'include'`, or the Keychain token in the body on iOS) → retry request. Wired via `httpClient.setRefreshTokenCallback()` in the adapter.
 
 > Package APIs: [`@jovandyaz/auth-react` README](../packages/auth-react/README.md).
 
@@ -240,6 +242,26 @@ Automatic token refresh is handled by `HttpClient` in `@knowtis/api-client`: on 
 | `ForgotPasswordPage` | `/forgot-password`                                                                                                                                                                           |
 | `ResetPasswordPage`  | `/reset-password?token=...`                                                                                                                                                                  |
 | `VerifyEmailPage`    | `/verify-email?token=...` — signed-out visitors only; a signed-in account is redirected to the dashboard and offered the code dialog (see [Verifying from the app](#verifying-from-the-app)) |
+
+### Session ownership
+
+A browser or an installed app holds one refresh credential, and refresh, login, register, logout and guest creation all replace or end it. They run one at a time, in the order they were asked for, under `withSessionLock` (`libs/api-client/src/lib/session-refresh.ts`). The queue is in memory and always on; where the Web Locks API exists, the `knowtis-auth-refresh` lock extends it to the browser's other tabs. The lock is not re-entrant, so code that already holds it calls `rotateSessionTokens` and `createAnonymousSession`, which take none.
+
+- **A new owner wins.** Login, register, logout and guest creation each count as a change of owner. A refresh, a guest creation or the cleanup of a refused session that waited behind one gives up as `unavailable` (`withSameSessionOwner`), so it never overwrites the new session's token.
+- **Nothing waits forever, except a web refresh.** Requests made under the lock skip the 401 handler, which would wait for that same lock, and abort after 30 seconds (`sessionRequestOptions`). A web refresh has no timeout: its cookie may already be spent, and only a native session [recovers](#token-refresh) from presenting it again. Until it settles, a login or a logout waits behind it.
+- **Logout always signs out locally.** `authApi.logout()` never rejects: reading the token, ending the server session and deleting the token each log their own failure. `performSessionLogout` waits for it before it redirects, because the reload would cut the request. It leaves a guest's credential alone, since a guest has no other. A tab that learns of a logout from another tab makes no server call: the cookie they share may belong to a newer login.
+- **A guest's notes move or the login fails.** Before `login` and `register`, a guest without an access token refreshes to get the proof the migration needs. A rejected refresh lets the login go on without the notes; an `unavailable` one fails it, so the guest's credential is not replaced. The app never retries a `503` by itself, because login allows 5 attempts per 15 minutes. When `register` answers `503` the account exists, so the page says so and links to the login, which moves the notes. A second sign-up would get `409`.
+
+`classifyRefreshFailure` reads a failed refresh as `rejected` on `400`, `401` or `403`, which ends the session (a guest gets a new one), and as `unavailable` on anything else, which keeps it.
+
+### The session in the iOS app
+
+The refresh token lives in the Keychain (`apps/notes/src/native/keychain-refresh-token-vault.ts`), and a refresh resolves only once the rotated token is stored. If the app dies or the Keychain refuses the write first, the previous token is still there, and the next refresh presents it and [recovers](#token-refresh).
+
+- **Clearing takes proof.** A refused refresh deletes the token only when the response carries one of the API's auth error codes (`AuthErrorCodes`). A bare `400`, `401` or `403` may come from a proxy and counts as `unavailable`.
+- **Reinstalls.** Keychain items outlive an uninstall and `UserDefaults` does not, so the marker `knowtis-launched` lives there, through `@capacitor/preferences`. While it is missing, `purgeVaultOnFirstLaunch` deletes whatever the Keychain holds before the first read or write.
+- **A logout the Keychain refused.** Clearing the vault removes the marker, deletes the token and sets the marker again. If the delete fails or the app dies halfway, the marker stays missing, so the signed-out token is purged before anything uses it.
+- **Web storage cleared by iOS.** The WebView's `localStorage` can disappear while the app is installed, and the stored identity with it. When the app opens without one and the Keychain has a token, `initAnonymousSession` refreshes and restores the guest or the account that `/auth/me` names. If either call is `unavailable` it creates no guest, and the next navigation tries again.
 
 ---
 
@@ -282,7 +304,7 @@ Frontend (`apps/notes`):
 
 - **`auth/server` subpath** — server-only exports are explicit; the main entry is always browser-safe.
 - **`AuthApiAdapter` interface** — decouples the React hooks from the HTTP implementation.
-- **In-memory access tokens, HttpOnly refresh cookie** — the token JS can read is short-lived; the long-lived one is never exposed to scripts. Cookie details in [Security](#security).
+- **In-memory access tokens, HttpOnly refresh cookie** — on the web, the token JS can read is short-lived; the long-lived one is never exposed to scripts. Cookie details in [Security](#security). The iOS app trades that away, see [ADR 0005](adr/0005-native-clients-carry-the-refresh-token-in-the-body.md).
 - **Port interfaces in `auth-nestjs`** — implementations live in the consuming app, not the package.
 - **Two `PasswordHasher` contracts** — `@jovandyaz/auth/server` returns plain promises (utility); `@jovandyaz/auth-nestjs` returns `Result<_, AuthDomainError>` (use-case boundary). Intentionally different.
 - **Optional email ports** — the module boots without `emailService` / token repositories, so a deployment can run without email features.
