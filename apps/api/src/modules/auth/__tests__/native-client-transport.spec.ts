@@ -1,20 +1,30 @@
+import { join } from 'node:path';
+
 import {
-  LocalAuthGuard,
   LoginUserHandler,
   LogoutUserHandler,
   RefreshTokensHandler,
   RegisterUserHandler,
+  TOKEN_SERVICE,
 } from '@jovandyaz/auth-nestjs';
+import { AuthErrors } from '@jovandyaz/auth/server';
+import { AuthEmailService } from '@jovandyaz/email-nestjs';
 import {
+  Global,
   InternalServerErrorException,
+  Module,
   VersioningType,
-  type ExecutionContext,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { ConfigModule } from '@nestjs/config';
+import { EventEmitterModule } from '@nestjs/event-emitter';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import cookieParser from 'cookie-parser';
-import { I18nValidationExceptionFilter } from 'nestjs-i18n';
+import {
+  AcceptLanguageResolver,
+  I18nModule,
+  I18nValidationExceptionFilter,
+} from 'nestjs-i18n';
 import { err, ok } from 'neverthrow';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -24,8 +34,10 @@ import {
 } from '../../../config/cors-origins';
 import { createValidationPipe } from '../../../config/validation-pipe';
 import { GlobalExceptionFilter } from '../../../core/filters/http-exception.filter';
+import { DATABASE_CONNECTION } from '../../../database';
+import { infrastructureStub } from '../../../test-support/module-boot';
 import { AnonymousAuthService } from '../application/services/anonymous-auth.service';
-import { AuthSessionController } from '../auth-session.controller';
+import { AuthModule } from '../auth.module';
 import { DrizzleAnonymousDataMigrationRepository } from '../infrastructure/persistence/drizzle-anonymous-data-migration.repository';
 
 const AUTH_PATH = '/api/v1/auth';
@@ -76,15 +88,36 @@ const WEB_CALLERS = [
   },
 ];
 
+const CALLERS = [
+  { caller: 'the iOS app', headers: NATIVE_HEADERS },
+  ...WEB_CALLERS,
+];
+
 const CONFIG: Readonly<Record<string, string>> = {
   NODE_ENV: 'production',
   FRONTEND_URL: WEB_ORIGIN,
+  JWT_SECRET: 'a'.repeat(48),
+  JWT_REFRESH_SECRET: 'b'.repeat(48),
+  TOKEN_HASH_KEY: 'PQV5tRVJdT2jlfeIfLDEUYt4RREaWnkTZuwZ1qGf5pI=',
 };
+
+@Global()
+@Module({
+  providers: [
+    { provide: DATABASE_CONNECTION, useFactory: infrastructureStub },
+    { provide: AuthEmailService, useFactory: infrastructureStub },
+  ],
+  exports: [DATABASE_CONNECTION, AuthEmailService],
+})
+class StubInfrastructureModule {}
 
 describe('auth session transport for native clients', () => {
   let app: NestExpressApplication;
   let baseUrl: string;
-  let loginHandler: { login: ReturnType<typeof vi.fn> };
+  let loginHandler: {
+    login: ReturnType<typeof vi.fn>;
+    validateCredentials: ReturnType<typeof vi.fn>;
+  };
   let registerHandler: { execute: ReturnType<typeof vi.fn> };
   let refreshHandler: { execute: ReturnType<typeof vi.fn> };
   let logoutHandler: { execute: ReturnType<typeof vi.fn> };
@@ -116,7 +149,10 @@ describe('auth session transport for native clients', () => {
 
   beforeEach(async () => {
     const session = { user: USER, tokens: ISSUED };
-    loginHandler = { login: vi.fn().mockResolvedValue(ok(session)) };
+    loginHandler = {
+      login: vi.fn().mockResolvedValue(ok(session)),
+      validateCredentials: vi.fn().mockResolvedValue(ok(USER)),
+    };
     registerHandler = { execute: vi.fn().mockResolvedValue(ok(session)) };
     refreshHandler = { execute: vi.fn().mockResolvedValue(ok(ROTATED)) };
     logoutHandler = { execute: vi.fn().mockResolvedValue(ok(undefined)) };
@@ -127,27 +163,40 @@ describe('auth session transport for native clients', () => {
     };
 
     const moduleRef = await Test.createTestingModule({
-      controllers: [AuthSessionController],
-      providers: [
-        { provide: LoginUserHandler, useValue: loginHandler },
-        { provide: RegisterUserHandler, useValue: registerHandler },
-        { provide: RefreshTokensHandler, useValue: refreshHandler },
-        { provide: LogoutUserHandler, useValue: logoutHandler },
-        { provide: AnonymousAuthService, useValue: anonymousAuthService },
-        { provide: DrizzleAnonymousDataMigrationRepository, useValue: {} },
-        {
-          provide: ConfigService,
-          useValue: { get: (key: string) => CONFIG[key] },
-        },
+      imports: [
+        ConfigModule.forRoot({
+          isGlobal: true,
+          ignoreEnvFile: true,
+          skipProcessEnv: true,
+          load: [() => CONFIG],
+        }),
+        EventEmitterModule.forRoot(),
+        I18nModule.forRoot({
+          fallbackLanguage: 'en',
+          loaderOptions: {
+            path: join(__dirname, '../../../i18n/'),
+            watch: false,
+          },
+          resolvers: [AcceptLanguageResolver],
+        }),
+        StubInfrastructureModule,
+        AuthModule,
       ],
     })
-      .overrideGuard(LocalAuthGuard)
-      .useValue({
-        canActivate: (context: ExecutionContext) => {
-          context.switchToHttp().getRequest<{ user?: unknown }>().user = USER;
-          return true;
-        },
-      })
+      .overrideProvider(TOKEN_SERVICE)
+      .useFactory({ factory: infrastructureStub })
+      .overrideProvider(LoginUserHandler)
+      .useValue(loginHandler)
+      .overrideProvider(RegisterUserHandler)
+      .useValue(registerHandler)
+      .overrideProvider(RefreshTokensHandler)
+      .useValue(refreshHandler)
+      .overrideProvider(LogoutUserHandler)
+      .useValue(logoutHandler)
+      .overrideProvider(AnonymousAuthService)
+      .useValue(anonymousAuthService)
+      .overrideProvider(DrizzleAnonymousDataMigrationRepository)
+      .useValue({})
       .compile();
 
     app = moduleRef.createNestApplication<NestExpressApplication>();
@@ -209,7 +258,7 @@ describe('auth session transport for native clients', () => {
           tokens: { accessToken: ISSUED.accessToken },
         });
         expect(ridCookiesSetTo(response, ISSUED.refreshToken)).toHaveLength(1);
-        expect(response.headers.get('cache-control')).toBeNull();
+        expect(response.headers.get('cache-control')).toBe('no-store');
         expect(loginHandler.login.mock.calls[0]?.[1]).toStrictEqual({
           userAgent: USER_AGENT,
           ipAddress: expect.any(String),
@@ -217,24 +266,15 @@ describe('auth session transport for native clients', () => {
       }
     );
 
-    it('keeps a failed native login out of caches', async () => {
-      loginHandler.login.mockResolvedValue(SESSION_FAILED);
-
-      const response = await post('login', CREDENTIALS, NATIVE_HEADERS);
-
-      expect(response.status).toBe(500);
-      expect(response.headers.get('cache-control')).toBe('no-store');
-    });
-
-    it.each(WEB_CALLERS)(
-      'sends no cache-control on a failed login for $caller',
+    it.each(CALLERS)(
+      'keeps a failed login out of caches for $caller',
       async ({ headers }) => {
         loginHandler.login.mockResolvedValue(SESSION_FAILED);
 
         const response = await post('login', CREDENTIALS, headers);
 
         expect(response.status).toBe(500);
-        expect(response.headers.get('cache-control')).toBeNull();
+        expect(response.headers.get('cache-control')).toBe('no-store');
       }
     );
   });
@@ -267,7 +307,7 @@ describe('auth session transport for native clients', () => {
           tokens: { accessToken: ISSUED.accessToken },
         });
         expect(ridCookiesSetTo(response, ISSUED.refreshToken)).toHaveLength(1);
-        expect(response.headers.get('cache-control')).toBeNull();
+        expect(response.headers.get('cache-control')).toBe('no-store');
         expect(registerHandler.execute.mock.calls[0]?.[1]).toStrictEqual({
           userAgent: USER_AGENT,
           ipAddress: expect.any(String),
@@ -275,24 +315,15 @@ describe('auth session transport for native clients', () => {
       }
     );
 
-    it('keeps a failed native registration out of caches', async () => {
-      registerHandler.execute.mockResolvedValue(SESSION_FAILED);
-
-      const response = await post('register', REGISTRATION, NATIVE_HEADERS);
-
-      expect(response.status).toBe(500);
-      expect(response.headers.get('cache-control')).toBe('no-store');
-    });
-
-    it.each(WEB_CALLERS)(
-      'sends no cache-control on a failed registration for $caller',
+    it.each(CALLERS)(
+      'keeps a failed registration out of caches for $caller',
       async ({ headers }) => {
         registerHandler.execute.mockResolvedValue(SESSION_FAILED);
 
         const response = await post('register', REGISTRATION, headers);
 
         expect(response.status).toBe(500);
-        expect(response.headers.get('cache-control')).toBeNull();
+        expect(response.headers.get('cache-control')).toBe('no-store');
       }
     );
   });
@@ -320,26 +351,15 @@ describe('auth session transport for native clients', () => {
           accessToken: ISSUED.accessToken,
         });
         expect(ridCookiesSetTo(response, ISSUED.refreshToken)).toHaveLength(1);
-        expect(response.headers.get('cache-control')).toBeNull();
+        expect(response.headers.get('cache-control')).toBe('no-store');
         expect(
           anonymousAuthService.createAnonymousSession.mock.calls
         ).toStrictEqual([[undefined]]);
       }
     );
 
-    it('keeps a failed native anonymous session out of caches', async () => {
-      anonymousAuthService.createAnonymousSession.mockRejectedValue(
-        new InternalServerErrorException('Failed to create anonymous session')
-      );
-
-      const response = await post('anonymous', {}, NATIVE_HEADERS);
-
-      expect(response.status).toBe(500);
-      expect(response.headers.get('cache-control')).toBe('no-store');
-    });
-
-    it.each(WEB_CALLERS)(
-      'sends no cache-control on a failed anonymous session for $caller',
+    it.each(CALLERS)(
+      'keeps a failed anonymous session out of caches for $caller',
       async ({ headers }) => {
         anonymousAuthService.createAnonymousSession.mockRejectedValue(
           new InternalServerErrorException('Failed to create anonymous session')
@@ -348,7 +368,7 @@ describe('auth session transport for native clients', () => {
         const response = await post('anonymous', {}, headers);
 
         expect(response.status).toBe(500);
-        expect(response.headers.get('cache-control')).toBeNull();
+        expect(response.headers.get('cache-control')).toBe('no-store');
       }
     );
   });
@@ -409,17 +429,17 @@ describe('auth session transport for native clients', () => {
     });
 
     it.each(WEB_CALLERS)(
-      'sends no cache-control when $caller refreshes without a token',
+      'keeps the refusal out of caches when $caller refreshes without a token',
       async ({ headers }) => {
         const response = await post('refresh', {}, headers);
 
         expect(response.status).toBe(400);
-        expect(response.headers.get('cache-control')).toBeNull();
+        expect(response.headers.get('cache-control')).toBe('no-store');
       }
     );
 
     it.each(WEB_CALLERS)(
-      'sends no cache-control when $caller refreshes with a rejected token',
+      'keeps the refusal out of caches when $caller refreshes with a rejected token',
       async ({ headers }) => {
         refreshHandler.execute.mockResolvedValue(TOKEN_REJECTED);
 
@@ -430,7 +450,7 @@ describe('auth session transport for native clients', () => {
         );
 
         expect(response.status).toBe(401);
-        expect(response.headers.get('cache-control')).toBeNull();
+        expect(response.headers.get('cache-control')).toBe('no-store');
       }
     );
 
@@ -449,7 +469,7 @@ describe('auth session transport for native clients', () => {
         accessToken: ROTATED.accessToken,
       });
       expect(ridCookiesSetTo(response, ROTATED.refreshToken)).toHaveLength(1);
-      expect(response.headers.get('cache-control')).toBeNull();
+      expect(response.headers.get('cache-control')).toBe('no-store');
       expect(refreshHandler.execute.mock.calls).toStrictEqual([
         [COOKIE_REFRESH],
       ]);
@@ -486,7 +506,7 @@ describe('auth session transport for native clients', () => {
     });
 
     it.each(WEB_CALLERS)(
-      'sends no cache-control when $caller logs out',
+      'keeps a logout out of caches for $caller',
       async ({ headers }) => {
         const response = await post(
           'logout',
@@ -498,9 +518,35 @@ describe('auth session transport for native clients', () => {
         );
 
         expect(response.status).toBe(204);
-        expect(response.headers.get('cache-control')).toBeNull();
+        expect(response.headers.get('cache-control')).toBe('no-store');
       }
     );
+
+    it('answers a native logout without a token and revokes nothing', async () => {
+      const response = await post(
+        'logout',
+        {},
+        { ...NATIVE_HEADERS, cookie: `rid=${COOKIE_REFRESH}` }
+      );
+
+      expect(response.status).toBe(204);
+      expect(response.headers.getSetCookie()).toStrictEqual([]);
+      expect(logoutHandler.execute).not.toHaveBeenCalled();
+    });
+
+    it('keeps the web cookie when its logout is refused', async () => {
+      logoutHandler.execute.mockResolvedValue(TOKEN_REJECTED);
+
+      const response = await post(
+        'logout',
+        {},
+        { ...WEB_HEADERS, cookie: `rid=${COOKIE_REFRESH}` }
+      );
+
+      expect(response.status).toBe(401);
+      expect(response.headers.getSetCookie()).toStrictEqual([]);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    });
 
     it('still clears the rid cookie for a web origin sending the native header', async () => {
       const response = await post(
@@ -518,6 +564,46 @@ describe('auth session transport for native clients', () => {
       expect(logoutHandler.execute.mock.calls).toStrictEqual([
         [COOKIE_REFRESH],
       ]);
+    });
+  });
+
+  describe.each([
+    { caller: 'the iOS app', headers: NATIVE_HEADERS },
+    { caller: 'a web origin', headers: WEB_HEADERS },
+  ])('refusals of $caller that never reach a handler', ({ headers }) => {
+    it('keeps bad credentials out of caches', async () => {
+      loginHandler.validateCredentials.mockResolvedValue(
+        err(AuthErrors.invalidCredentials())
+      );
+
+      const response = await post('login', CREDENTIALS, headers);
+
+      expect(response.status).toBe(401);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(loginHandler.login).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { route: 'login', body: CREDENTIALS },
+      { route: 'register', body: REGISTRATION },
+      { route: 'anonymous', body: {} },
+      { route: 'refresh', body: { refreshToken: STORED_REFRESH } },
+      { route: 'logout', body: { refreshToken: STORED_REFRESH } },
+    ])(
+      'keeps a malformed $route body out of caches',
+      async ({ route, body }) => {
+        const response = await post(route, { ...body, unknown: true }, headers);
+
+        expect(response.status).toBe(400);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+      }
+    );
+
+    it('refuses a logout whose token is not a string', async () => {
+      const response = await post('logout', { refreshToken: ['x'] }, headers);
+
+      expect(response.status).toBe(400);
+      expect(logoutHandler.execute).not.toHaveBeenCalled();
     });
   });
 

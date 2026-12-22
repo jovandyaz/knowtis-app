@@ -57,17 +57,11 @@ const NATIVE_SESSION = { client: 'native' } as const satisfies Pick<
   'client'
 >;
 
-/** Marks a native response `no-store` before any return or throw, so its refusals stay out of caches too. */
-function identifyNativeClient(
-  res: Response,
+function isNativeClient(
   origin: string | undefined,
   clientHeader: string | undefined
 ): boolean {
-  const isNative = resolveNativePlatform(origin, clientHeader) !== null;
-  if (isNative) {
-    res.setHeader('Cache-Control', 'no-store');
-  }
-  return isNative;
+  return resolveNativePlatform(origin, clientHeader) !== null;
 }
 
 @ApiTags('Authentication')
@@ -118,7 +112,7 @@ export class AuthSessionController {
     @Headers('origin') origin?: string,
     @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
-    if (identifyNativeClient(res, origin, clientHeader)) {
+    if (isNativeClient(origin, clientHeader)) {
       const session = await this.anonymousAuthService.createAnonymousSession(
         dto.anonymousToken,
         NATIVE_SESSION
@@ -158,7 +152,7 @@ export class AuthSessionController {
     @Headers('origin') origin?: string,
     @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
-    const isNative = identifyNativeClient(res, origin, clientHeader);
+    const isNative = isNativeClient(origin, clientHeader);
     const result = await this.loginHandler.login(
       {
         id: user.id,
@@ -202,7 +196,7 @@ export class AuthSessionController {
     @Headers('origin') origin?: string,
     @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
-    const isNative = identifyNativeClient(res, origin, clientHeader);
+    const isNative = isNativeClient(origin, clientHeader);
     const result = await this.registerHandler.execute(dto, {
       userAgent,
       ipAddress,
@@ -242,7 +236,7 @@ export class AuthSessionController {
     @Headers('origin') origin?: string,
     @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
-    if (identifyNativeClient(res, origin, clientHeader)) {
+    if (isNativeClient(origin, clientHeader)) {
       return this.refreshNative(dto.refreshToken);
     }
 
@@ -277,7 +271,7 @@ export class AuthSessionController {
     @Headers('origin') origin?: string,
     @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
-    if (identifyNativeClient(res, origin, clientHeader)) {
+    if (isNativeClient(origin, clientHeader)) {
       await this.revokeSession(body.refreshToken);
       return;
     }
