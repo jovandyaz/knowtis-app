@@ -1,3 +1,4 @@
+import { accessTokenFor } from '@/test/access-token';
 import type { AuthResponse, AuthTokens } from '@jovandyaz/auth';
 import type { AuthStoreInstance, TokenStorage } from '@jovandyaz/auth-react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,6 +26,8 @@ function seedAnonymousSession(
   localStorage.setItem(ANON_STORAGE_KEY, value);
 }
 
+const ANON_AT = accessTokenFor('anon-1');
+
 const VALID_ANON_MARKER = {
   userId: 'anon-1',
   expiresAt: Date.now() + 60_000,
@@ -32,12 +35,18 @@ const VALID_ANON_MARKER = {
 
 function makeAnonymousContext(
   tokenStorage: TokenStorage,
-  authStore: AuthStoreInstance,
-  token = 'anon-jwt'
+  authStore: AuthStoreInstance
 ): void {
   seedAnonymousSession(VALID_ANON_MARKER);
-  vi.mocked(tokenStorage.getAccessToken).mockReturnValue(token);
-  authStore.getState().user = { isAnonymous: true } as ReturnType<
+  vi.mocked(tokenStorage.getAccessToken).mockReturnValue(ANON_AT);
+  showUser(authStore, { id: 'anon-1', isAnonymous: true });
+}
+
+function showUser(
+  authStore: AuthStoreInstance,
+  user: { id: string; isAnonymous: boolean }
+): void {
+  authStore.getState().user = user as ReturnType<
     AuthStoreInstance['getState']
   >['user'];
 }
@@ -100,7 +109,7 @@ const AUTH_RESPONSE: AuthResponse = {
 };
 
 const AUTH_TOKENS: AuthTokens = {
-  accessToken: 'new-at',
+  accessToken: accessTokenFor('1'),
   refreshToken: 'new-rt',
 };
 
@@ -112,6 +121,7 @@ async function rejectRefresh(url: string): Promise<AuthResponse> {
 }
 
 const TIMED_REQUEST = { skipAuth: true, signal: expect.any(AbortSignal) };
+const REVOKE_REQUEST = { ...TIMED_REQUEST, keepalive: true };
 
 describe('createAuthApiAdapter', () => {
   let httpClient: ReturnType<typeof createMockHttpClient>;
@@ -178,7 +188,7 @@ describe('createAuthApiAdapter', () => {
           email: 'a@b.com',
           password: 'pass',
           anonymousUserId: 'anon-1',
-          anonymousToken: 'anon-jwt',
+          anonymousToken: ANON_AT,
         }),
         TIMED_REQUEST
       );
@@ -291,7 +301,7 @@ describe('createAuthApiAdapter', () => {
           name: 'Test',
           password: 'pass',
           anonymousUserId: 'anon-1',
-          anonymousToken: 'anon-jwt',
+          anonymousToken: ANON_AT,
         }),
         TIMED_REQUEST
       );
@@ -353,7 +363,7 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/logout',
         {},
-        TIMED_REQUEST
+        REVOKE_REQUEST
       );
       expect(tokenStorage.clearTokens).toHaveBeenCalledOnce();
     });
@@ -373,6 +383,10 @@ describe('createAuthApiAdapter', () => {
   });
 
   describe('refreshToken', () => {
+    beforeEach(() => {
+      showUser(authStore, { id: '1', isAnonymous: false });
+    });
+
     it('calls POST /auth/refresh with empty body and stores access token only', async () => {
       httpClient.post.mockResolvedValue(AUTH_TOKENS);
       const adapter = createAuthApiAdapter({
@@ -386,9 +400,11 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/refresh',
         {},
-        { skipAuth: true }
+        TIMED_REQUEST
       );
-      expect(tokenStorage.setAccessToken).toHaveBeenCalledWith('new-at');
+      expect(tokenStorage.setAccessToken).toHaveBeenCalledWith(
+        AUTH_TOKENS.accessToken
+      );
       expect(result).toBe(AUTH_TOKENS);
     });
   });
@@ -510,32 +526,28 @@ describe('createAuthApiAdapter', () => {
   describe('refresh token callback', () => {
     it('returns new access token on successful refresh', async () => {
       httpClient.post.mockResolvedValue(AUTH_TOKENS);
-      authStore.getState().user = { isAnonymous: false } as ReturnType<
-        AuthStoreInstance['getState']
-      >['user'];
+      showUser(authStore, { id: '1', isAnonymous: false });
       createAuthApiAdapter({ httpClient, tokenStorage, authStore });
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
       const result = await callback();
 
-      expect(result).toBe('new-at');
+      expect(result).toBe(AUTH_TOKENS.accessToken);
     });
 
     it('refreshes an anonymous session via the refresh cookie', async () => {
       httpClient.post.mockResolvedValue(AUTH_TOKENS);
-      authStore.getState().user = { isAnonymous: true } as ReturnType<
-        AuthStoreInstance['getState']
-      >['user'];
+      showUser(authStore, { id: '1', isAnonymous: true });
       createAuthApiAdapter({ httpClient, tokenStorage, authStore });
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
       const result = await callback();
 
-      expect(result).toBe('new-at');
+      expect(result).toBe(AUTH_TOKENS.accessToken);
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/refresh',
         {},
-        { skipAuth: true }
+        TIMED_REQUEST
       );
     });
 
@@ -548,9 +560,7 @@ describe('createAuthApiAdapter', () => {
         user: { id: 'anon-2', name: 'Anonymous', isAnonymous: true },
         accessToken: 'replacement-at',
       });
-      authStore.getState().user = { isAnonymous: true } as ReturnType<
-        AuthStoreInstance['getState']
-      >['user'];
+      showUser(authStore, { id: '1', isAnonymous: true });
       createAuthApiAdapter({ httpClient, tokenStorage, authStore });
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
@@ -560,6 +570,7 @@ describe('createAuthApiAdapter', () => {
       expect(createAnonymousSession).toHaveBeenCalledWith(
         tokenStorage,
         authStore,
+        TIMED_REQUEST,
         undefined
       );
       expect(authStore.getState().logout).not.toHaveBeenCalled();
@@ -571,9 +582,7 @@ describe('createAuthApiAdapter', () => {
       httpClient.post.mockRejectedValue(
         new ApiClientError('Invalid refresh token', 401)
       );
-      authStore.getState().user = { isAnonymous: false } as ReturnType<
-        AuthStoreInstance['getState']
-      >['user'];
+      showUser(authStore, { id: '1', isAnonymous: false });
       createAuthApiAdapter({
         httpClient,
         tokenStorage,
@@ -601,9 +610,7 @@ describe('createAuthApiAdapter', () => {
         vi.mocked(createAnonymousSession).mockClear();
         const onSessionLost = vi.fn();
         httpClient.post.mockRejectedValue(failure);
-        authStore.getState().user = { isAnonymous: false } as ReturnType<
-          AuthStoreInstance['getState']
-        >['user'];
+        showUser(authStore, { id: '1', isAnonymous: false });
         createAuthApiAdapter({
           httpClient,
           tokenStorage,
@@ -625,9 +632,7 @@ describe('createAuthApiAdapter', () => {
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       const failure = new ApiClientError('Service Unavailable', 503);
       httpClient.post.mockRejectedValue(failure);
-      authStore.getState().user = { isAnonymous: true } as ReturnType<
-        AuthStoreInstance['getState']
-      >['user'];
+      showUser(authStore, { id: '1', isAnonymous: true });
       createAuthApiAdapter({ httpClient, tokenStorage, authStore });
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
@@ -706,7 +711,7 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/logout',
         { refreshToken: 'stored-rt' },
-        TIMED_REQUEST
+        REVOKE_REQUEST
       );
       expect(refreshTokenVault.clear).toHaveBeenCalledOnce();
       expect(tokenStorage.clearTokens).toHaveBeenCalledOnce();
@@ -753,13 +758,13 @@ describe('createAuthApiAdapter', () => {
     it('logs each of the three failures of one logout', async () => {
       const failures = [
         new Error('Keychain read'),
-        new ApiClientError('Network', 0),
         new Error('Keychain delete'),
+        new ApiClientError('Network', 0),
       ] as const;
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       refreshTokenVault.read.mockRejectedValue(failures[0]);
-      httpClient.post.mockRejectedValue(failures[1]);
-      refreshTokenVault.clear.mockRejectedValue(failures[2]);
+      refreshTokenVault.clear.mockRejectedValue(failures[1]);
+      httpClient.post.mockRejectedValue(failures[2]);
       const adapter = createNativeAdapter();
 
       await expect(adapter.logout()).resolves.toBeUndefined();
@@ -777,12 +782,13 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/logout',
         {},
-        TIMED_REQUEST
+        REVOKE_REQUEST
       );
       expect(refreshTokenVault.clear).toHaveBeenCalledOnce();
     });
 
     it('refreshToken sends the stored token and keeps the rotated one', async () => {
+      showUser(authStore, { id: '1', isAnonymous: false });
       httpClient.post.mockResolvedValue(AUTH_TOKENS);
       const adapter = createNativeAdapter();
 
@@ -805,9 +811,7 @@ describe('createAuthApiAdapter', () => {
         }
         return undefined;
       });
-      authStore.getState().user = { isAnonymous: false } as ReturnType<
-        AuthStoreInstance['getState']
-      >['user'];
+      showUser(authStore, { id: '1', isAnonymous: false });
       createNativeAdapter(onSessionLost);
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
@@ -823,9 +827,7 @@ describe('createAuthApiAdapter', () => {
     it('keeps the vault when the refresh cannot reach the server', async () => {
       const failure = new ApiClientError('Network error', 0);
       httpClient.post.mockRejectedValue(failure);
-      authStore.getState().user = { isAnonymous: false } as ReturnType<
-        AuthStoreInstance['getState']
-      >['user'];
+      showUser(authStore, { id: '1', isAnonymous: false });
       createNativeAdapter();
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
@@ -846,9 +848,7 @@ describe('createAuthApiAdapter', () => {
         accessToken: 'replacement-at',
         refreshToken: 'replacement-rt',
       });
-      authStore.getState().user = { isAnonymous: true } as ReturnType<
-        AuthStoreInstance['getState']
-      >['user'];
+      showUser(authStore, { id: '1', isAnonymous: true });
       createNativeAdapter();
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
@@ -857,12 +857,17 @@ describe('createAuthApiAdapter', () => {
       expect(createAnonymousSession).toHaveBeenCalledWith(
         tokenStorage,
         authStore,
+        TIMED_REQUEST,
         refreshTokenVault
       );
     });
   });
 
   describe('refreshToken idempotency', () => {
+    beforeEach(() => {
+      showUser(authStore, { id: '1', isAnonymous: false });
+    });
+
     it('coalesces concurrent refresh calls into a single POST /auth/refresh', async () => {
       let resolvePost: (value: AuthTokens) => void = () => {};
       httpClient.post.mockImplementation(
@@ -905,13 +910,13 @@ describe('createAuthApiAdapter', () => {
       await adapter.refreshToken();
 
       httpClient.post.mockResolvedValueOnce({
-        accessToken: 'second-at',
+        accessToken: accessTokenFor('1', 'second'),
         refreshToken: 'second-rt',
       });
       const second = await adapter.refreshToken();
 
       expect(httpClient.post).toHaveBeenCalledTimes(2);
-      expect(second.accessToken).toBe('second-at');
+      expect(second.accessToken).toBe(accessTokenFor('1', 'second'));
     });
 
     it('clears the in-flight promise on failure so retries are possible', async () => {

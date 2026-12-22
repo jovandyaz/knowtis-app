@@ -5,8 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from '@tanstack/react-router';
 
 import { applyServerFieldErrors } from '@/auth';
-import { getAnonymousUserId } from '@/auth/anonymous-session';
-import { NotesNotMovedError } from '@/auth/auth-api-adapter';
+import { getAnonymousUserId } from '@/auth/anonymous-identity';
 import { VerifyCodeStep } from '@/components/auth/VerifyCodeStep';
 import { ROUTES } from '@/config';
 import { useRateLimitState } from '@/hooks/useRateLimitState';
@@ -34,6 +33,9 @@ import {
 } from '@knowtis/design-system';
 
 import { AuthPageLayout } from './AuthPageLayout';
+
+/** The API answers it when it created the account but could not finish. */
+const SERVICE_UNAVAILABLE = 503;
 
 export function RegisterPage() {
   const { t } = useTranslation('auth');
@@ -119,9 +121,17 @@ export function RegisterPage() {
     ? registerMutation.error
     : null;
   const emailAlreadyRegistered = registerError?.status === 409;
-  const notesNotMoved = registerMutation.error instanceof NotesNotMovedError;
+  const isUnconfirmed = registerError?.status === SERVICE_UNAVAILABLE;
+  const notesNotMoved = isUnconfirmed && getAnonymousUserId() !== null;
   const hasFieldErrors =
     emailAlreadyRegistered || !!registerError?.errors?.length;
+
+  let failureMessage = t('register.failedError');
+  if (notesNotMoved) {
+    failureMessage = t('register.notesNotMoved');
+  } else if (isUnconfirmed) {
+    failureMessage = t('register.unconfirmed');
+  }
 
   return (
     <AuthPageLayout>
@@ -149,9 +159,7 @@ export function RegisterPage() {
             isError={registerMutation.isError}
             rateLimited={rateLimited}
             hasFieldErrors={hasFieldErrors}
-            fallbackMessage={t(
-              notesNotMoved ? 'register.notesNotMoved' : 'register.failedError'
-            )}
+            fallbackMessage={failureMessage}
           />
           {notesNotMoved && (
             <Link

@@ -1,10 +1,20 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { accessTokenFor } from '@/test/access-token';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 
 import { ANON_STORAGE_KEY } from '../constants';
 import { performSessionLogout } from '../perform-session-logout';
 
 const KEYCHAIN_KEY = 'knowtis.refresh_token';
 const LAUNCH_KEY = 'knowtis-launched';
+const WARM_UP_TIMEOUT_MS = 60_000;
 
 const device = vi.hoisted(() => ({
   keychain: new Map<string, string>(),
@@ -68,7 +78,9 @@ const REGISTERED = {
   isAnonymous: false,
 };
 const CREDENTIALS = { email: 'jane@knowtis.app', password: 'pass' };
+const GUEST_AT = accessTokenFor(GUEST.id, 'rotated');
 
+let currentTest = 0;
 let replies: Record<string, { status: number; body: unknown }>;
 let sent: { path: string; body: unknown; authorization: string | undefined }[];
 
@@ -76,9 +88,26 @@ function sentPaths(): string[] {
   return sent.map(({ path }) => path);
 }
 
-function launchApp() {
+function refreshedAs(userId: string) {
+  return {
+    status: 200,
+    body: {
+      accessToken: accessTokenFor(userId, 'rotated'),
+      refreshToken: 'rotated-rt',
+    },
+  };
+}
+
+/** A test that times out keeps running. If its launch ends that late, it stops
+ *  here instead of using the device of the next test. */
+async function launchApp() {
+  const launchedBy = currentTest;
   vi.resetModules();
-  return import('../setup');
+  const app = await import('../setup');
+  if (launchedBy !== currentTest) {
+    throw new Error('The test that launched the app is over');
+  }
+  return app;
 }
 
 function markedGuest(): string | undefined {
@@ -86,23 +115,25 @@ function markedGuest(): string | undefined {
   return marker ? JSON.parse(marker).userId : undefined;
 }
 
+beforeAll(async () => {
+  await launchApp();
+}, WARM_UP_TIMEOUT_MS);
+
 beforeEach(() => {
+  currentTest += 1;
   localStorage.clear();
   device.keychain.clear();
   device.preferences.clear();
   device.keychainRefusesDeletes = false;
   sent = [];
   replies = {
-    '/auth/refresh': {
-      status: 200,
-      body: { accessToken: 'rotated-at', refreshToken: 'rotated-rt' },
-    },
+    '/auth/refresh': refreshedAs(GUEST.id),
     '/auth/me': { status: 200, body: { user: GUEST } },
     '/auth/anonymous': {
       status: 201,
       body: {
         user: { id: 'guest-2', name: 'Guest', isAnonymous: true },
-        accessToken: 'guest-at',
+        accessToken: accessTokenFor('guest-2'),
         refreshToken: 'guest-rt',
       },
     },
@@ -111,7 +142,10 @@ beforeEach(() => {
       status: 200,
       body: {
         user: REGISTERED,
-        tokens: { accessToken: 'login-at', refreshToken: 'login-rt' },
+        tokens: {
+          accessToken: accessTokenFor(REGISTERED.id),
+          refreshToken: 'login-rt',
+        },
       },
     },
   };
@@ -153,16 +187,17 @@ describe('opening the iOS app after iOS cleared web storage', () => {
       }),
       expect.objectContaining({
         path: '/auth/me',
-        authorization: 'Bearer rotated-at',
+        authorization: `Bearer ${GUEST_AT}`,
       }),
     ]);
     expect(authStore.getState().user).toEqual(GUEST);
     expect(markedGuest()).toBe('guest-1');
-    expect(tokenStorage.getAccessToken()).toBe('rotated-at');
+    expect(tokenStorage.getAccessToken()).toBe(GUEST_AT);
     expect(device.keychain.get(KEYCHAIN_KEY)).toBe('rotated-rt');
   });
 
   it('restores a registered user', async () => {
+    replies['/auth/refresh'] = refreshedAs(REGISTERED.id);
     replies['/auth/me'].body = { user: REGISTERED };
     const { authStore, initAuth } = await launchApp();
 
@@ -228,19 +263,39 @@ describe('opening the iOS app after iOS cleared web storage', () => {
     expect(sent[2].body).toEqual({
       ...CREDENTIALS,
       anonymousUserId: 'guest-1',
-      anonymousToken: 'rotated-at',
+      anonymousToken: GUEST_AT,
     });
     expect(device.keychain.get(KEYCHAIN_KEY)).toBe('login-rt');
   });
 
   it('claims no guest when the stored session belongs to an account', async () => {
-    replies['/auth/me'].body = { user: REGISTERED };
+    replies['/auth/refresh'] = refreshedAs('user-2');
+    replies['/auth/me'].body = { user: { ...REGISTERED, id: 'user-2' } };
     const { authApi, authStore } = await launchApp();
 
     await authApi.login(CREDENTIALS);
 
     expect(sent.at(-1)?.body).toEqual(CREDENTIALS);
-    expect(authStore.getState().user).toBeNull();
+    expect(authStore.getState().user?.id).toBe(REGISTERED.id);
+    expect(markedGuest()).toBeUndefined();
+  });
+});
+
+describe('moving through the iOS app', () => {
+  it.each([
+    ['a guest', GUEST],
+    ['a registered user', REGISTERED],
+  ])('refreshes the session of %s once', async (_label, user) => {
+    device.preferences.set(LAUNCH_KEY, '1');
+    device.keychain.set(KEYCHAIN_KEY, 'stored-rt');
+    replies['/auth/refresh'] = refreshedAs(user.id);
+    replies['/auth/me'].body = { user };
+    const { initAuth } = await launchApp();
+
+    await initAuth();
+    await initAuth();
+
+    expect(sentPaths()).toEqual(['/auth/refresh', '/auth/me']);
   });
 });
 
@@ -265,6 +320,7 @@ describe('opening the iOS app for the first time', () => {
 
 describe('after a logout that neither the Keychain nor the server completed', () => {
   async function signOutInVain() {
+    replies['/auth/refresh'] = refreshedAs(REGISTERED.id);
     replies['/auth/me'].body = { user: REGISTERED };
     const app = await launchApp();
     await app.initAuth();
@@ -276,7 +332,6 @@ describe('after a logout that neither the Keychain nor the server completed', ()
     });
     expect(sentPaths().at(-1)).toBe('/auth/logout');
     expect(device.keychain.get(KEYCHAIN_KEY)).toBe('rotated-rt');
-    device.keychainRefusesDeletes = false;
     sent = [];
     return app;
   }
@@ -286,62 +341,73 @@ describe('after a logout that neither the Keychain nor the server completed', ()
     device.keychain.set(KEYCHAIN_KEY, 'stored-rt');
   });
 
-  it('opens as a new guest after a relaunch', async () => {
-    await signOutInVain();
-    const { authStore, initAuth } = await launchApp();
-
-    await initAuth();
-
-    expect(sentPaths()).toEqual(['/auth/anonymous']);
-    expect(authStore.getState().user?.id).toBe('guest-2');
-    expect(device.keychain.get(KEYCHAIN_KEY)).toBe('guest-rt');
-  });
-
-  it('opens as a new guest while the Keychain keeps refusing', async () => {
-    await signOutInVain();
-    device.keychainRefusesDeletes = true;
-    const { authStore, initAuth } = await launchApp();
-
-    await initAuth();
-
-    expect(sentPaths()).toEqual(['/auth/anonymous']);
-    expect(authStore.getState().user?.id).toBe('guest-2');
-  });
-
-  it.each(['initAuth', 'ensureGuestSession'] as const)(
-    'gives %s of the same process a new guest',
-    async (open) => {
+  describe.each([
+    ['the Keychain deletes again', false],
+    ['the Keychain keeps refusing deletes', true],
+  ])('while %s', (_label, keepsRefusing) => {
+    async function signOut() {
       const app = await signOutInVain();
+      device.keychainRefusesDeletes = keepsRefusing;
+      return app;
+    }
 
-      await app[open]();
+    it('opens as a new guest after a relaunch', async () => {
+      await signOut();
+      const { authStore, initAuth } = await launchApp();
+
+      await initAuth();
 
       expect(sentPaths()).toEqual(['/auth/anonymous']);
-      expect(app.authStore.getState().user?.id).toBe('guest-2');
-    }
-  );
-
-  it('takes no guest from the leftover token at the next login', async () => {
-    const { authApi } = await signOutInVain();
-
-    await authApi.login(CREDENTIALS);
-
-    expect(sent).toEqual([
-      expect.objectContaining({ path: '/auth/login', body: CREDENTIALS }),
-    ]);
-  });
-
-  it('keeps the session of the next login through a relaunch', async () => {
-    const { authApi } = await signOutInVain();
-    await authApi.login(CREDENTIALS);
-    sent = [];
-    const { authStore, initAuth } = await launchApp();
-
-    await initAuth();
-
-    expect(sent[0]).toMatchObject({
-      path: '/auth/refresh',
-      body: { refreshToken: 'login-rt' },
+      expect(authStore.getState().user?.id).toBe('guest-2');
+      expect(device.keychain.get(KEYCHAIN_KEY)).toBe('guest-rt');
     });
-    expect(authStore.getState().user).toEqual(REGISTERED);
+
+    it.each(['initAuth', 'ensureGuestSession'] as const)(
+      'gives %s of the same process a new guest',
+      async (open) => {
+        const app = await signOut();
+
+        await app[open]();
+
+        expect(sentPaths()).toEqual(['/auth/anonymous']);
+        expect(app.authStore.getState().user?.id).toBe('guest-2');
+      }
+    );
+
+    it('takes no guest from the leftover token at the next login', async () => {
+      const { authApi } = await signOut();
+
+      await authApi.login(CREDENTIALS);
+
+      expect(sent).toEqual([
+        expect.objectContaining({ path: '/auth/login', body: CREDENTIALS }),
+      ]);
+    });
+
+    it.each([
+      ['login', 'login-rt', REGISTERED.id],
+      ['guest', 'guest-rt', 'guest-2'],
+    ] as const)(
+      'keeps the session of the next %s through a relaunch',
+      async (next, stored, userId) => {
+        const app = await signOut();
+        await (next === 'login'
+          ? app.authApi.login(CREDENTIALS)
+          : app.initAuth());
+        sent = [];
+        replies['/auth/refresh'] = refreshedAs(userId);
+        const { authStore, initAuth } = await launchApp();
+
+        await initAuth();
+
+        expect(sent).toEqual([
+          expect.objectContaining({
+            path: '/auth/refresh',
+            body: { refreshToken: stored },
+          }),
+        ]);
+        expect(authStore.getState().user?.id).toBe(userId);
+      }
+    );
   });
 });

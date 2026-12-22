@@ -7,7 +7,9 @@ import { classifyRefreshFailure } from './refresh-failure';
 /** Web Lock name shared by every operation on the session credential so they
  *  serialize across tabs of the same browser. */
 const SESSION_LOCK_NAME = 'knowtis-auth-refresh';
-const SESSION_REQUEST_TIMEOUT_MS = 30_000;
+const SESSION_OPERATION_TIMEOUT_MS = 30_000;
+const COOKIE_REFRESH_TIMEOUT_MS = 10_000;
+const NO_RESPONSE = 0;
 const AUTH_ERROR_CODES: ReadonlySet<string | undefined> = new Set(
   Object.values(AuthErrorCodes)
 );
@@ -22,64 +24,92 @@ export interface RefreshTokenVault {
   clear(): Promise<void>;
 }
 
-/** A native response without a refresh token means the server took the cookie
- *  flow; storing nothing would sign the user out at the next refresh, long
- *  after the cause, so the response is refused here instead. */
-export async function writeRefreshToken(
-  vault: RefreshTokenVault,
-  refreshToken: string | undefined
-): Promise<void> {
-  if (!refreshToken) {
-    throw new Error('The native session response carried no refresh token');
-  }
-  await vault.write(refreshToken);
+/** What every request made under the session lock is sent with: a 401 must not
+ *  start a refresh that waits for that same lock, and all the requests of one
+ *  operation share its deadline, so a server that never answers cannot keep the
+ *  user from signing out. */
+export interface SessionRequest {
+  skipAuth: true;
+  signal: AbortSignal;
 }
 
-function withCrossTabLock<T>(task: () => Promise<T>): Promise<T> {
-  if (typeof navigator !== 'undefined' && navigator.locks) {
-    return navigator.locks.request(SESSION_LOCK_NAME, task) as Promise<T>;
+export type SessionTask<T> = (request: SessionRequest) => Promise<T>;
+
+/** Sees the access token of a refresh before anything can use it. A rejection
+ *  fails the refresh and leaves the rotated credential stored. */
+export type ConfirmSessionOwner = (
+  accessToken: string,
+  request: SessionRequest
+) => Promise<void>;
+
+/** A browser may deny the lock, and then the task runs without it, as where the
+ *  API does not exist. A task that did start never runs again. */
+async function withCrossTabLock<T>(task: () => Promise<T>): Promise<T> {
+  if (typeof navigator === 'undefined' || !navigator.locks) {
+    return task();
   }
-  return task();
+  let started = false;
+  try {
+    return (await navigator.locks.request(SESSION_LOCK_NAME, () => {
+      started = true;
+      return task();
+    })) as T;
+  } catch (error) {
+    if (started) {
+      throw error;
+    }
+    console.warn('[session] Web Lock refused, going on without it:', error);
+    return task();
+  }
 }
 
 /** Runs `task` once every operation queued before it has settled: in this tab
  *  always, and across tabs where the Web Locks API exists. Not re-entrant, so a
  *  task that awaits another locked operation never finishes. */
-export function withSessionLock<T>(task: () => Promise<T>): Promise<T> {
-  const run = sessionQueue.then(() => withCrossTabLock(task));
+export function withSessionLock<T>(task: SessionTask<T>): Promise<T> {
+  const run = sessionQueue.then(() =>
+    withCrossTabLock(() =>
+      task({
+        skipAuth: true,
+        signal: AbortSignal.timeout(SESSION_OPERATION_TIMEOUT_MS),
+      })
+    )
+  );
   sessionQueue = run.catch(() => undefined);
   return run;
 }
 
-/** Call it under the session lock once a login, a register, a logout or a new
- *  guest has replaced the session. */
+/** Call it under the session lock once a logout has ended the session.
+ *  `replaceSession` does it for a login, a register or a new guest. */
 export function markSessionOwnerChange(): void {
   sessionOwner += 1;
 }
 
 /** `withSessionLock` for work that belongs to the current session: it gives up,
- *  as `unavailable`, when another one took its place while it waited. */
-export function withSameSessionOwner<T>(task: () => Promise<T>): Promise<T> {
+ *  as `unavailable`, when another one of this tab took its place while it
+ *  waited. */
+export function withSameSessionOwner<T>(task: SessionTask<T>): Promise<T> {
   const owner = sessionOwner;
-  return withSessionLock(async () => {
+  return withSessionLock(async (request) => {
     if (sessionOwner !== owner) {
       throw new Error('The session changed hands while the operation waited');
     }
-    return task();
+    return task(request);
   });
 }
 
-/** What every request made under the session lock needs: a 401 must not start a
- *  refresh that waits for that same lock, and a server that never answers must
- *  not keep the user from signing out. */
-export function sessionRequestOptions(): {
-  skipAuth: true;
-  signal: AbortSignal;
-} {
-  return {
-    skipAuth: true,
-    signal: AbortSignal.timeout(SESSION_REQUEST_TIMEOUT_MS),
-  };
+/** Makes a login, a register or a new guest the session of this device. Takes no
+ *  lock, so every caller holds it. */
+export async function replaceSession(
+  tokens: { accessToken: string; refreshToken?: string | undefined },
+  tokenStorage: TokenStorage,
+  vault?: RefreshTokenVault
+): Promise<void> {
+  if (vault) {
+    await storeRefreshToken(vault, tokens.refreshToken);
+  }
+  markSessionOwnerChange();
+  tokenStorage.setAccessToken(tokens.accessToken);
 }
 
 /** In-tab single-flight plus the session lock, so concurrent callers and
@@ -87,13 +117,14 @@ export function sessionRequestOptions(): {
 export function refreshSessionTokens(
   httpClient: IHttpClient,
   tokenStorage: TokenStorage,
-  vault?: RefreshTokenVault
+  vault?: RefreshTokenVault,
+  confirmOwner?: ConfirmSessionOwner
 ): Promise<AuthTokens> {
   if (inflightRefresh) {
     return inflightRefresh;
   }
-  inflightRefresh = withSameSessionOwner(() =>
-    rotateSessionTokens(httpClient, tokenStorage, vault)
+  inflightRefresh = withSameSessionOwner((request) =>
+    rotateSessionTokens(httpClient, tokenStorage, request, vault, confirmOwner)
   ).finally(() => {
     inflightRefresh = null;
   });
@@ -101,29 +132,59 @@ export function refreshSessionTokens(
 }
 
 /** The refresh itself, for an operation that already holds the session lock. */
-export function rotateSessionTokens(
+export async function rotateSessionTokens(
   httpClient: IHttpClient,
   tokenStorage: TokenStorage,
-  vault?: RefreshTokenVault
+  request: SessionRequest,
+  vault?: RefreshTokenVault,
+  confirmOwner?: ConfirmSessionOwner
 ): Promise<AuthTokens> {
-  return vault
-    ? rotateVaultTokens(httpClient, tokenStorage, vault)
-    : rotateCookieTokens(httpClient, tokenStorage);
-}
-
-/** Has no timeout: the cookie of an abandoned refresh is already spent, and only
- *  a native session recovers from presenting it again. */
-async function rotateCookieTokens(
-  httpClient: IHttpClient,
-  tokenStorage: TokenStorage
-): Promise<AuthTokens> {
-  const tokens = await httpClient.post<AuthTokens>(
-    '/auth/refresh',
-    {},
-    { skipAuth: true }
-  );
+  const tokens = vault
+    ? await rotateVaultToken(httpClient, request, vault)
+    : await rotateCookie(httpClient);
+  await confirmOwner?.(tokens.accessToken, request);
   tokenStorage.setAccessToken(tokens.accessToken);
   return tokens;
+}
+
+/** A refresh nobody answered may still have spent the cookie. The API accepts it
+ *  again for 30 seconds, so both attempts together stay well inside them. */
+async function rotateCookie(httpClient: IHttpClient): Promise<AuthTokens> {
+  try {
+    return await postCookieRefresh(httpClient);
+  } catch (error) {
+    if (
+      ApiClientError.isApiClientError(error) &&
+      error.status === NO_RESPONSE
+    ) {
+      return postCookieRefresh(httpClient);
+    }
+    throw error;
+  }
+}
+
+function postCookieRefresh(httpClient: IHttpClient): Promise<AuthTokens> {
+  return httpClient.post<AuthTokens>(
+    '/auth/refresh',
+    {},
+    {
+      skipAuth: true,
+      signal: AbortSignal.timeout(COOKIE_REFRESH_TIMEOUT_MS),
+    }
+  );
+}
+
+/** A native response without a refresh token means the server took the cookie
+ *  flow; storing nothing would sign the user out at the next refresh, long
+ *  after the cause, so the response is refused here instead. */
+async function storeRefreshToken(
+  vault: RefreshTokenVault,
+  refreshToken: string | undefined
+): Promise<void> {
+  if (!refreshToken) {
+    throw new Error('The native session response carried no refresh token');
+  }
+  await vault.write(refreshToken);
 }
 
 function isRefusedByAuthApi(error: unknown): boolean {
@@ -136,9 +197,9 @@ function isRefusedByAuthApi(error: unknown): boolean {
  *  the rotated token is stored: the one it replaced is already spent. Clearing
  *  the vault cannot be undone, so it takes a refusal the API signed with one of
  *  its codes; a bare 4xx may come from a proxy and counts as `unavailable`. */
-async function rotateVaultTokens(
+async function rotateVaultToken(
   httpClient: IHttpClient,
-  tokenStorage: TokenStorage,
+  request: SessionRequest,
   vault: RefreshTokenVault
 ): Promise<AuthTokens> {
   const refreshToken = await vault.read();
@@ -150,7 +211,7 @@ async function rotateVaultTokens(
     tokens = await httpClient.post<AuthTokens>(
       '/auth/refresh',
       { refreshToken },
-      sessionRequestOptions()
+      request
     );
   } catch (error) {
     if (classifyRefreshFailure(error) === 'unavailable') {
@@ -164,7 +225,6 @@ async function rotateVaultTokens(
     await vault.clear();
     throw error;
   }
-  await writeRefreshToken(vault, tokens.refreshToken);
-  tokenStorage.setAccessToken(tokens.accessToken);
+  await storeRefreshToken(vault, tokens.refreshToken);
   return tokens;
 }

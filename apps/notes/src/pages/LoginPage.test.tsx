@@ -1,9 +1,13 @@
 import type { ReactNode } from 'react';
 
+import {
+  clearAnonymousSession,
+  persistAnonymousMarker,
+} from '@/auth/anonymous-identity';
 import i18n from '@/lib/i18n';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { ApiClientError } from '@knowtis/api-client';
 
@@ -21,6 +25,8 @@ vi.mock('@tanstack/react-router', () => ({
 beforeAll(async () => {
   await i18n.changeLanguage('en');
 });
+
+afterEach(clearAnonymousSession);
 
 async function submitLoginFailingWith(failure: Error) {
   const api = createAuthApiMock({ login: vi.fn().mockRejectedValue(failure) });
@@ -40,7 +46,7 @@ describe('LoginPage', () => {
     ['the server did not answer', new ApiClientError('signal timed out', 0)],
     [
       'the guest could not be refreshed',
-      new Error('The refresh was refused without an auth error code'),
+      new Error('The stored session could not be checked'),
     ],
   ])(
     'asks to try again, without retrying itself, when %s',
@@ -48,11 +54,23 @@ describe('LoginPage', () => {
       const api = await submitLoginFailingWith(failure);
 
       expect(await screen.findByRole('alert')).toHaveTextContent(
-        "We couldn't sign you in. Your notes are safe. Try again in a moment."
+        /^We couldn't sign you in. Try again in a moment.$/
       );
       expect(api.login).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('tells a guest that the notes are safe', async () => {
+    persistAnonymousMarker('guest-1');
+
+    await submitLoginFailingWith(
+      new ApiClientError('Internal server error', 503)
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "We couldn't sign you in. Your notes are safe. Try again in a moment."
+    );
+  });
 
   it('shows why the API refused the credentials', async () => {
     await submitLoginFailingWith(

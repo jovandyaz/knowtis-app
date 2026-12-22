@@ -1,4 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { accessTokenFor } from '@/test/access-token';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+
+import { persistAnonymousMarker } from '../anonymous-identity';
 
 const plugin = vi.hoisted(() => ({
   get: vi.fn(),
@@ -16,6 +27,8 @@ vi.mock('capacitor-secure-storage-plugin', () => ({
   SecureStoragePlugin: plugin,
 }));
 vi.mock('@capacitor/preferences', () => ({ Preferences: preferences }));
+
+const WARM_UP_TIMEOUT_MS = 60_000;
 
 const fetchMock = vi.fn();
 
@@ -44,13 +57,21 @@ function sentRequest(): {
 }
 
 describe('auth setup per platform', () => {
+  beforeAll(async () => {
+    await loadSetupOn('web');
+  }, WARM_UP_TIMEOUT_MS);
+
   beforeEach(() => {
+    persistAnonymousMarker('guest-1');
     vi.stubGlobal('fetch', fetchMock);
     fetchMock.mockResolvedValue({
       ok: true,
       status: 200,
       json: () =>
-        Promise.resolve({ accessToken: 'at', refreshToken: 'rotated-rt' }),
+        Promise.resolve({
+          accessToken: accessTokenFor('guest-1'),
+          refreshToken: 'rotated-rt',
+        }),
     });
     plugin.get.mockResolvedValue({ value: 'stored-rt' });
     plugin.set.mockResolvedValue({ value: true });

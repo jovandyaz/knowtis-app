@@ -55,12 +55,14 @@ export { resolveWsBaseUrl } from './lib/ws-url';
 export {
   markSessionOwnerChange,
   refreshSessionTokens,
+  replaceSession,
   rotateSessionTokens,
-  sessionRequestOptions,
   withSameSessionOwner,
   withSessionLock,
-  writeRefreshToken,
+  type ConfirmSessionOwner,
   type RefreshTokenVault,
+  type SessionRequest,
+  type SessionTask,
 } from './lib/session-refresh';
 
 export {

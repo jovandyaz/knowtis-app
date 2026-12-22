@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 
 import { applyServerFieldErrors, resolvePostLoginRedirect } from '@/auth';
+import { getAnonymousUserId } from '@/auth/anonymous-identity';
 import { ROUTES } from '@/config';
 import { useAutofillDetect } from '@/hooks/useAutofillDetect';
 import { useRateLimitState } from '@/hooks/useRateLimitState';
@@ -97,7 +98,11 @@ export function LoginPage() {
             isError={login.isError}
             rateLimited={rateLimited}
             hasFieldErrors={hasFieldErrors}
-            fallbackMessage={t('login.unavailable')}
+            fallbackMessage={t(
+              getAnonymousUserId()
+                ? 'login.unavailableToGuest'
+                : 'login.unavailable'
+            )}
           />
 
           <FormField

@@ -1,3 +1,4 @@
+import { accessTokenFor } from '@/test/access-token';
 import { refuseStorage } from '@/test/refuse-storage';
 import type { AuthStoreInstance, TokenStorage } from '@jovandyaz/auth-react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +18,7 @@ vi.mock('@knowtis/api-client', async (importOriginal) => {
   return { ...actual, httpClient: { post: vi.fn() } };
 });
 
+const REFRESHED_AT = accessTokenFor('existing-anon');
 const TIMED_REQUEST = { skipAuth: true, signal: expect.any(AbortSignal) };
 
 function stubNavigatorLocks(
@@ -213,7 +215,7 @@ describe('initAnonymousSession — demotion guard', () => {
       })
     );
     vi.mocked(httpClient.post).mockResolvedValue({
-      accessToken: 'refreshed-at',
+      accessToken: REFRESHED_AT,
     });
 
     const { store, state } = createMockAuthStore({
@@ -227,9 +229,9 @@ describe('initAnonymousSession — demotion guard', () => {
     expect(vi.mocked(httpClient.post)).toHaveBeenCalledWith(
       '/auth/refresh',
       {},
-      { skipAuth: true }
+      TIMED_REQUEST
     );
-    expect(tokenStorage.setAccessToken).toHaveBeenCalledWith('refreshed-at');
+    expect(tokenStorage.setAccessToken).toHaveBeenCalledWith(REFRESHED_AT);
     expect(state.setUser).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'existing-anon', isAnonymous: true })
     );
@@ -409,14 +411,14 @@ describe('initAnonymousSession — demotion guard', () => {
     await vi.waitFor(() => {
       expect(vi.mocked(httpClient.post)).toHaveBeenCalled();
     });
-    resolvePost({ accessToken: 'refreshed-at' });
+    resolvePost({ accessToken: REFRESHED_AT });
     await Promise.all([first, second]);
 
     expect(vi.mocked(httpClient.post)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(httpClient.post)).toHaveBeenCalledWith(
       '/auth/refresh',
       {},
-      { skipAuth: true }
+      TIMED_REQUEST
     );
   });
 
@@ -447,7 +449,7 @@ describe('initAnonymousSession — demotion guard', () => {
         events.push('start');
         await new Promise((resolve) => setTimeout(resolve, 0));
         events.push('end');
-        return { accessToken: 'refreshed-at' };
+        return { accessToken: REFRESHED_AT };
       });
 
       const { store } = createMockAuthStore({
@@ -482,7 +484,7 @@ describe('initAnonymousSession — demotion guard', () => {
       })
     );
     vi.mocked(httpClient.post).mockResolvedValue({
-      accessToken: 'refreshed-at',
+      accessToken: REFRESHED_AT,
     });
 
     const { store, state } = createMockAuthStore({
@@ -519,7 +521,7 @@ describe('initAnonymousSession — demotion guard', () => {
     await initAnonymousSession(tokenStorage, store);
 
     expect(localStorage.getItem(ANON_STORAGE_KEY)).not.toBeNull();
-    expect(vi.mocked(httpClient.post)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(httpClient.post)).toHaveBeenCalledTimes(2);
     expect(vi.mocked(httpClient.post)).not.toHaveBeenCalledWith(
       '/auth/anonymous',
       expect.anything(),
@@ -629,7 +631,7 @@ describe('initAnonymousSession with a refresh-token vault', () => {
       })
     );
     vi.mocked(httpClient.post).mockResolvedValue({
-      accessToken: 'refreshed-at',
+      accessToken: REFRESHED_AT,
       refreshToken: 'rotated-rt',
     });
     const vault = createMockVault('stored-rt');

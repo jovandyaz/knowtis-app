@@ -1,6 +1,9 @@
 import type { ReactNode } from 'react';
 
-import { NotesNotMovedError } from '@/auth/auth-api-adapter';
+import {
+  clearAnonymousSession,
+  persistAnonymousMarker,
+} from '@/auth/anonymous-identity';
 import i18n from '@/lib/i18n';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -43,6 +46,7 @@ const PASSWORD = 'Str0ng!pass';
 const CODE = '123456';
 const CODE_LABEL = 'Verification code';
 const APP_HOME = '/dashboard';
+const UNCONFIRMED = new ApiClientError('Internal server error', 503);
 
 beforeAll(async () => {
   await i18n.changeLanguage('en');
@@ -50,6 +54,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearAnonymousSession();
 });
 
 function renderPage(api = createAuthApiMock()) {
@@ -133,18 +138,16 @@ describe('RegisterPage', () => {
     expect(reclaim).toHaveAttribute('href', '/forgot-password');
   });
 
-  it('says the account exists and leads to sign in when the notes could not move', async () => {
+  it('leads a guest to sign in when the account may exist without the notes', async () => {
+    persistAnonymousMarker('guest-1');
     const api = renderPage(
-      createAuthApiMock({
-        register: vi.fn().mockRejectedValue(new NotesNotMovedError()),
-      })
+      createAuthApiMock({ register: vi.fn().mockRejectedValue(UNCONFIRMED) })
     );
 
     await submitRegistration();
 
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(
-      "Your account was created, but your notes haven't moved to it yet. Sign in to move them."
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Your account may have been created, but your notes haven't moved to it yet. Try signing in to move them."
     );
     expect(
       screen.getByRole('link', { name: 'Sign in and move my notes' })
@@ -152,10 +155,29 @@ describe('RegisterPage', () => {
     expect(api.register).toHaveBeenCalledTimes(1);
   });
 
+  it('mentions no notes to someone who had none', async () => {
+    renderPage(
+      createAuthApiMock({ register: vi.fn().mockRejectedValue(UNCONFIRMED) })
+    );
+
+    await submitRegistration();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /^Your account may have been created. Try signing in.$/
+    );
+    expect(
+      screen.queryByRole('link', { name: 'Sign in and move my notes' })
+    ).toBeNull();
+  });
+
   it.each([
-    ['a masked server error', new ApiClientError('Internal server error', 503)],
-    ['a Keychain failure', new Error('Keychain error -34018')],
-  ])('claims no account after %s', async (_label, failure) => {
+    ['a request nobody answered', new ApiClientError('signal timed out', 0)],
+    [
+      'a guest that could not be refreshed',
+      new Error('The stored session could not be checked'),
+    ],
+  ])('asks to try again after %s', async (_label, failure) => {
+    persistAnonymousMarker('guest-1');
     renderPage(
       createAuthApiMock({ register: vi.fn().mockRejectedValue(failure) })
     );
@@ -163,7 +185,7 @@ describe('RegisterPage', () => {
     await submitRegistration();
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      /^Registration failed$/
+      /^We couldn't create your account. Try again in a moment.$/
     );
   });
 });

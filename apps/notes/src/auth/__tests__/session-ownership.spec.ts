@@ -1,7 +1,11 @@
+import { accessTokenFor } from '@/test/access-token';
+import { refuseStorage } from '@/test/refuse-storage';
 import {
   createAuthStore,
   createTokenStorage,
+  readPersistedAuth,
   type AuthStoreInstance,
+  type AuthUserProfile,
   type TokenStorage,
 } from '@jovandyaz/auth-react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,12 +13,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   classifyRefreshFailure,
   httpClient,
+  isClientError,
   type RefreshTokenVault,
 } from '@knowtis/api-client';
+import { safeLocalStorage } from '@knowtis/shared-util';
 
-import { getAnonymousUserId, initAnonymousSession } from '../anonymous-session';
+import { getAnonymousUserId } from '../anonymous-identity';
+import { initAnonymousSession } from '../anonymous-session';
 import { createAuthApiAdapter } from '../auth-api-adapter';
-import { ANON_STORAGE_KEY } from '../constants';
+import { ANON_STORAGE_KEY, AUTH_STORAGE_KEY } from '../constants';
+import { performSessionLogout } from '../perform-session-logout';
+
+const reloadApp = vi.hoisted(() => vi.fn());
+
+vi.mock('../reload-app', () => ({ reloadApp }));
 
 interface Reply {
   status: number;
@@ -24,6 +36,8 @@ interface Reply {
 interface SentRequest {
   path: string;
   body: Record<string, unknown>;
+  signal: AbortSignal | null | undefined;
+  keepalive: boolean | undefined;
 }
 
 const CREDENTIALS = { email: 'a@b.com', name: 'Test', password: 'pass' };
@@ -35,22 +49,23 @@ const REGISTERED = {
 };
 const GUEST = { ...REGISTERED, id: 'guest-1', email: '', isAnonymous: true };
 
+const LOGIN_AT = accessTokenFor('user-1', 'login');
+const GUEST_AT = accessTokenFor('guest-1', 'rotated');
+const GUEST_3_AT = accessTokenFor('guest-3', 'rotated');
+const NEW_GUEST_AT = accessTokenFor('guest-2', 'created');
+
 const OPENED: Reply = {
   status: 200,
   body: {
     user: REGISTERED,
-    tokens: { accessToken: 'login-at', refreshToken: 'login-rt' },
+    tokens: { accessToken: LOGIN_AT, refreshToken: 'login-rt' },
   },
-};
-const ROTATED: Reply = {
-  status: 200,
-  body: { accessToken: 'rotated-at', refreshToken: 'rotated-rt' },
 };
 const GUEST_CREATED: Reply = {
   status: 201,
   body: {
     user: { id: 'guest-2', name: 'Guest', isAnonymous: true },
-    accessToken: 'guest-at',
+    accessToken: NEW_GUEST_AT,
     refreshToken: 'guest-rt',
   },
 };
@@ -64,7 +79,22 @@ const UNAVAILABLE: Reply = {
 };
 const PROXY_REFUSAL: Reply = { status: 403, body: '<html>Forbidden</html>' };
 const UNAUTHORIZED: Reply = { status: 401, body: { message: 'Unauthorized' } };
+const THROTTLED: Reply = { status: 429, body: { message: 'Slow down' } };
 const NO_CONTENT: Reply = { status: 204 };
+
+function rotatedFor(userId: string): Reply {
+  return {
+    status: 200,
+    body: {
+      accessToken: accessTokenFor(userId, 'rotated'),
+      refreshToken: 'rotated-rt',
+    },
+  };
+}
+
+function profileOf(user: AuthUserProfile): Reply {
+  return { status: 200, body: { user } };
+}
 
 function createStatefulVault(stored: string | null) {
   let token = stored;
@@ -91,12 +121,19 @@ function createLockManager() {
   };
 }
 
+const openGates: (() => void)[] = [];
+
 function createGate() {
   let open: () => void = () => undefined;
   const opened = new Promise<void>((resolve) => {
     open = resolve;
   });
+  openGates.push(() => open());
   return { opened, open: () => open() };
+}
+
+function neverAnswer(): Promise<Reply> {
+  return createGate().opened.then(() => UNAVAILABLE);
 }
 
 function untilAborted(signal: AbortSignal | null | undefined): Promise<never> {
@@ -106,18 +143,26 @@ function untilAborted(signal: AbortSignal | null | undefined): Promise<never> {
 }
 
 function stubTimeouts() {
-  const expirations: (() => void)[] = [];
-  vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+  const limits = new Map<AbortSignal, { ms: number; expire: () => void }>();
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
     const controller = new AbortController();
-    expirations.push(() =>
-      controller.abort(new DOMException('signal timed out', 'TimeoutError'))
-    );
+    limits.set(controller.signal, {
+      ms,
+      expire: () =>
+        controller.abort(new DOMException('signal timed out', 'TimeoutError')),
+    });
     return controller.signal;
   });
-  return async function expireRequest(index: number): Promise<void> {
-    await vi.waitFor(() => expect(expirations.length).toBeGreaterThan(index));
-    await letPendingWorkRun();
-    expirations[index]?.();
+  function limitOf(path: string) {
+    const signal = sent.findLast((request) => request.path === path)?.signal;
+    return signal ? limits.get(signal) : undefined;
+  }
+  return {
+    msOf: (path: string) => limitOf(path)?.ms,
+    async expire(path: string): Promise<void> {
+      await vi.waitFor(() => expect(sentPaths()).toContain(path));
+      limitOf(path)?.expire();
+    },
   };
 }
 
@@ -142,6 +187,10 @@ function markGuest(userId: string): void {
     ANON_STORAGE_KEY,
     JSON.stringify({ userId, expiresAt: Date.now() + 60_000 })
   );
+}
+
+function persistedUserId(): unknown {
+  return readPersistedAuth(AUTH_STORAGE_KEY)?.user?.['id'];
 }
 
 function sentPaths(): string[] {
@@ -171,12 +220,17 @@ beforeEach(() => {
     '/auth/login': () => OPENED,
     '/auth/register': () => OPENED,
     '/auth/logout': () => NO_CONTENT,
-    '/auth/refresh': () => ROTATED,
+    '/auth/refresh': () => rotatedFor('guest-1'),
+    '/auth/me': () => profileOf(GUEST),
     '/auth/anonymous': () => GUEST_CREATED,
     '/notes': () => UNAUTHORIZED,
   };
   tokenStorage = createTokenStorage();
-  authStore = createAuthStore({ tokenStorage, storageKey: 'test-auth' });
+  authStore = createAuthStore({
+    tokenStorage,
+    storageKey: AUTH_STORAGE_KEY,
+    storage: safeLocalStorage,
+  });
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -184,6 +238,8 @@ beforeEach(() => {
     sent.push({
       path,
       body: init.body ? JSON.parse(init.body as string) : {},
+      signal: init.signal,
+      keepalive: init.keepalive,
     });
     const { status, body } = await Promise.race([
       replies[path](),
@@ -193,10 +249,13 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
-  localStorage.clear();
+afterEach(async () => {
+  openGates.splice(0).forEach((open) => open());
+  await letPendingWorkRun();
+  reloadApp.mockReset();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  localStorage.clear();
   setLocks(undefined);
 });
 
@@ -209,10 +268,12 @@ describe.each([
   });
 
   it('leaves the vault empty when a logout races a refresh', async () => {
+    authStore.getState().setUser(REGISTERED);
     const vault = createStatefulVault('stored-rt');
     const adapter = createAdapter(vault);
     const gate = createGate();
-    replies['/auth/refresh'] = () => gate.opened.then(() => ROTATED);
+    replies['/auth/refresh'] = () =>
+      gate.opened.then(() => rotatedFor('user-1'));
 
     const refresh = adapter.refreshToken();
     const logout = adapter.logout();
@@ -249,7 +310,8 @@ describe.each([
     const vault = createStatefulVault('stored-rt');
     const adapter = createAdapter(vault);
     const gate = createGate();
-    replies['/auth/refresh'] = () => gate.opened.then(() => ROTATED);
+    replies['/auth/refresh'] = () =>
+      gate.opened.then(() => rotatedFor('user-1'));
 
     const refresh = adapter.refreshToken();
     const login = adapter.login(CREDENTIALS);
@@ -258,7 +320,7 @@ describe.each([
     await Promise.all([refresh, login]);
 
     expect(vault.stored()).toBe('login-rt');
-    expect(tokenStorage.getAccessToken()).toBe('login-at');
+    expect(tokenStorage.getAccessToken()).toBe(LOGIN_AT);
   });
 
   it('keeps a login made while the refresh of the previous account is refused', async () => {
@@ -277,7 +339,7 @@ describe.each([
     await letPendingWorkRun();
 
     expect(vault.stored()).toBe('login-rt');
-    expect(tokenStorage.getAccessToken()).toBe('login-at');
+    expect(tokenStorage.getAccessToken()).toBe(LOGIN_AT);
     expect(sentPaths()).not.toContain('/auth/logout');
   });
 
@@ -300,7 +362,7 @@ describe.each([
       expect(classifyRefreshFailure(await request)).toBe('unavailable');
       expect(sentPaths()).not.toContain('/auth/anonymous');
       expect(vault.stored()).toBe('login-rt');
-      expect(tokenStorage.getAccessToken()).toBe('login-at');
+      expect(tokenStorage.getAccessToken()).toBe(LOGIN_AT);
     }
   );
 
@@ -317,23 +379,23 @@ describe.each([
     expect(authStore.getState().user?.id).toBe('guest-2');
   });
 
-  it('keeps the user of a login that finished while the boot read the old profile', async () => {
+  it('keeps the user of a login that starts while the boot reads the old profile', async () => {
+    const vault = createStatefulVault('stored-rt');
     const gate = createGate();
-    replies['/auth/me'] = () =>
-      gate.opened.then(() => ({ status: 200, body: { user: GUEST } }));
+    replies['/auth/me'] = () => gate.opened.then(() => profileOf(GUEST));
 
-    const boot = initAnonymousSession(
-      tokenStorage,
-      authStore,
-      createStatefulVault('stored-rt')
-    );
+    const boot = initAnonymousSession(tokenStorage, authStore, vault);
     await vi.waitFor(() => expect(sentPaths()).toContain('/auth/me'));
-    authStore.getState().setUser(REGISTERED);
+    const login = createAdapter(vault).login(CREDENTIALS);
+    await letPendingWorkRun();
     gate.open();
-    await boot;
+    await Promise.all([boot, login]);
 
     expect(authStore.getState().user?.id).toBe('user-1');
     expect(getAnonymousUserId()).toBeNull();
+    expect(bodiesSentTo('/auth/login')).toEqual([
+      { ...CREDENTIALS, anonymousUserId: 'guest-1', anonymousToken: GUEST_AT },
+    ]);
   });
 
   it('finishes a boot that exchanges a legacy guest marker', async () => {
@@ -357,39 +419,39 @@ describe.each([
 });
 
 describe('a server that never answers', () => {
-  const never = () => new Promise<Reply>(() => undefined);
-
-  it('signs out once the refresh it waits for and its own request time out', async () => {
-    const expireRequest = stubTimeouts();
+  it('signs out once the refresh ahead times out, whatever its own request does', async () => {
+    authStore.getState().setUser(REGISTERED);
+    const limits = stubTimeouts();
     const vault = createStatefulVault('stored-rt');
     const adapter = createAdapter(vault);
-    replies['/auth/refresh'] = never;
-    replies['/auth/logout'] = never;
+    replies['/auth/refresh'] = neverAnswer;
+    replies['/auth/logout'] = neverAnswer;
 
     const refresh = adapter.refreshToken().catch((error: unknown) => error);
     const logout = adapter.logout();
-    await expireRequest(0);
-    await expireRequest(1);
+    await limits.expire('/auth/refresh');
 
     await expect(logout).resolves.toBeUndefined();
     expect(classifyRefreshFailure(await refresh)).toBe('unavailable');
     expect(vault.stored()).toBeNull();
+    expect(limits.msOf('/auth/refresh')).toBe(30_000);
+    expect(limits.msOf('/auth/logout')).toBe(10_000);
   });
 
   it.each(['login', 'register'] as const)(
     'fails a %s that times out and frees the next operation',
     async (action) => {
       authStore.getState().setUser(REGISTERED);
-      const expireRequest = stubTimeouts();
+      const limits = stubTimeouts();
       const vault = createStatefulVault('stored-rt');
       const adapter = createAdapter(vault);
-      replies[`/auth/${action}`] = never;
+      replies[`/auth/${action}`] = neverAnswer;
 
       const signIn = adapter[action](CREDENTIALS);
       const logout = adapter.logout();
       await Promise.all([
         expect(signIn).rejects.toMatchObject({ status: 0 }),
-        expireRequest(0),
+        limits.expire(`/auth/${action}`),
       ]);
       await logout;
 
@@ -400,26 +462,153 @@ describe('a server that never answers', () => {
   );
 
   it('ends a first boot whose guest is never created', async () => {
-    const expireRequest = stubTimeouts();
-    replies['/auth/anonymous'] = never;
+    const limits = stubTimeouts();
+    replies['/auth/anonymous'] = neverAnswer;
 
     const boot = initAnonymousSession(
       tokenStorage,
       authStore,
       createStatefulVault(null)
     );
-    await expireRequest(0);
+    await limits.expire('/auth/anonymous');
     await boot;
 
     expect(authStore.getState().isLoading).toBe(false);
     expect(authStore.getState().user).toBeNull();
   });
+
+  it.each(['login', 'register'] as const)(
+    'gives every request of a %s the same deadline',
+    async (action) => {
+      const limits = stubTimeouts();
+
+      await createAdapter(createStatefulVault('stored-rt'))[action](
+        CREDENTIALS
+      );
+
+      expect(sentPaths()).toEqual([
+        '/auth/refresh',
+        '/auth/me',
+        `/auth/${action}`,
+      ]);
+      expect(new Set(sent.map(({ signal }) => signal)).size).toBe(1);
+      expect(limits.msOf(`/auth/${action}`)).toBe(30_000);
+    }
+  );
+
+  it('gives every request of a boot the same deadline', async () => {
+    const limits = stubTimeouts();
+    replies['/auth/refresh'] = () => REUSED;
+
+    await initAnonymousSession(
+      tokenStorage,
+      authStore,
+      createStatefulVault('stored-rt')
+    );
+
+    expect(sentPaths()).toEqual(['/auth/refresh', '/auth/anonymous']);
+    expect(new Set(sent.map(({ signal }) => signal)).size).toBe(1);
+    expect(limits.msOf('/auth/anonymous')).toBe(30_000);
+  });
+});
+
+describe('a logout', () => {
+  beforeEach(() => {
+    authStore.getState().setUser(REGISTERED);
+    tokenStorage.setAccessToken(LOGIN_AT);
+  });
+
+  it('forgets the token before it asks the server to revoke it', async () => {
+    const vault = createStatefulVault('stored-rt');
+    let left: (string | null)[] = [];
+    replies['/auth/logout'] = () => {
+      left = [vault.stored(), tokenStorage.getAccessToken()];
+      return NO_CONTENT;
+    };
+
+    await createAdapter(vault).logout();
+
+    expect(left).toEqual([null, null]);
+    expect(bodiesSentTo('/auth/logout')).toEqual([
+      { refreshToken: 'stored-rt' },
+    ]);
+  });
+
+  it('sends a revoke that outlives the page and does not wait for it', async () => {
+    replies['/auth/logout'] = neverAnswer;
+
+    await createAdapter(undefined).logout();
+
+    expect(sent).toEqual([
+      expect.objectContaining({ path: '/auth/logout', keepalive: true }),
+    ]);
+  });
+
+  it('ends the session when the browser refuses the Web Lock', async () => {
+    setLocks({
+      request: () =>
+        Promise.reject(new DOMException('Lock stolen', 'AbortError')),
+    });
+    const vault = createStatefulVault('stored-rt');
+
+    await expect(createAdapter(vault).logout()).resolves.toBeUndefined();
+
+    expect(vault.stored()).toBeNull();
+    expect(sentPaths()).toEqual(['/auth/logout']);
+  });
+
+  it.each([
+    ['on the web', undefined],
+    ['on native', 'stored-rt'],
+  ])('lets a guest start afterwards %s', async (_label, stored) => {
+    const vault = stored ? createStatefulVault(stored) : undefined;
+    const gate = createGate();
+    replies['/auth/logout'] = () => gate.opened.then(() => NO_CONTENT);
+
+    await performSessionLogout({ authApi: createAdapter(vault), authStore });
+    const guest = initAnonymousSession(tokenStorage, authStore, vault);
+    await letPendingWorkRun();
+    expect(sentPaths()).toEqual(['/auth/logout']);
+    gate.open();
+    await guest;
+
+    expect(sentPaths()).toEqual(['/auth/logout', '/auth/anonymous']);
+    expect(authStore.getState().user?.id).toBe('guest-2');
+    expect(tokenStorage.getAccessToken()).toBe(NEW_GUEST_AT);
+  });
+
+  it.each([
+    ['answers', '/auth/refresh', () => rotatedFor('user-1')],
+    ['reads who it belongs to', '/auth/me', () => profileOf(REGISTERED)],
+  ])(
+    'is not undone by a refresh that %s after it',
+    async (_label, path, reply) => {
+      const gate = createGate();
+      replies['/auth/refresh'] = () => rotatedFor('user-9');
+      replies[path] = () => gate.opened.then(reply);
+      const adapter = createAdapter(undefined);
+
+      const refresh = adapter.refreshToken().catch((error: unknown) => error);
+      await vi.waitFor(() => expect(sentPaths()).toContain(path));
+      const logout = performSessionLogout({ authApi: adapter, authStore });
+      gate.open();
+      await logout;
+
+      expect(classifyRefreshFailure(await refresh)).toBe('unavailable');
+      expect(authStore.getState().user).toBeNull();
+      expect(tokenStorage.getAccessToken()).toBeNull();
+      expect(sentPaths()).toContain('/auth/logout');
+    }
+  );
 });
 
 describe('a logout that left its token in the vault', () => {
-  it.each(['login', 'guest'] as const)(
+  it.each([
+    ['login', 'login-rt'],
+    ['guest', 'guest-rt'],
+  ] as const)(
     'is covered by the next %s, which replaces the token',
-    async (next) => {
+    async (next, stored) => {
       const vault = createStatefulVault('stored-rt');
       const adapter = createAdapter(vault);
       vault.clear.mockRejectedValueOnce(new Error('Keychain error -25308'));
@@ -431,9 +620,235 @@ describe('a logout that left its token in the vault', () => {
         ? adapter.login(CREDENTIALS)
         : initAnonymousSession(tokenStorage, authStore, vault));
 
-      expect(vault.stored()).toBe(`${next}-rt`);
+      expect(vault.stored()).toBe(stored);
     }
   );
+});
+
+describe('a login in another tab', () => {
+  const OTHER = { ...REGISTERED, id: 'user-2', email: 'b@b.com' };
+
+  function signInElsewhere(user: AuthUserProfile): void {
+    localStorage.setItem(
+      AUTH_STORAGE_KEY,
+      JSON.stringify({ state: { user, isAuthenticated: true }, version: 0 })
+    );
+    localStorage.removeItem(ANON_STORAGE_KEY);
+    if (user.isAnonymous) {
+      markGuest(user.id);
+    }
+  }
+
+  async function whileAnotherTabSignsIn(
+    user: AuthUserProfile,
+    start: () => Promise<unknown>
+  ): Promise<unknown> {
+    const gate = createGate();
+    void navigator.locks.request('knowtis-auth-refresh', () => gate.opened);
+    const waiting = start().catch((error: unknown) => error);
+    await letPendingWorkRun();
+    signInElsewhere(user);
+    gate.open();
+    return waiting;
+  }
+
+  beforeEach(() => {
+    setLocks(createLockManager());
+  });
+
+  it.each([
+    ['a guest', GUEST],
+    ['an account', REGISTERED],
+  ])('reloads a tab that still shows %s', async (_label, shown) => {
+    authStore.getState().setUser(shown);
+    tokenStorage.setAccessToken(accessTokenFor(shown.id));
+    signInElsewhere(OTHER);
+    replies['/auth/refresh'] = () => rotatedFor('user-2');
+    replies['/auth/me'] = () => profileOf(OTHER);
+
+    const refresh = createAdapter(undefined).refreshToken();
+
+    expect(
+      classifyRefreshFailure(await refresh.catch((error: unknown) => error))
+    ).toBe('unavailable');
+    expect(reloadApp).toHaveBeenCalledOnce();
+    expect(authStore.getState().user?.id).toBe('user-2');
+    expect(persistedUserId()).toBe('user-2');
+    expect(tokenStorage.getAccessToken()).toBeNull();
+  });
+
+  it('follows the owner without a reload when the browser stores nothing', async () => {
+    refuseStorage();
+    authStore.getState().setUser(REGISTERED);
+    replies['/auth/refresh'] = () => rotatedFor('user-2');
+    replies['/auth/me'] = () => profileOf(OTHER);
+    const adapter = createAdapter(undefined);
+
+    await expect(adapter.refreshToken()).rejects.toThrow();
+    await adapter.refreshToken();
+
+    expect(reloadApp).not.toHaveBeenCalled();
+    expect(authStore.getState().user?.id).toBe('user-2');
+    expect(tokenStorage.getAccessToken()).toBe(
+      accessTokenFor('user-2', 'rotated')
+    );
+  });
+
+  it('keeps its cookie when this tab was about to replace a refused guest', async () => {
+    authStore.getState().setUser(GUEST);
+    createAdapter(undefined);
+    const gate = createGate();
+    replies['/auth/refresh'] = () => {
+      void navigator.locks.request('knowtis-auth-refresh', () => gate.opened);
+      return REUSED;
+    };
+
+    const request = httpClient.get('/notes').catch((error: unknown) => error);
+    await vi.waitFor(() => expect(sentPaths()).toContain('/auth/refresh'));
+    await letPendingWorkRun();
+    signInElsewhere(OTHER);
+    gate.open();
+
+    expect(classifyRefreshFailure(await request)).toBe('unavailable');
+    expect(sentPaths()).toEqual(['/notes', '/auth/refresh']);
+    expect(reloadApp).toHaveBeenCalledOnce();
+    expect(persistedUserId()).toBe('user-2');
+  });
+
+  it.each([
+    ['another account', OTHER],
+    ['the same account', REGISTERED],
+  ])(
+    'keeps its cookie when this tab was about to end a refused session, for %s',
+    async (_label, user) => {
+      authStore.getState().setUser(REGISTERED);
+      createAdapter(undefined);
+      const gate = createGate();
+      replies['/auth/refresh'] = () => {
+        void navigator.locks.request('knowtis-auth-refresh', () => gate.opened);
+        return REUSED;
+      };
+
+      await httpClient.get('/notes').catch((error: unknown) => error);
+      signInElsewhere(user);
+      gate.open();
+      await letPendingWorkRun();
+
+      expect(sentPaths()).toEqual(['/notes', '/auth/refresh']);
+    }
+  );
+
+  it('keeps its cookie when this tab waited to log out', async () => {
+    authStore.getState().setUser(REGISTERED);
+    const adapter = createAdapter(undefined);
+
+    await whileAnotherTabSignsIn(OTHER, () =>
+      performSessionLogout({ authApi: adapter, authStore })
+    );
+
+    expect(sent).toEqual([]);
+  });
+
+  it('keeps its cookie when this tab waited to boot', async () => {
+    await whileAnotherTabSignsIn(OTHER, () =>
+      initAnonymousSession(tokenStorage, authStore)
+    );
+
+    expect(sent).toEqual([]);
+    expect(reloadApp).toHaveBeenCalledOnce();
+    expect(persistedUserId()).toBe('user-2');
+  });
+
+  it('shares the guest that another tab created while this one waited to boot', async () => {
+    await whileAnotherTabSignsIn(GUEST, () =>
+      initAnonymousSession(tokenStorage, authStore)
+    );
+
+    expect(sentPaths()).toEqual(['/auth/refresh']);
+    expect(authStore.getState().user?.id).toBe('guest-1');
+    expect(reloadApp).not.toHaveBeenCalled();
+  });
+
+  it('is visible to the tab that waits for the lock', async () => {
+    const login = createAdapter(undefined).login(CREDENTIALS);
+    await letPendingWorkRun();
+    const seen = await navigator.locks.request(
+      'knowtis-auth-refresh',
+      async () => persistedUserId()
+    );
+    await login;
+
+    expect(seen).toBe('user-1');
+  });
+});
+
+describe('a token that belongs to someone else than the stored guest', () => {
+  beforeEach(() => {
+    markGuest('guest-1');
+    authStore.getState().setUser(GUEST);
+  });
+
+  it('opens the native app as the account it belongs to', async () => {
+    const vault = createStatefulVault('stored-rt');
+    replies['/auth/refresh'] = () => rotatedFor('user-1');
+    replies['/auth/me'] = () => profileOf(REGISTERED);
+
+    await initAnonymousSession(tokenStorage, authStore, vault);
+
+    expect(authStore.getState().user).toEqual(REGISTERED);
+    expect(getAnonymousUserId()).toBeNull();
+    expect(tokenStorage.getAccessToken()).toBe(
+      accessTokenFor('user-1', 'rotated')
+    );
+    expect(reloadApp).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['held in memory', () => tokenStorage.setAccessToken(GUEST_3_AT)],
+    ['of a refresh', () => undefined],
+  ])('proves the notes of the guest in the token %s', async (_label, hold) => {
+    hold();
+    replies['/auth/refresh'] = () => rotatedFor('guest-3');
+    replies['/auth/me'] = () => profileOf({ ...GUEST, id: 'guest-3' });
+
+    await createAdapter(createStatefulVault('stored-rt')).login(CREDENTIALS);
+
+    expect(bodiesSentTo('/auth/login')).toEqual([
+      {
+        ...CREDENTIALS,
+        anonymousUserId: 'guest-3',
+        anonymousToken: GUEST_3_AT,
+      },
+    ]);
+  });
+
+  it('fails the login, without a second refresh, when nobody can say whose it is', async () => {
+    replies['/auth/refresh'] = () => rotatedFor('guest-3');
+    replies['/auth/me'] = () => UNAUTHORIZED;
+
+    const error = await createAdapter(createStatefulVault('stored-rt'))
+      .login(CREDENTIALS)
+      .catch((failure: unknown) => failure);
+
+    expect(isClientError(error)).toBe(false);
+    expect(classifyRefreshFailure(error)).toBe('unavailable');
+    expect(sentPaths()).toEqual(['/auth/refresh', '/auth/me']);
+  });
+});
+
+describe('a guest who moves between pages', () => {
+  it.each([
+    ['on the web', undefined],
+    ['on native', 'stored-rt'],
+  ])('is refreshed once %s', async (_label, stored) => {
+    markGuest('guest-1');
+    const vault = stored ? createStatefulVault(stored) : undefined;
+
+    await initAnonymousSession(tokenStorage, authStore, vault);
+    await initAnonymousSession(tokenStorage, authStore, vault);
+
+    expect(sentPaths()).toEqual(['/auth/refresh']);
+  });
 });
 
 describe('a guest whose session was not restored at boot', () => {
@@ -450,7 +865,7 @@ describe('a guest whose session was not restored at boot', () => {
   it.each(['login', 'register'] as const)(
     'refreshes before the %s, so the notes move to the account',
     async (action) => {
-      replies['/auth/refresh'] = () => ROTATED;
+      replies['/auth/refresh'] = () => rotatedFor('guest-1');
 
       await createAdapter(vault)[action](CREDENTIALS);
 
@@ -459,7 +874,7 @@ describe('a guest whose session was not restored at boot', () => {
         {
           ...CREDENTIALS,
           anonymousUserId: 'guest-1',
-          anonymousToken: 'rotated-at',
+          anonymousToken: GUEST_AT,
         },
       ]);
       expect(vault.stored()).toBe('login-rt');
@@ -467,17 +882,20 @@ describe('a guest whose session was not restored at boot', () => {
   );
 
   it.each([
-    ['the API is down', UNAVAILABLE, { status: 503 }],
-    ['a proxy refuses it', PROXY_REFUSAL, { cause: { status: 403 } }],
+    ['the API is down', UNAVAILABLE],
+    ['the API throttles it', THROTTLED],
+    ['a proxy refuses it', PROXY_REFUSAL],
   ])(
-    'fails the login and keeps the guest when %s',
-    async (_label, reply, failure) => {
+    'fails the login, blaming no credentials, and keeps the guest when %s',
+    async (_label, reply) => {
       replies['/auth/refresh'] = () => reply;
 
-      await expect(
-        createAdapter(vault).login(CREDENTIALS)
-      ).rejects.toMatchObject(failure);
+      const error = await createAdapter(vault)
+        .login(CREDENTIALS)
+        .catch((failure: unknown) => failure);
 
+      expect(isClientError(error)).toBe(false);
+      expect(classifyRefreshFailure(error)).toBe('unavailable');
       expect(sentPaths()).toEqual(['/auth/refresh']);
       expect(vault.stored()).toBe('stored-rt');
       expect(getAnonymousUserId()).toBe('guest-1');
@@ -505,14 +923,14 @@ describe('a guest whose session was not restored at boot', () => {
   it('refreshes with the cookie on the web', async () => {
     replies['/auth/refresh'] = () => ({
       status: 200,
-      body: { accessToken: 'rotated-at' },
+      body: { accessToken: GUEST_AT },
     });
 
     await createAdapter(undefined).login(CREDENTIALS);
 
     expect(bodiesSentTo('/auth/refresh')).toEqual([{}]);
     expect(bodiesSentTo('/auth/login')).toEqual([
-      expect.objectContaining({ anonymousToken: 'rotated-at' }),
+      expect.objectContaining({ anonymousToken: GUEST_AT }),
     ]);
   });
 
@@ -533,54 +951,23 @@ describe('a guest whose login the API refuses', () => {
   beforeEach(() => {
     markGuest('guest-1');
     authStore.getState().setUser(GUEST);
-    tokenStorage.setAccessToken('guest-1-at');
+    tokenStorage.setAccessToken(GUEST_AT);
     vault = createStatefulVault('stored-rt');
   });
 
-  it.each([
-    ['login', { status: 503 }],
-    ['register', { name: 'NotesNotMovedError', cause: { status: 503 } }],
-  ] as const)(
+  it.each(['login', 'register'] as const)(
     'keeps its credential after a %s whose notes could not move, and sends it once',
-    async (action, failure) => {
+    async (action) => {
       replies[`/auth/${action}`] = () => UNAVAILABLE;
 
       await expect(
         createAdapter(vault)[action](CREDENTIALS)
-      ).rejects.toMatchObject(failure);
+      ).rejects.toMatchObject({ name: 'ApiClientError', status: 503 });
 
       expect(sentPaths()).toEqual([`/auth/${action}`]);
       expect(vault.stored()).toBe('stored-rt');
-      expect(tokenStorage.getAccessToken()).toBe('guest-1-at');
+      expect(tokenStorage.getAccessToken()).toBe(GUEST_AT);
       expect(getAnonymousUserId()).toBe('guest-1');
-    }
-  );
-
-  it.each([
-    [
-      'the refresh before it failed',
-      () => {
-        tokenStorage.clearTokens();
-        replies['/auth/refresh'] = () => UNAVAILABLE;
-      },
-    ],
-    [
-      'no notes were waiting',
-      () => {
-        localStorage.clear();
-        authStore.getState().logout();
-        vault = createStatefulVault(null);
-        replies['/auth/register'] = () => UNAVAILABLE;
-      },
-    ],
-  ])(
-    'claims no account for a register refused when %s',
-    async (_l, arrange) => {
-      arrange();
-
-      await expect(
-        createAdapter(vault).register(CREDENTIALS)
-      ).rejects.toMatchObject({ name: 'ApiClientError', status: 503 });
     }
   );
 
@@ -592,7 +979,7 @@ describe('a guest whose login the API refuses', () => {
     });
     replies['/auth/refresh'] = () => REUSED;
     replies['/notes'] = () =>
-      tokenStorage.getAccessToken() === 'guest-at'
+      tokenStorage.getAccessToken() === NEW_GUEST_AT
         ? { status: 200, body: [] }
         : UNAUTHORIZED;
 
