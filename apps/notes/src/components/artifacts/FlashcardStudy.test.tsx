@@ -104,6 +104,17 @@ const FRONT_ONE = { name: /Front one/ };
 const FRONT_TWO = { name: /Front two/ };
 // Focus follows a real AnimatePresence exit, so the wait must tolerate CPU contention.
 const EXIT_FOCUS_TIMEOUT_MS = 5000;
+const FRONT_TWO_TEXT = 'Front two';
+const PERFECT_HEADLINE =
+  'ai.artifacts.flashcards.summary.headline {"correct":2,"total":2}';
+
+/** Every animation frame re-runs the wait, and a role query per frame costs more than the frame. */
+async function waitForFocusOn(text: string, selector: string) {
+  await waitFor(
+    () => expect(screen.getByText(text).closest(selector)).toHaveFocus(),
+    { timeout: EXIT_FOCUS_TIMEOUT_MS }
+  );
+}
 
 async function rateCorrect(front: RegExp) {
   await userEvent.click(await screen.findByRole('button', { name: front }));
@@ -750,10 +761,8 @@ describe('FlashcardStudy', () => {
     expect(completedProgress()).toHaveAccessibleName(
       'ai.artifacts.focus.trackLabel {"done":1,"count":2}'
     );
-    await waitFor(
-      () => expect(screen.getByRole('button', FRONT_TWO)).toHaveFocus(),
-      { timeout: EXIT_FOCUS_TIMEOUT_MS }
-    );
+    await waitForFocusOn(FRONT_TWO_TEXT, 'button');
+    expect(screen.getByRole('button', FRONT_TWO)).toHaveFocus();
   });
 
   it('finishes the last sort before showing the summary and permits no duplicate rating', async () => {
@@ -761,21 +770,14 @@ describe('FlashcardStudy', () => {
     renderStudy(true);
 
     await rateCorrect(FRONT_ONE.name);
-    await waitFor(
-      () => expect(screen.getByRole('button', FRONT_TWO)).toHaveFocus(),
-      { timeout: EXIT_FOCUS_TIMEOUT_MS }
-    );
+    await waitForFocusOn(FRONT_TWO_TEXT, 'button');
+    expect(screen.getByRole('button', FRONT_TWO)).toHaveFocus();
     await rateCorrect(FRONT_TWO.name);
 
-    await waitFor(
-      () =>
-        expect(
-          screen.getByRole('heading', {
-            name: 'ai.artifacts.flashcards.summary.headline {"correct":2,"total":2}',
-          })
-        ).toHaveFocus(),
-      { timeout: EXIT_FOCUS_TIMEOUT_MS }
-    );
+    await waitForFocusOn(PERFECT_HEADLINE, 'h2');
+    expect(
+      screen.getByRole('heading', { name: PERFECT_HEADLINE })
+    ).toHaveFocus();
     expect(reviewCard).not.toHaveBeenCalled();
   });
 });
