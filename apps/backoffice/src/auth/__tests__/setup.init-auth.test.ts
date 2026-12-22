@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ApiClientError } from '@knowtis/api-client';
+
+import { authStore, initAuth, tokenStorage } from '../setup';
+
 const { refreshToken, getProfile, logout } = vi.hoisted(() => ({
   refreshToken: vi.fn(),
   getProfile: vi.fn(),
@@ -14,8 +18,6 @@ vi.mock('../auth-api-adapter', () => ({
     getProfile,
   }),
 }));
-
-import { authStore, initAuth, tokenStorage } from '../setup';
 
 const profile = {
   id: 'u1',
@@ -67,9 +69,9 @@ describe('initAuth', () => {
     expect(getProfile).toHaveBeenCalledTimes(1);
   });
 
-  it('logs out when the silent refresh fails for a persisted session', async () => {
+  it('logs out when the refresh credential of a persisted session is rejected', async () => {
     authStore.getState().setUser(profile);
-    refreshToken.mockRejectedValue(new Error('400 refresh'));
+    refreshToken.mockRejectedValue(new ApiClientError('Unauthorized', 401));
     vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     await initAuth();

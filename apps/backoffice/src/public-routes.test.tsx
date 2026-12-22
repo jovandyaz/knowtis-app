@@ -1,7 +1,6 @@
-import { createMemoryHistory, createRouter } from '@tanstack/react-router';
-
 import { AUTH_STORAGE_KEY } from '@/auth/constants';
 import { ROUTES } from '@/config/routes.config';
+import { loadPage } from '@/test/load-page';
 import { USER_ROLE, type UserRole } from '@jovandyaz/auth';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -39,14 +38,8 @@ function storeSession(role: UserRole): void {
   getProfile.mockResolvedValue({ ...STORED_USER, role });
 }
 
-async function loadPage(path: string): Promise<string> {
-  vi.resetModules();
-  const { routeTree } = await import('./routeTree.gen');
-  const router = createRouter({
-    routeTree,
-    history: createMemoryHistory({ initialEntries: [path] }),
-  });
-  await router.load();
+async function pathAfterLoading(path: string): Promise<string> {
+  const router = await loadPage(path);
   return router.state.location.pathname;
 }
 
@@ -58,37 +51,37 @@ describe('loading a page outside the admin layout', () => {
 
   describe(ROUTES.FORBIDDEN, () => {
     it('sends a signed-out visitor to the login page', async () => {
-      expect(await loadPage(ROUTES.FORBIDDEN)).toBe(ROUTES.LOGIN);
+      expect(await pathAfterLoading(ROUTES.FORBIDDEN)).toBe(ROUTES.LOGIN);
     });
 
     it('sends an admin to the dashboard', async () => {
       storeSession(USER_ROLE.ADMIN);
 
-      expect(await loadPage(ROUTES.FORBIDDEN)).toBe(ROUTES.ROOT);
+      expect(await pathAfterLoading(ROUTES.FORBIDDEN)).toBe(ROUTES.ROOT);
     });
 
     it('keeps a non-admin on it', async () => {
       storeSession(USER_ROLE.USER);
 
-      expect(await loadPage(ROUTES.FORBIDDEN)).toBe(ROUTES.FORBIDDEN);
+      expect(await pathAfterLoading(ROUTES.FORBIDDEN)).toBe(ROUTES.FORBIDDEN);
     });
   });
 
   describe(ROUTES.LOGIN, () => {
     it('keeps a signed-out visitor on it', async () => {
-      expect(await loadPage(ROUTES.LOGIN)).toBe(ROUTES.LOGIN);
+      expect(await pathAfterLoading(ROUTES.LOGIN)).toBe(ROUTES.LOGIN);
     });
 
     it('sends an admin to the dashboard', async () => {
       storeSession(USER_ROLE.ADMIN);
 
-      expect(await loadPage(ROUTES.LOGIN)).toBe(ROUTES.ROOT);
+      expect(await pathAfterLoading(ROUTES.LOGIN)).toBe(ROUTES.ROOT);
     });
 
     it('sends a non-admin to the access denied page', async () => {
       storeSession(USER_ROLE.USER);
 
-      expect(await loadPage(ROUTES.LOGIN)).toBe(ROUTES.FORBIDDEN);
+      expect(await pathAfterLoading(ROUTES.LOGIN)).toBe(ROUTES.FORBIDDEN);
     });
   });
 });

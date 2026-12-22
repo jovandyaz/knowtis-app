@@ -7,7 +7,12 @@ import { ROUTES } from '@/config/routes.config';
 import { NotFoundPage } from '@/pages/NotFoundPage';
 
 export const Route = createFileRoute('/_authenticated')({
-  beforeLoad: () => {
+  // The router runs this gate even when the root `beforeLoad` failed, and an
+  // admin whose role could not be loaded would be taken for a non-admin.
+  beforeLoad: ({ context }) => {
+    if (!context.sessionRestored) {
+      return;
+    }
     const { isAuthenticated, user } = authStore.getState();
     const access = resolveAdminAccess({ isAuthenticated, user });
     if (access === 'unauthenticated') {

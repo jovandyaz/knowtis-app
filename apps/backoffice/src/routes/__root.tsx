@@ -10,7 +10,10 @@ import { useAuthUser, useIsAuthenticated } from '@jovandyaz/auth-react';
 import { ErrorState } from '@knowtis/design-system';
 
 export const Route = createRootRoute({
-  beforeLoad: () => initAuthOnce(),
+  beforeLoad: async () => {
+    await initAuthOnce();
+    return { sessionRestored: true };
+  },
   component: RootComponent,
   errorComponent: RootErrorBoundary,
   notFoundComponent: RootNotFound,

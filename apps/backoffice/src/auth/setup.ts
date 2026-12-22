@@ -80,6 +80,9 @@ export async function initAuth(): Promise<void> {
     await syncUserProfile();
   } catch (error) {
     console.warn('[backoffice-auth] session restore failed', error);
+    if (classifyRefreshFailure(error) === 'unavailable') {
+      throw error;
+    }
     authStore.getState().logout();
   }
 }
@@ -87,6 +90,9 @@ export async function initAuth(): Promise<void> {
 let initAuthPromise: Promise<void> | null = null;
 
 export function initAuthOnce(): Promise<void> {
-  initAuthPromise ??= initAuth();
+  initAuthPromise ??= initAuth().catch((error: unknown) => {
+    initAuthPromise = null;
+    throw error;
+  });
   return initAuthPromise;
 }
