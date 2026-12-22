@@ -1,4 +1,5 @@
 import {
+  AuthErrorCodes,
   AuthErrors,
   AuthEventName,
   Email,
@@ -26,7 +27,7 @@ import type { SessionRepository } from '../ports/session.repository';
 import type { TokenService } from '../ports/token.service';
 import type { UserRepository } from '../ports/user.repository';
 import { TokenHasher } from '../services/token-hasher.service';
-import { createSessionWithTokens } from './shared/create-session';
+import { signSession } from './shared/create-session';
 
 export interface ValidateUserInput {
   readonly email: string;
@@ -35,15 +36,17 @@ export interface ValidateUserInput {
   readonly userAgent?: string | undefined;
 }
 
+/** Carries the hash the password was checked against, so it never goes out in a response. */
 export interface ValidatedUser {
   readonly id: string;
   readonly email: string;
   readonly name: string;
   readonly avatarUrl: string | null;
+  readonly passwordHash: string;
 }
 
 export interface LoginUserOutput {
-  readonly user: ValidatedUser;
+  readonly user: Omit<ValidatedUser, 'passwordHash'>;
   readonly tokens: AuthTokens;
 }
 
@@ -122,6 +125,7 @@ export class LoginUserHandler {
       email: user.email,
       name: user.name,
       avatarUrl: user.avatarUrl,
+      passwordHash: user.passwordHash,
     });
   }
 
@@ -129,12 +133,8 @@ export class LoginUserHandler {
     user: ValidatedUser,
     context: SessionContext = {}
   ): Promise<Result<LoginUserOutput, AuthDomainError>> {
-    const tokensResult = await createSessionWithTokens(
-      {
-        tokenService: this.tokenService,
-        sessionRepository: this.sessionRepository,
-        tokenHasher: this.tokenHasher,
-      },
+    const signed = await signSession(
+      { tokenService: this.tokenService, tokenHasher: this.tokenHasher },
       {
         userId: user.id,
         email: user.email,
@@ -143,11 +143,20 @@ export class LoginUserHandler {
         client: context.client,
       }
     );
-    if (tokensResult.isErr()) {
-      return err(tokensResult.error);
+    if (signed.isErr()) {
+      return err(signed.error);
     }
 
-    const tokens = tokensResult.value;
+    const stored = await this.sessionRepository.createIfPasswordUnchanged(
+      signed.value.session,
+      user.passwordHash
+    );
+    if (stored.isErr()) {
+      if (stored.error.code === AuthErrorCodes.INVALID_CREDENTIALS) {
+        this.emitLoginFailed(user.email, context);
+      }
+      return err(stored.error);
+    }
 
     this.eventEmitter.emit(
       AuthEventName.LOGIN,
@@ -161,8 +170,13 @@ export class LoginUserHandler {
     );
 
     return ok({
-      user,
-      tokens,
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        avatarUrl: user.avatarUrl,
+      },
+      tokens: signed.value.tokens,
     });
   }
 

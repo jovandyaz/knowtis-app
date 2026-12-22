@@ -51,12 +51,39 @@ export class DrizzleSessionRepository implements SessionRepository {
       const session = result[0];
       return ok(this.mapToEntity(session));
     } catch (error) {
-      this.logger.error({
-        operation: 'createSession',
-        userId: data.userId,
-        ...databaseDiagnostics(error),
+      return this.failedToCreate(data, error);
+    }
+  }
+
+  async createIfPasswordUnchanged(
+    data: CreateSessionData,
+    passwordHash: string
+  ): Promise<Result<SessionEntity, AuthDomainError>> {
+    try {
+      const session = await this.db.transaction(async (tx) => {
+        const [owner] = await tx
+          .select({ id: users.id })
+          .from(users)
+          .where(
+            and(eq(users.id, data.userId), eq(users.passwordHash, passwordHash))
+          )
+          .for('key share');
+        if (!owner) {
+          return null;
+        }
+
+        const [created] = await tx
+          .insert(sessions)
+          .values(this.mapToRow(data))
+          .returning();
+        return created;
       });
-      return err(AuthErrors.internalError('Failed to create session'));
+
+      return session
+        ? ok(this.mapToEntity(session))
+        : err(AuthErrors.invalidCredentials());
+    } catch (error) {
+      return this.failedToCreate(data, error);
     }
   }
 
@@ -143,6 +170,18 @@ export class DrizzleSessionRepository implements SessionRepository {
 
   async deleteExpired(now: Date): Promise<void> {
     await this.db.delete(sessions).where(lt(sessions.expiresAt, now));
+  }
+
+  private failedToCreate(
+    data: CreateSessionData,
+    error: unknown
+  ): Result<never, AuthDomainError> {
+    this.logger.error({
+      operation: 'createSession',
+      userId: data.userId,
+      ...databaseDiagnostics(error),
+    });
+    return err(AuthErrors.internalError('Failed to create session'));
   }
 
   private async rotateIn(

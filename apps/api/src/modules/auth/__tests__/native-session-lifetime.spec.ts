@@ -64,6 +64,10 @@ class InMemorySessionRepository implements SessionRepository {
     return Promise.resolve(ok(session));
   }
 
+  createIfPasswordUnchanged(): Promise<never> {
+    throw new Error('This fake opens no session with a password');
+  }
+
   findByRefreshTokenHash(hash: string): Promise<SessionEntity | null> {
     const match = [...this.sessions.values()].find(
       (session) => session.refreshTokenHash === hash

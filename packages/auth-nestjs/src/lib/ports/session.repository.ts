@@ -40,6 +40,15 @@ export interface SessionRepository {
   create(
     data: CreateSessionData
   ): Promise<Result<SessionEntity, AuthDomainError>>;
+  /**
+   * Stores the session only while the user still has `passwordHash`, and fails
+   * with `INVALID_CREDENTIALS` otherwise. The check must hold until the session
+   * is stored, so the revocation that follows a password change always sees it.
+   */
+  createIfPasswordUnchanged(
+    data: CreateSessionData,
+    passwordHash: string
+  ): Promise<Result<SessionEntity, AuthDomainError>>;
   findByRefreshTokenHash(hash: string): Promise<SessionEntity | null>;
   hasLiveSessionForFamily(familyId: string): Promise<boolean>;
   /**

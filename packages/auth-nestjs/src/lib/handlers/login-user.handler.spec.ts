@@ -121,6 +121,7 @@ describe('LoginUserHandler.login', () => {
     email: 'u@example.com',
     name: 'U',
     avatarUrl: null,
+    passwordHash: 'verified-hash',
   };
 
   function createLogin(
@@ -138,17 +139,18 @@ describe('LoginUserHandler.login', () => {
     } as unknown as TokenService;
     const eventEmitter = new EventEmitter2();
     const emit = vi.spyOn(eventEmitter, 'emit');
+    const createIfPasswordUnchanged = vi
+      .fn()
+      .mockResolvedValue(results.session ?? ok({ id: 's1' }));
     const handler = new LoginUserHandler(
       {} as UserRepository,
       {} as PasswordHasher,
       tokenService,
-      {
-        create: vi.fn().mockResolvedValue(results.session ?? ok({ id: 's1' })),
-      } as unknown as SessionRepository,
+      { createIfPasswordUnchanged } as unknown as SessionRepository,
       tokenHasher,
       eventEmitter
     );
-    return { handler, tokenService, emit };
+    return { handler, tokenService, createIfPasswordUnchanged, emit };
   }
 
   it('forwards a native client to the session it opens', async () => {
@@ -165,6 +167,46 @@ describe('LoginUserHandler.login', () => {
     expect(emit).toHaveBeenCalledWith(
       AuthEventName.LOGIN,
       expect.any(UserLoggedInEvent)
+    );
+  });
+
+  it('binds the session to the verified hash and keeps the hash to itself', async () => {
+    const { handler, createIfPasswordUnchanged } = createLogin();
+
+    const result = await handler.login(USER);
+
+    expect(createIfPasswordUnchanged).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        userId: 'user-1',
+        refreshTokenHash: tokenHasher.hash('rt'),
+      }),
+      'verified-hash'
+    );
+    expect(result._unsafeUnwrap()).toStrictEqual({
+      user: {
+        id: 'user-1',
+        email: 'u@example.com',
+        name: 'U',
+        avatarUrl: null,
+      },
+      tokens: { accessToken: 'at', refreshToken: 'rt' },
+    });
+  });
+
+  it('announces a failed login when the password changed meanwhile', async () => {
+    const { handler, emit } = createLogin({
+      session: err(AuthErrors.invalidCredentials()),
+    });
+
+    const result = await handler.login(USER, { ipAddress: '203.0.113.7' });
+
+    expect(result._unsafeUnwrapErr().code).toBe('INVALID_CREDENTIALS');
+    expect(emit).toHaveBeenCalledExactlyOnceWith(
+      AuthEventName.LOGIN_FAILED,
+      expect.objectContaining({
+        email: 'u@example.com',
+        ipAddress: '203.0.113.7',
+      })
     );
   });
 

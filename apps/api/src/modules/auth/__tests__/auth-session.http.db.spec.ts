@@ -284,18 +284,50 @@ describe.runIf(DB_AVAILABLE)('auth session routes (database)', () => {
     expect(await noteOwner()).toBe(guest.id);
   });
 
-  it('logs in when the guest stopped being one after its proof was checked', async () => {
+  const afterProofCheck = (change: () => Promise<unknown>) => {
     const service = app.get(AnonymousAuthService);
     const verify = service.verifyMigrationProof.bind(service);
     vi.spyOn(service, 'verifyMigrationProof').mockImplementationOnce(
       async (token, userId) => {
         const verified = await verify(token, userId);
-        await db
-          .update(users)
-          .set({ isAnonymous: false })
-          .where(eq(users.id, userId));
+        await change();
         return verified;
       }
+    );
+  };
+
+  it('answers with the public profile only', async () => {
+    const response = await logIn();
+
+    expect((await response.json()) as unknown).toStrictEqual({
+      user: {
+        id: REGISTERED_ID,
+        email: REGISTERED_EMAIL,
+        name: 'Registered',
+        avatarUrl: null,
+      },
+      tokens: { accessToken: expect.any(String) },
+    });
+  });
+
+  it('refuses the login when the password changed after it was checked', async () => {
+    afterProofCheck(async () =>
+      db
+        .update(users)
+        .set({ passwordHash: await hash('An0therPass!', 4) })
+        .where(eq(users.id, REGISTERED_ID))
+    );
+
+    const response = await logIn();
+
+    expect(response.status).toBe(401);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(await sessionCountOf(REGISTERED_ID)).toBe(0);
+  });
+
+  it('logs in when the guest stopped being one after its proof was checked', async () => {
+    afterProofCheck(async () =>
+      db.update(users).set({ isAnonymous: false }).where(eq(users.id, guest.id))
     );
 
     expect((await logIn()).status).toBe(200);

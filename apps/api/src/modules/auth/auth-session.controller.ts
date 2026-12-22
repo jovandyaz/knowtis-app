@@ -9,7 +9,8 @@ import {
   RefreshTokensHandler,
   RegisterUserHandler,
 } from '@jovandyaz/auth-nestjs';
-import type { RequestUser, SessionContext } from '@jovandyaz/auth/server';
+import type { ValidatedUser } from '@jovandyaz/auth-nestjs';
+import type { SessionContext } from '@jovandyaz/auth/server';
 import {
   BadRequestException,
   Body,
@@ -146,7 +147,7 @@ export class AuthSessionController {
   @Post('login')
   @HttpCode(HttpStatus.OK)
   async login(
-    @CurrentUser() user: RequestUser,
+    @CurrentUser() user: ValidatedUser,
     @Body() dto: LoginDto,
     @Res({ passthrough: true }) res: Response,
     @Headers('user-agent') userAgent?: string,
@@ -159,15 +160,11 @@ export class AuthSessionController {
     // leaving a client that has already dropped the guest's credential.
     await this.migrateGuest(dto, user.id);
 
-    const result = await this.loginHandler.login(
-      {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        avatarUrl: user.avatarUrl ?? null,
-      },
-      { userAgent, ipAddress, ...(isNative && NATIVE_SESSION) }
-    );
+    const result = await this.loginHandler.login(user, {
+      userAgent,
+      ipAddress,
+      ...(isNative && NATIVE_SESSION),
+    });
 
     const data = unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
 
