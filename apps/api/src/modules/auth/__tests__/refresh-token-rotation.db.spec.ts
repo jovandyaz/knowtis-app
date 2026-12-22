@@ -17,7 +17,6 @@ import { JwtService } from '@nestjs/jwt';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { Result } from 'neverthrow';
-import postgres from 'postgres';
 import {
   afterAll,
   afterEach,
@@ -38,6 +37,7 @@ import {
   type Database,
 } from '../../../database';
 import { DB_AVAILABLE } from '../../../test-support/database';
+import { LockStage } from '../../../test-support/lock-stage';
 import { UsersRepository } from '../../users/users.repository';
 import { UsersService } from '../../users/users.service';
 import { DrizzleAnonymousDataMigrationRepository } from '../infrastructure/persistence/drizzle-anonymous-data-migration.repository';
@@ -53,8 +53,6 @@ const EMAIL = `e-${USER_ID}@test.local`;
 const ONE_SECOND_MS = 1_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const FAMILY_START = Date.parse('2027-01-01T00:00:00.000Z');
-const LOCK_WAIT_TIMEOUT_MS = 5_000;
-const LOCK_WAIT_POLL_MS = 10;
 const REFRESHED = 'REFRESHED';
 const REUSE_DETECTED = AuthErrorCodes.TOKEN_REUSE_DETECTED;
 
@@ -104,6 +102,7 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
   let tokenHasher: TokenHasher;
   let userRepository: DrizzleUserRepository;
   let handler: RefreshTokensHandler;
+  let otherLogin: string;
 
   const createHandler = (sessionStore: DrizzleSessionRepository) =>
     new RefreshTokensHandler(
@@ -150,6 +149,14 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
       { tokenService, sessionRepository, tokenHasher },
       { userId: USER_ID, email: EMAIL, familyId: FAMILY_ID, ...options }
     );
+
+  const expectOtherLoginLive = async () => {
+    const [session] = await db
+      .select({ rotatedAt: sessions.rotatedAt })
+      .from(sessions)
+      .where(eq(sessions.refreshTokenHash, tokenHasher.hash(otherLogin)));
+    expect(session).toEqual({ rotatedAt: null });
+  };
 
   const logOut = (token: string) =>
     new LogoutUserHandler(
@@ -221,6 +228,10 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
       .onConflictDoNothing();
   });
 
+  beforeEach(async () => {
+    otherLogin = refreshToken(await logIn({ familyId: OTHER_FAMILY_ID }));
+  });
+
   afterEach(async () => {
     vi.useRealTimers();
     await db.delete(sessions).where(eq(sessions.userId, USER_ID));
@@ -244,6 +255,7 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
 
     expect(outcome(await handler.execute(rotated))).toBe(REUSE_DETECTED);
     expect(await familySessionCount()).toBe(0);
+    await expectOtherLoginLive();
   });
 
   it('rejects the rotated token replayed after its session was pruned and revokes its family', async () => {
@@ -254,6 +266,7 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
 
     expect(outcome(await handler.execute(rotated))).toBe(REUSE_DETECTED);
     expect(await familySessionCount()).toBe(0);
+    await expectOtherLoginLive();
   });
 
   it('issues distinct live tokens to two tabs whose refreshes both read the session before either rotated it', async () => {
@@ -307,7 +320,7 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
       return { predecessor, lost };
     };
 
-    it('recovers past the grace window while its successor was never used', async () => {
+    it('recovers past the grace window while its successor was never rotated', async () => {
       const { predecessor } = await rotateLosingResponse();
 
       const recovered = await handler.execute(predecessor);
@@ -316,6 +329,7 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
       expect(await liveTokenHashes()).toEqual([
         tokenHasher.hash(refreshToken(recovered)),
       ]);
+      await expectOtherLoginLive();
     });
 
     it('revokes the family once the successor has been rotated', async () => {
@@ -327,6 +341,7 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
 
       expect(outcome(await handler.execute(predecessor))).toBe(REUSE_DETECTED);
       expect(await familySessionCount()).toBe(0);
+      await expectOtherLoginLive();
     });
 
     it('revokes the family when another of its tokens was rotated at the same instant', async () => {
@@ -347,14 +362,21 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
       expect(await familySessionCount()).toBe(0);
     });
 
-    it('keeps the stored successor live when a second recovery follows within the grace window', async () => {
-      const { predecessor } = await rotateLosingResponse();
-      const stored = refreshToken(await handler.execute(predecessor));
+    it.each(['first', 'second'] as const)(
+      'keeps both successors live when two recoveries land within the grace window (%s one refreshes first)',
+      async (earlier) => {
+        const { predecessor } = await rotateLosingResponse();
+        const first = refreshToken(await handler.execute(predecessor));
+        const second = refreshToken(await handler.execute(predecessor));
+        expect((await liveTokenHashes()).sort()).toEqual(
+          [first, second].map((token) => tokenHasher.hash(token)).sort()
+        );
 
-      expect(outcome(await handler.execute(predecessor))).toBe(REFRESHED);
-
-      expect(outcome(await handler.execute(stored))).toBe(REFRESHED);
-    });
+        const order = earlier === 'first' ? [first, second] : [second, first];
+        expect(outcome(await handler.execute(order[0]))).toBe(REFRESHED);
+        expect(outcome(await handler.execute(order[1]))).toBe(REFRESHED);
+      }
+    );
 
     it('revokes the family when the successor a recovery replaced is presented', async () => {
       const { predecessor, lost } = await rotateLosingResponse();
@@ -390,8 +412,7 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
 
     it('recovers after another family has refreshed past the grace window', async () => {
       const { predecessor } = await rotateLosingResponse();
-      const other = await logIn({ familyId: OTHER_FAMILY_ID });
-      const next = await handler.execute(refreshToken(other));
+      const next = await handler.execute(otherLogin);
       expect(outcome(await handler.execute(refreshToken(next)))).toBe(
         REFRESHED
       );
@@ -405,6 +426,7 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
       await logOut(predecessor);
 
       expect(await familySessionCount()).toBe(0);
+      await expectOtherLoginLive();
     });
 
     it('ends the family when the owner logs out with the successor a recovery replaced', async () => {
@@ -414,6 +436,7 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
       await logOut(lost);
 
       expect(await familySessionCount()).toBe(0);
+      await expectOtherLoginLive();
     });
 
     it('ignores a logout whose token was not signed by this API', async () => {
@@ -466,70 +489,31 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
   });
 
   describe('two requests at once on one family', () => {
-    let holder: postgres.Sql;
-    let observer: postgres.Sql;
+    let stage: LockStage;
 
     beforeAll(() => {
-      const databaseUrl = moduleRef
-        .get(ConfigService)
-        .getOrThrow<string>('DATABASE_URL');
-      holder = postgres(databaseUrl, { max: 1 });
-      observer = postgres(databaseUrl, { max: 1 });
+      stage = new LockStage(
+        moduleRef.get(ConfigService).getOrThrow<string>('DATABASE_URL')
+      );
     });
 
     afterAll(async () => {
-      await holder.end();
-      await observer.end();
+      await stage.close();
     });
 
-    const requestsQueuedBehind = async (pid: number): Promise<number> => {
-      const [row] = await observer<{ waiting: number }[]>`
-        WITH RECURSIVE queued AS (
-          SELECT ${pid}::int AS pid
-          UNION
-          SELECT activity.pid
-          FROM pg_stat_activity activity
-          JOIN queued ON queued.pid = ANY(pg_blocking_pids(activity.pid))
-        )
-        SELECT count(*)::int - 1 AS waiting FROM queued`;
-      return row?.waiting ?? 0;
-    };
-
-    /** Holds the row of `token` until both requests wait on a lock, `first` ahead of `second`. */
-    const overlapOnRowOf = async <A, B>(
+    const overlapOnRowOf = <A, B>(
       token: string,
       first: () => Promise<A>,
       second: () => Promise<B>
-    ): Promise<[A, B]> => {
-      const held = Promise.withResolvers<number>();
-      const release = Promise.withResolvers<undefined>();
-      const holding = holder.begin(async (tx) => {
-        const [backend] = await tx<{ pid: number }[]>`
-          SELECT pg_backend_pid() AS pid
-          FROM sessions
+    ) =>
+      stage.overlap(
+        (tx) => tx`
+          SELECT id FROM sessions
           WHERE refresh_token_hash = ${tokenHasher.hash(token)}
-          FOR UPDATE`;
-        held.resolve(backend?.pid ?? 0);
-        await release.promise;
-      });
-      const pid = await held.promise;
-      const waitForQueued = (count: number) =>
-        vi.waitFor(
-          async () => expect(await requestsQueuedBehind(pid)).toBe(count),
-          { timeout: LOCK_WAIT_TIMEOUT_MS, interval: LOCK_WAIT_POLL_MS }
-        );
-      try {
-        const firstRequest = first();
-        await waitForQueued(1);
-        const secondRequest = second();
-        await waitForQueued(2);
-        release.resolve(undefined);
-        return await Promise.all([firstRequest, secondRequest]);
-      } finally {
-        release.resolve(undefined);
-        await holding;
-      }
-    };
+          FOR UPDATE`,
+        first,
+        second
+      );
 
     it('a logout concurrent with a rotation leaves no live session', async () => {
       const token = refreshToken(await logIn());
@@ -541,6 +525,7 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
       );
 
       expect(await liveTokenHashes()).toEqual([]);
+      await expectOtherLoginLive();
     });
 
     it.each(['predecessor', 'successor'] as const)(
@@ -559,6 +544,7 @@ describe.runIf(DB_AVAILABLE)('Refresh token rotation (database)', () => {
 
         expect(results.map(outcome)).toEqual([REFRESHED, REUSE_DETECTED]);
         expect(await liveTokenHashes()).toEqual([]);
+        await expectOtherLoginLive();
       }
     );
 

@@ -1,5 +1,3 @@
-import { join } from 'node:path';
-
 import {
   LoginUserHandler,
   LogoutUserHandler,
@@ -9,22 +7,12 @@ import {
 } from '@jovandyaz/auth-nestjs';
 import { AuthErrors } from '@jovandyaz/auth/server';
 import { AuthEmailService } from '@jovandyaz/email-nestjs';
-import {
-  Global,
-  InternalServerErrorException,
-  Module,
-  VersioningType,
-} from '@nestjs/common';
+import { Global, InternalServerErrorException, Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
-import cookieParser from 'cookie-parser';
-import {
-  AcceptLanguageResolver,
-  I18nModule,
-  I18nValidationExceptionFilter,
-} from 'nestjs-i18n';
+import { I18nValidationExceptionFilter } from 'nestjs-i18n';
 import { err, ok } from 'neverthrow';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -35,6 +23,10 @@ import {
 import { createValidationPipe } from '../../../config/validation-pipe';
 import { GlobalExceptionFilter } from '../../../core/filters/http-exception.filter';
 import { DATABASE_CONNECTION } from '../../../database';
+import {
+  applyHttpConventions,
+  testI18nModule,
+} from '../../../test-support/http-app';
 import { infrastructureStub } from '../../../test-support/module-boot';
 import { AnonymousAuthService } from '../application/services/anonymous-auth.service';
 import { AuthModule } from '../auth.module';
@@ -171,14 +163,7 @@ describe('auth session transport for native clients', () => {
           load: [() => CONFIG],
         }),
         EventEmitterModule.forRoot(),
-        I18nModule.forRoot({
-          fallbackLanguage: 'en',
-          loaderOptions: {
-            path: join(__dirname, '../../../i18n/'),
-            watch: false,
-          },
-          resolvers: [AcceptLanguageResolver],
-        }),
+        testI18nModule(),
         StubInfrastructureModule,
         AuthModule,
       ],
@@ -201,13 +186,7 @@ describe('auth session transport for native clients', () => {
 
     app = moduleRef.createNestApplication<NestExpressApplication>();
     app.useLogger(false);
-    app.use(cookieParser());
-    app.setGlobalPrefix('api');
-    app.enableVersioning({
-      type: VersioningType.URI,
-      defaultVersion: '1',
-      prefix: 'v',
-    });
+    applyHttpConventions(app);
     app.enableCors(
       buildCorsOptions(buildAllowedOrigins('production', WEB_ORIGIN))
     );
