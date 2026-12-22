@@ -653,6 +653,22 @@ describe('an app that dies while it signs an account out', () => {
     await expectNewGuestForGood();
   });
 
+  it('never opens as that account again when the token outlives the sign-out request', async () => {
+    const app = await openSignedIn();
+    device.diesAt = 'before token read';
+    void app.signOut();
+    await untilDead();
+    device.keychainRefusesDeletes = true;
+    replies['/auth/anonymous'].status = 503;
+    await relaunch();
+    expect(device.keychain.get(KEYCHAIN_KEY)).toBe('rotated-rt');
+
+    localStorage.clear();
+    replies['/auth/anonymous'].status = 201;
+
+    await expectNewGuestForGood();
+  });
+
   it('sends the old token at no boot and no login while the API is down', async () => {
     const app = await openSignedIn();
     device.diesAt = 'before token read';

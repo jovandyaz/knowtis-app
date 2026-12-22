@@ -32,9 +32,15 @@ async function purge(vault: RefreshTokenVault): Promise<boolean> {
   return true;
 }
 
+/** A pending sign-out removes the marker first: iOS can clear the request from
+ *  web storage before the Keychain agrees to delete the token. */
 async function purgeUnlessOurs(vault: RefreshTokenVault): Promise<boolean> {
+  if (isSignOutRequested()) {
+    await removeMarker();
+    return purge(vault);
+  }
   const { value } = await Preferences.get({ key: LAUNCH_MARKER_KEY });
-  return value && !isSignOutRequested() ? true : purge(vault);
+  return value ? true : purge(vault);
 }
 
 async function unmarkAndPurge(vault: RefreshTokenVault): Promise<boolean> {
