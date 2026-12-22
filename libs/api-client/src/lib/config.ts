@@ -1,4 +1,8 @@
-import { DEFAULT_LOCALE, I18N_STORAGE_KEY } from '@knowtis/shared-util';
+import {
+  DEFAULT_LOCALE,
+  I18N_STORAGE_KEY,
+  safeLocalStorage,
+} from '@knowtis/shared-util';
 
 export interface ApiClientConfig {
   baseUrl: string;
@@ -20,6 +24,6 @@ export const DEFAULT_API_CONFIG: ApiClientConfig = {
   baseUrl: resolveApiBaseUrl(),
   localeProvider: () =>
     typeof window !== 'undefined'
-      ? localStorage.getItem(I18N_STORAGE_KEY) || DEFAULT_LOCALE
+      ? safeLocalStorage.getItem(I18N_STORAGE_KEY) || DEFAULT_LOCALE
       : DEFAULT_LOCALE,
 };
