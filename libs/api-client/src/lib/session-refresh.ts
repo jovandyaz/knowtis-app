@@ -26,16 +26,16 @@ export interface RefreshTokenVault {
   clear(): Promise<void>;
 }
 
-/** What every request made under the session lock is sent with: a 401 must not
- *  start a refresh that waits for that same lock, and all the requests of one
- *  operation share its deadline, so a server that never answers cannot keep the
- *  user from signing out. */
+/** For the requests made under the session lock. A 401 must not start a refresh
+ *  that waits for that same lock, and a server that never answers must not keep
+ *  the user from signing out, so they share one deadline. A cookie refresh and a
+ *  logout use shorter ones of their own. */
 export interface SessionRequest {
   skipAuth: true;
   signal: AbortSignal;
 }
 
-export type SessionTask<T> = (request: SessionRequest) => Promise<T>;
+type SessionTask<T> = (request: SessionRequest) => Promise<T>;
 
 /** Sees the access token of a refresh before anything can use it. A rejection
  *  fails the refresh and leaves the rotated credential stored. */
@@ -100,8 +100,7 @@ export function withSameSessionOwner<T>(task: SessionTask<T>): Promise<T> {
   });
 }
 
-/** Makes a login, a register or a new guest the session of this device. Takes no
- *  lock, so every caller holds it. */
+/** Takes no lock, so every caller holds it. */
 export async function replaceSession(
   tokens: { accessToken: string; refreshToken?: string | undefined },
   tokenStorage: TokenStorage,
@@ -115,8 +114,8 @@ export async function replaceSession(
   tokenStorage.setAccessToken(tokens.accessToken);
 }
 
-/** In-tab single-flight plus the session lock, so concurrent callers and
- *  sibling tabs never consume the rotating refresh token twice. */
+/** Callers that overlap share one request, because each refresh spends the
+ *  credential the next one needs. */
 export function refreshSessionTokens(
   httpClient: IHttpClient,
   tokenStorage: TokenStorage,

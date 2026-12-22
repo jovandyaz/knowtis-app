@@ -20,10 +20,11 @@ Exported from [`src/index.ts`](src/index.ts):
 | `ApiClientError`, `FieldError`, `TokenProvider`                                            | Error + auth types; an `ApiClientError` carries the server's `status`, `code`, `details` (such as a refusal's `reason`) and `retryAfterMs` |
 | `isEmailNotVerifiedError`, `isAnonymousNoteLimitError`, `retryAfterMsOf`                   | Error predicates: 403 with the email-not-verified code; 403 with the guest-note-limit code; server-named `Retry-After` wait in ms          |
 | `refreshSessionTokens`                                                                     | Single-flight `/auth/refresh` under the session lock — [session-refresh.ts](src/lib/session-refresh.ts)                                    |
-| `rotateSessionTokens`, `ConfirmSessionOwner`                                               | The bare `/auth/refresh`, for a caller that holds the session lock; the callback sees the token's owner before anything uses the token     |
+| `rotateSessionTokens`, `ConfirmSessionOwner`                                               | The bare `/auth/refresh`, for a caller that holds the session lock; the callback gets the new access token first and can refuse it         |
 | `withSessionLock`, `withSameSessionOwner`, `markSessionOwnerChange`                        | One operation at a time on the session credential, across tabs with Web Locks; the second gives up if the session changed hands            |
-| `SessionRequest`, `SessionTask`                                                            | The options a locked operation passes to all its requests: `skipAuth` and one shared 30 s deadline                                         |
+| `SessionRequest`                                                                           | What a locked operation gets for its requests: `skipAuth` and a 30 s deadline they share; a cookie refresh has 10 s per attempt instead    |
 | `replaceSession`                                                                           | Makes a login, a register or a new guest the session of the device; needs the session lock                                                 |
+| `requestSignOut`, `isSignOutRequested`, `settleSignOut`                                    | Keep a session the user left from being refreshed again, across reloads — [sign-out-request.ts](src/lib/sign-out-request.ts)               |
 | `classifyRefreshFailure`, `RefreshFailure`                                                 | `rejected` (400/401/403: drop the identity) vs `unavailable` (keep it) — [refresh-failure.ts](src/lib/refresh-failure.ts)                  |
 | `createTokenRefreshPolicy`, `TokenRefreshPolicy`, `TokenRefreshHandlers`, `RefreshOutcome` | Shared 401-refresh policy — [token-refresh-policy.ts](src/lib/token-refresh-policy.ts)                                                     |
 | `resolveWsBaseUrl`                                                                         | WS origin from `VITE_WS_URL` or `VITE_API_URL` — [ws-url.ts](src/lib/ws-url.ts)                                                            |
@@ -49,7 +50,7 @@ Plus exported types (`NoteWithAccess`, `NoteDetail`, `AgentStreamHandle`, `UserP
 ```
 request → 401 → HttpClient runs refresh callback (POST /auth/refresh, cookie sent via credentials:'include')
         → on success: retry original request once
-        → rejected: the callback resolves null, the request fails with 401 and the session is over
+        → rejected: the callback opens a new session and the request is retried (a guest), or resolves null and the request fails with 401 (an account)
         → unavailable: the request fails with that error and the session is kept
 ```
 

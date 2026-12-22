@@ -62,7 +62,6 @@ export {
   type ConfirmSessionOwner,
   type RefreshTokenVault,
   type SessionRequest,
-  type SessionTask,
 } from './lib/session-refresh';
 
 export {

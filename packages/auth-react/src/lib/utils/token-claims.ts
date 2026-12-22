@@ -21,8 +21,7 @@ export function parseTokenExpiry(token: string): number | null {
   return typeof exp === 'number' ? exp * 1000 : null;
 }
 
-/** The id of the user a token was issued to. Read, not verified: only the API
- *  can tell whether the token is genuine. */
+/** Read, not verified: only the API can tell whether the token is genuine. */
 export function parseTokenSubject(token: string): string | null {
   const sub = readClaims(token)?.['sub'];
   return typeof sub === 'string' ? sub : null;
