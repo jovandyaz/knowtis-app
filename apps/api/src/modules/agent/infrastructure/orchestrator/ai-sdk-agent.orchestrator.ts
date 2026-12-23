@@ -24,6 +24,7 @@ import {
   createHealth,
   emitTurnHealth,
 } from './stream-health';
+import { createTurnSpend, type TurnSpend } from './turn-usage';
 import { WebFetchAllowlist } from './web-fetch-allowlist';
 import { WebSourceCollector } from './web-source.collector';
 
@@ -53,11 +54,14 @@ export class AiSdkAgentOrchestrator implements AgentOrchestrator {
       ? AbortSignal.any([input.signal, timeoutSignal])
       : timeoutSignal;
 
+    const spend = createTurnSpend();
+
     if (input.byokApiKey) {
       yield* this.runTurn(input, input.model, abortSignal, timeoutSignal, {
         throwOnFreshFailure: false,
         stepFailoverCandidates: [],
         deadlineAt,
+        spend,
       });
       return;
     }
@@ -80,6 +84,7 @@ export class AiSdkAgentOrchestrator implements AgentOrchestrator {
             served.model = settled;
           },
           deadlineAt,
+          spend,
         });
       },
       chunks: (turn) => turn,
@@ -99,6 +104,7 @@ export class AiSdkAgentOrchestrator implements AgentOrchestrator {
       stepFailoverCandidates: readonly string[];
       onModelSettled?: (model: string) => void;
       deadlineAt: number;
+      spend: TurnSpend;
     }
   ): AsyncGenerator<AgentEvent> {
     const { userId } = input.execution.subject;
@@ -190,6 +196,7 @@ export class AiSdkAgentOrchestrator implements AgentOrchestrator {
         ),
         deadlineAt: options.deadlineAt,
       },
+      spend: options.spend,
       sources,
       proposals,
       webSources,

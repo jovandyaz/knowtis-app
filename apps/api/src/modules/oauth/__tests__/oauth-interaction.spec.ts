@@ -20,6 +20,7 @@ import {
 import { VerifiedIdentityPolicy } from '../../users/verified-identity.policy';
 import { OauthInteractionController } from '../oauth-interaction.controller';
 import { OAUTH_PROVIDER, OAUTH_RUNTIME } from '../oauth.tokens';
+import { applyBodyParsersExcludingOauth } from '../oidc-mount.middleware';
 import type { OidcProviderHandle } from '../oidc-provider.factory';
 
 const RESOURCE_URL = 'https://mcp.knowtis.app/mcp';
@@ -124,7 +125,10 @@ async function buildHarness(
     .useValue(fakeJwtGuard)
     .compile();
 
-  const app = moduleRef.createNestApplication<NestExpressApplication>();
+  const app = moduleRef.createNestApplication<NestExpressApplication>({
+    bodyParser: false,
+  });
+  applyBodyParsersExcludingOauth(app);
   app.setGlobalPrefix('api');
   app.enableVersioning({
     type: VersioningType.URI,
