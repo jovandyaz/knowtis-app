@@ -48,7 +48,7 @@ const req = { cookies: { rid: 'stale-token' } } as unknown as Request;
 describe('AuthSessionController.refresh', () => {
   it('clears the legacy host-only cookie even when refresh fails with reuse', async () => {
     const { controller } = createController(
-      err(AuthErrors.tokenReuseDetected('user-1'))
+      err(AuthErrors.tokenReuseDetected())
     );
     const res = createRes();
 

@@ -86,8 +86,9 @@ export class ResetPasswordHandler {
       return err(updateResult.error);
     }
 
-    await this.resetTokenRepository.deleteAllByUserId(resetToken.userId);
+    // The link goes last: if the revocation fails, it is the only way to retry it.
     await this.sessionRepository.deleteAllByUserId(resetToken.userId);
+    await this.resetTokenRepository.deleteAllByUserId(resetToken.userId);
 
     if (!user.emailVerifiedAt) {
       // Reading the reset link proves inbox ownership — that is how the owner

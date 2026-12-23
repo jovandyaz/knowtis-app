@@ -1,4 +1,7 @@
-import type { EmailVerificationTokenRepository } from '@jovandyaz/auth-nestjs';
+import type {
+  EmailVerificationTokenRepository,
+  SessionRepository,
+} from '@jovandyaz/auth-nestjs';
 import { Logger } from '@nestjs/common';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,6 +24,12 @@ function createTokenRepository(
   return { deleteExpired } as unknown as EmailVerificationTokenRepository;
 }
 
+function createSessionRepository(
+  deleteExpired = vi.fn().mockResolvedValue(undefined)
+) {
+  return { deleteExpired } as unknown as SessionRepository;
+}
+
 describe('AuthCleanupTask', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -33,7 +42,8 @@ describe('AuthCleanupTask', () => {
   it('logs the number of deleted users on success', async () => {
     const task = new AuthCleanupTask(
       createAnonymousUserRepository(vi.fn().mockResolvedValue(2)),
-      createTokenRepository()
+      createTokenRepository(),
+      createSessionRepository()
     );
     const logSpy = vi
       .spyOn(Logger.prototype, 'log')
@@ -49,7 +59,8 @@ describe('AuthCleanupTask', () => {
   it('stays quiet when nothing was abandoned', async () => {
     const task = new AuthCleanupTask(
       createAnonymousUserRepository(),
-      createTokenRepository()
+      createTokenRepository(),
+      createSessionRepository()
     );
     const logSpy = vi
       .spyOn(Logger.prototype, 'log')
@@ -66,7 +77,8 @@ describe('AuthCleanupTask', () => {
     const anonymousUserRepository = createAnonymousUserRepository();
     const task = new AuthCleanupTask(
       anonymousUserRepository,
-      createTokenRepository()
+      createTokenRepository(),
+      createSessionRepository()
     );
 
     await task.handleCleanup();
@@ -85,7 +97,8 @@ describe('AuthCleanupTask', () => {
       createAnonymousUserRepository(
         vi.fn().mockRejectedValue(new Error('db down'))
       ),
-      createTokenRepository()
+      createTokenRepository(),
+      createSessionRepository()
     );
     const errorSpy = vi
       .spyOn(Logger.prototype, 'error')
@@ -105,7 +118,8 @@ describe('AuthCleanupTask', () => {
     const tokenRepository = createTokenRepository();
     const task = new AuthCleanupTask(
       createAnonymousUserRepository(),
-      tokenRepository
+      tokenRepository,
+      createSessionRepository()
     );
 
     await task.handleCleanup();
@@ -120,7 +134,8 @@ describe('AuthCleanupTask', () => {
       createAnonymousUserRepository(
         vi.fn().mockRejectedValue(new Error('db down'))
       ),
-      tokenRepository
+      tokenRepository,
+      createSessionRepository()
     );
 
     await task.handleCleanup();
@@ -136,13 +151,65 @@ describe('AuthCleanupTask', () => {
       createAnonymousUserRepository(),
       createTokenRepository(
         vi.fn().mockRejectedValue(new Error('tokens table gone'))
-      )
+      ),
+      createSessionRepository()
     );
 
     await expect(task.handleCleanup()).resolves.toBeUndefined();
 
     expect(errorSpy).toHaveBeenCalledWith(
       expect.stringContaining('Expired verification token cleanup failed'),
+      expect.any(String)
+    );
+  });
+
+  it('deletes the sessions that have already expired', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const sessionRepository = createSessionRepository();
+    const task = new AuthCleanupTask(
+      createAnonymousUserRepository(),
+      createTokenRepository(),
+      sessionRepository
+    );
+
+    await task.handleCleanup();
+
+    expect(sessionRepository.deleteExpired).toHaveBeenCalledWith(NOW);
+  });
+
+  it('deletes the expired sessions even when the sweeps before it fail', async () => {
+    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const sessionRepository = createSessionRepository();
+    const task = new AuthCleanupTask(
+      createAnonymousUserRepository(
+        vi.fn().mockRejectedValue(new Error('db down'))
+      ),
+      createTokenRepository(vi.fn().mockRejectedValue(new Error('db down'))),
+      sessionRepository
+    );
+
+    await task.handleCleanup();
+
+    expect(sessionRepository.deleteExpired).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs the error and does not throw when the session sweep fails', async () => {
+    const errorSpy = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+    const task = new AuthCleanupTask(
+      createAnonymousUserRepository(),
+      createTokenRepository(),
+      createSessionRepository(
+        vi.fn().mockRejectedValue(new Error('sessions table gone'))
+      )
+    );
+
+    await expect(task.handleCleanup()).resolves.toBeUndefined();
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Expired session cleanup failed'),
       expect.any(String)
     );
   });

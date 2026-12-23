@@ -43,7 +43,8 @@ apps/api/src/modules/auth/
 ├── infrastructure/              # Adapters: Drizzle repos, Bcrypt, JWT
 ├── tasks/                       # AuthCleanupTask (cron)
 ├── utils/cookie.utils.ts        # Refresh-cookie names, domain, set/clear helpers
-└── utils/native-client.ts       # Native app detection: Knowtis-Client + exact Origin
+├── utils/native-client.ts       # Native app detection: Knowtis-Client + exact Origin
+└── utils/no-store.middleware.ts # Cache-Control: no-store on every session route
 ```
 
 > Package APIs are documented in each package README: [`@jovandyaz/auth`](../packages/auth/README.md), [`@jovandyaz/auth-react`](../packages/auth-react/README.md), [`@jovandyaz/auth-nestjs`](../packages/auth-nestjs/README.md). How the app wires them is in [Packages](#packages) below.
@@ -80,27 +81,35 @@ Handlers depend on **port interfaces** (injected via NestJS DI with `Symbol` tok
 
 `POST /auth/login` → Passport `LocalStrategy` → verify credentials → generate tokens → create session → set refresh cookie → `200 { user, tokens: { accessToken } }`
 
+The session is stored only while the user still has the password hash that was verified (`createIfPasswordUnchanged`). That check locks the `users` row `FOR SHARE` until the session is stored, so a password reset either finds the session and revokes it or makes the login fail with `401`. `FOR KEY SHARE` is not enough: it does not re-check the hash after waiting. A login refused this way may already have moved the guest's notes into the account; they are there after the next sign-in. The hash never leaves `LoginUserHandler`, so `login` accepts only the object `validateCredentials` returned.
+
 For a web client the wire `tokens` object carries **only `accessToken`** (`AuthSessionController.respondWithTokens`); the refresh token travels in the cookie. A [native client](#native-clients) gets `refreshToken` too, and no cookie. The shared `AuthResponse` type in `@jovandyaz/auth` still declares `tokens: AuthTokens` with a `refreshToken` field, so the type is wider than the response — consumers must not rely on `tokens.refreshToken` being present.
 
 ### Token Refresh
 
-`POST /auth/refresh` → read refresh token from the HttpOnly cookie, falling back to `refreshToken` in the JSON body (`RefreshTokenDto`) → verify + hash → find session → check expiry → mark session rotated → issue new tokens **in the same family** → set new cookie → `200 { accessToken }`
+`POST /auth/refresh` → read refresh token from the HttpOnly cookie, falling back to `refreshToken` in the JSON body (`RefreshTokenDto`) → verify + hash → find session → check expiry → sign new tokens **in the same family** → `SessionRepository.rotate` stores the successor and stamps the old session, or revokes the family → set new cookie → `200 { accessToken }`
 
-**Rotation & token-family theft detection:** Refresh tokens are grouped by a `familyId` (issued at login). Each refresh stamps the current session `rotatedAt` and issues a fresh token in the same family. Reusing an already-rotated (or missing) token **past a 30s grace window** (`REFRESH_TOKEN_GRACE_MS`) is treated as theft → only **that family** is revoked (`deleteByFamilyId`), never every session the user owns. The grace window lets concurrent tabs refresh simultaneously without a false-positive theft signal. Legacy tokens carrying no `familyId` (pre-rotation) are simply rejected; rotated sessions are pruned after the grace window.
+**Rotation & token-family theft detection:** Refresh tokens are grouped by a `familyId` (issued at login). Each refresh stamps the current session `rotatedAt` and issues a fresh token in the same family. Reusing an already-rotated (or missing) token **past a 30s grace window** (`REFRESH_TOKEN_GRACE_MS`) is treated as theft → `rotate` revokes only **that family**, never every session the user owns. A token whose session is already gone revokes the family its signed `familyId` names (`deleteByFamilyId`). The grace window lets concurrent tabs refresh simultaneously without a false-positive theft signal. Legacy tokens carrying no `familyId` (pre-rotation) are simply rejected. Each refresh prunes the sessions **of its own family** that were rotated before the grace window, except the one it was given.
+
+**Recovery of a native session:** a rotated token whose signed claims say `client: 'native'` is rotated again past the grace window, as long as no other session of the family was rotated at the same time or later, which means its successor was never rotated. That happens when the app dies, or fails to write the Keychain, between the rotation and storing its response. That successor is deleted, the handler logs `Recovered family …` at `warn`, and presenting the deleted successor later revokes the family. A web token in the same position is still treated as theft. The security cost and the limits are in [ADR 0005](adr/0005-native-clients-carry-the-refresh-token-in-the-body.md#consequences).
+
+**Atomicity:** `rotate` decides and writes in one transaction. It locks the `users` row `FOR KEY SHARE`, then takes an advisory lock on the family, then re-reads the presented session. Every comparison with `rotated_at` uses the database clock (`clock_timestamp()`). `deleteByFamilyId` takes the same family lock, and `deleteAllByUserId` and `deleteAllByUserIdExceptFamily` lock the `users` row `FOR UPDATE`, so a revocation concurrent with a rotation never misses the successor. A failed `rotate` leaves the presented token live and answers `500`. `rotate` gives up on a lock after 5 seconds (`lock_timeout`), so queued refreshes cannot hold every pooled connection. The limit counts per lock, so a rotation that waits for several can take longer in total. It covers every wait before the token is classified, so a replayed token can get a `500` without revoking its family on that attempt; it gets no tokens either. Once `rotate` has classified a token as reused, the revoke waits without a limit, as every other revocation does, because giving up would leave sessions live.
+
+**Log lines:** reuse is logged at `warn` before the family is revoked, so the signal survives a failed revocation. The line starts with `Refresh token reuse` and comes from one of two loggers: `DrizzleSessionRepository` when `rotate` decides it, and `RefreshTokensHandler`, with `(no session)`, when the token has no session left. A refresh that waited out a logout, a guest merge or a revoke-all finds no family left, and `RefreshTokensHandler` logs `Family … ended while its refresh was waiting` instead. The client gets `TOKEN_REUSE_DETECTED` in both cases.
 
 **Native session lifetime:** a session opened with `SessionContext.client: 'native'` signs `client: 'native'` and `familyIssuedAt` (epoch seconds when the family began) into both tokens, and rotation carries both forward unchanged. Each session then expires at the earlier of `now + NATIVE_SESSION_IDLE_MS` and the family start plus `NATIVE_SESSION_ABSOLUTE_MS` (`resolveSessionExpiry`); a guest (`isAnonymous`) gets only the idle window, because it has no credential to sign back in with and a capped guest would lose its identity and, once the guest cleanup runs, its notes. The refresh JWT `exp` matches that expiry, so a refresh after the absolute cap is refused by `verifyRefreshToken` with `INVALID_REFRESH_TOKEN` before any session is read. `RefreshTokensHandler` checks the cap again as defence in depth: a registered native token past it, or one carrying no `familyIssuedAt`, revokes the whole family (`deleteByFamilyId`) and fails with `SESSION_EXPIRED`. The family start lives only in the signed token, so there is no `sessions` column for it. Web sessions carry neither claim and keep `SESSION_EXPIRY_MS` and `JWT_REFRESH_EXPIRES_IN`.
 
 ### Logout
 
-`POST /auth/logout` → read refresh token from the HttpOnly cookie (or `refreshToken` in the JSON body) → hash token → delete session → clear cookie → `204`. Best-effort (returns 204 even if cookie/session not found). Because `JwtStrategy` requires a live session for every session-bound access token, deleting the session also invalidates the still-unexpired access token immediately (see [Security](#security)).
+`POST /auth/logout` → read refresh token from the HttpOnly cookie (or `refreshToken` in the JSON body) → verify it → delete every session of the **family** its signed `familyId` names → clear cookie → `204`. A valid token ends its family even when its own session was replaced, or deleted by a [recovery](#token-refresh). An invalid or expired token ends nothing: its row can outlive it until the nightly cleanup, and must not end a live successor. Returns `204` and clears the cookie whether or not a session was found; if the revoke itself fails it answers `500` and keeps the cookie, so the logout can be retried. `auth.logout` is emitted only when a session was deleted. Ending the family, on the web too, means a token issued by a concurrent refresh does not outlive the logout. Because `JwtStrategy` requires a live session for every session-bound access token, this also invalidates the still-unexpired access token immediately (see [Security](#security)).
 
 ### Email Verification
 
 Registering emails both a link and a 6-digit code, stored as one row hashed with the server-side `TOKEN_HASH_KEY`.
 
-**Link (public):** `POST /auth/verify-email` → hash token → validate expiry (24h) → mark email verified → delete the verification rows → revoke every session.
+**Link (public):** `POST /auth/verify-email` → hash token → validate expiry (24h) → revoke every session → mark email verified → delete the verification rows.
 
-**Code (authenticated):** `POST /auth/verify-email/code` → count the attempt → compare in constant time → validate expiry (15 min) → mark email verified → delete the verification rows → revoke every session **except the caller's own family**. Capped at `VERIFICATION_CODE_MAX_ATTEMPTS` (5) guesses; the spent row is kept so the cap cannot be reset by resending. The controller refuses with `403` any caller whose token carries no `familyId` (MCP-exchanged or OAuth tokens): typing the code proves ownership only together with a live session, and there is no family to spare.
+**Code (authenticated):** `POST /auth/verify-email/code` → count the attempt → compare in constant time → validate expiry (15 min) → revoke every session **except the caller's own family** → mark email verified → delete the verification rows. Capped at `VERIFICATION_CODE_MAX_ATTEMPTS` (5) guesses; the spent row is kept so the cap cannot be reset by resending. The controller refuses with `403` any caller whose token carries no `familyId` (MCP-exchanged or OAuth tokens): typing the code proves ownership only together with a live session, and there is no family to spare.
 
 Every path that can verify an address emits `AuthEventName.EMAIL_VERIFIED`, carrying the `source` that did it — `code`, `link` or `password_reset` — so the funnel can tell which one moved the rate.
 
@@ -122,7 +131,7 @@ On the client, `verifyErrorKey` in `useVerifyEmailCodeForm` gives each refusal i
 
 ### Password Reset
 
-`POST /auth/forgot-password` (always returns success, prevents email enumeration) → if user exists: generate token → send email → `POST /auth/reset-password` → validate token + expiry → hash new password → update user → **invalidate all sessions**.
+`POST /auth/forgot-password` (always returns success, prevents email enumeration) → if user exists: generate token → send email → `POST /auth/reset-password` → validate token + expiry → hash new password → update user → **invalidate all sessions** → delete the reset token. The token goes last, so a revocation that fails can be retried with the same link.
 
 A completed reset also marks an unverified email as verified — reading the reset link proves inbox ownership — and emits `EMAIL_VERIFIED` with `source: 'password_reset'`.
 
@@ -132,9 +141,9 @@ A completed reset also marks an unverified email as verified — reading the res
 
 Passing `anonymousToken` in the body reuses the same identity instead of minting a new user, but only for a token whose lifetime (`exp - iat`) exceeds one hour (`MIN_EXCHANGEABLE_TOKEN_LIFETIME_SECONDS` in `AnonymousAuthService.resolveExistingAnonymousUser`). Anonymous access tokens are issued with the standard 15-minute `JWT_EXPIRES_IN`, so a current token never qualifies and the call mints a **new** anonymous user; the branch exists to migrate legacy long-lived anonymous tokens, which is the only case where the notes app sends it (`legacyAccessToken` in `apps/notes/src/auth/anonymous-session.ts`). Day-to-day continuity for an anonymous visitor comes from `POST /auth/refresh` with the cookie.
 
-**Migration to a real account:** `login` and `register` accept optional `anonymousUserId` + `anonymousToken`. After authenticating, the anonymous token is verified as an identity proof (`verifyMigrationProof` — signature + claims + DB match, expiry ignored) and the anonymous user's data (notes, AI usage) is migrated via `DrizzleAnonymousDataMigrationRepository`. Migration failures are logged but never block login/registration.
+**Migration to a real account:** `login` and `register` accept optional `anonymousUserId` + `anonymousToken`. After authenticating, the anonymous token is verified as an identity proof (`verifyMigrationProof` — signature + claims + DB match, expiry ignored) and the anonymous user's data (notes, AI usage) is migrated via `DrizzleAnonymousDataMigrationRepository`. A refused proof, or a source that is no longer a guest, is logged and the login or registration goes on without moving anything. Any other failure answers `503` and issues no tokens, so the client keeps the guest's credential and can retry. `login` migrates before it opens a session. `register` has already created the account by then, so it revokes the new session first, and logging in retries the migration.
 
-**Cleanup:** `AuthCleanupTask` (`@Cron`, daily 03:00) prunes stale anonymous users and expired email verification rows.
+**Cleanup:** `AuthCleanupTask` (`@Cron`, daily 03:00) prunes stale anonymous users, expired email verification rows and expired sessions.
 
 ### Native clients
 
@@ -142,16 +151,16 @@ The Capacitor iOS app carries the refresh token itself instead of in the `rid` c
 
 A native request skips every cookie helper, so no native response carries `Set-Cookie`:
 
-| Route                                     | Native response                                    |
-| ----------------------------------------- | -------------------------------------------------- |
-| `POST /auth/login`, `POST /auth/register` | `{ user, tokens: { accessToken, refreshToken } }`  |
-| `POST /auth/anonymous`                    | `{ user, accessToken, refreshToken }`              |
-| `POST /auth/refresh`                      | `{ accessToken, refreshToken }`, the rotated pair  |
-| `POST /auth/logout`                       | `204`; the session named by the body token is gone |
+| Route                                     | Native response                                   |
+| ----------------------------------------- | ------------------------------------------------- |
+| `POST /auth/login`, `POST /auth/register` | `{ user, tokens: { accessToken, refreshToken } }` |
+| `POST /auth/anonymous`                    | `{ user, accessToken, refreshToken }`             |
+| `POST /auth/refresh`                      | `{ accessToken, refreshToken }`, the rotated pair |
+| `POST /auth/logout`                       | `204`; the family of the body token is gone       |
 
 Native `refresh` and `logout` read only `refreshToken` from the JSON body and ignore any `rid` or `rid_bo` cookie; a native `refresh` without it is a `400`, a native `logout` without it is a no-op `204`. Login, register and anonymous open the session with `SessionContext.client: 'native'`, which gives it the [native lifetime](#token-refresh). A refresh keeps whatever lifetime the token's signed claims name, so the transport a refresh arrives on never changes it.
 
-Every native response the controller sends, refusals included, carries `Cache-Control: no-store` (`identifyNativeClient` sets it before any return or throw). A refusal from a guard or the validation pipe comes before the request is identified as native and goes without it; none of those carries a token.
+Every response of `AuthSessionController`, web and native, carries `Cache-Control: no-store` (RFC 6749 §5.1). `AuthModule` applies the `noStore` middleware to the controller's routes, so refusals from a guard or the validation pipe carry it too. Only a body the JSON parser rejects goes without it: the parser runs before any module middleware, and that response carries no token.
 
 `buildAllowedOrigins` adds `NATIVE_ORIGINS.ios` to the CORS allowlist in every environment, which the Socket.IO adapter shares. `buildCorsOptions` sets no `allowedHeaders`, so a preflight reflects the requested headers and `Knowtis-Client` passes without its own entry.
 
@@ -172,10 +181,10 @@ All endpoints prefixed with `/api/v1/auth`. Swagger available at `/api/docs` in 
 - **Refresh cookie:** the refresh token is an **HttpOnly** cookie (`SameSite=Lax`, `path=/api/v1/auth`, `Secure` in production, `maxAge` hardcoded to 7 days in `cookie.utils.ts`) and is stored as an **HMAC-SHA256 hash**, keyed by `TOKEN_HASH_KEY`, in the database (never plaintext). There are **two cookie names**: `rid` for the notes app and `rid_bo` for the backoffice; `resolveRefreshCookieName` picks `rid_bo` only when the request `Origin` matches `BACKOFFICE_URL`, so the two frontends sharing one API origin cannot rotate each other's token. In production the cookie `Domain` is derived from `FRONTEND_URL` (`deriveCookieDomain`, the last two host labels, e.g. `.knowtis.app`); every auth response also clears any legacy host-only cookie of the same name (`clearLegacyHostOnlyCookie`). `Lax` keeps the cookie off cross-site POST requests, so another site cannot spend a victim's session; it does not stop another page from replacing or clearing the cookie, which the next rule covers. Email/reset tokens (link and 6-digit code alike) are hashed the same keyed way — the HMAC key is what stops a stolen hash from being brute-forced offline, which matters for the code's low entropy. Link tokens are generated with `crypto.randomBytes(32)`; the code with `crypto.randomInt(0, 1_000_000)`.
 - **Session routes accept only declared JSON:** `login`, `register`, `refresh`, `logout` and `anonymous` answer `415` unless the request declares `Content-Type: application/json`, even when it has no body (`JsonContentTypeGuard`). Without that, a form posted from any site, or a bodyless `fetch` from a sibling `knowtis.app` subdomain, could log a visitor out or swap their session for a new guest's, because the browser stores the cookie the response sets. `logout` and `anonymous` read a body when there is one, but act without it. The next rule is what keeps a form from logging a visitor in to the attacker's account. Neither a form nor a `no-cors` `fetch` can declare JSON, and any other cross-origin `fetch` that does needs a CORS preflight, which only the origins in `buildAllowedOrigins` pass.
 - **Form-encoded bodies:** the API answers `415` to every `application/x-www-form-urlencoded` body (`applyBodyParsersExcludingOauth`), except on the paths `oidc-provider` owns: `/oauth/*`, `/.well-known/oauth-authorization-server` and `/.well-known/openid-configuration`.
-- **Refresh token rotation:** Each refresh rotates the token within its family. Reuse past the grace window → the **token family** is revoked (not all user sessions). See [Token Refresh](#token-refresh).
+- **Refresh token rotation:** Each refresh rotates the token within its family. Reuse past the grace window → the **token family** is revoked (not all user sessions), except for a native token whose successor was never rotated, which is recovered. See [Token Refresh](#token-refresh).
 - **Rate limiting:** `@nestjs/throttler` through one app-wide guard that spends each budget per registered user and falls back to the IP for anonymous and unauthenticated callers. Exceeding → `429`. Per-route `@Throttle` budgets: `login` 5 / 15 min, `register` 3 / 15 min, `refresh` 10 / min, `anonymous` 3 / min, `forgot-password` 3 / 15 min, `reset-password` 5 / 15 min, `verify-email` 5 / 15 min, `verify-email/code` 10 / 15 min, `resend-verification` 3 / 15 min. `logout` and `me` use the app-wide default.
 - **Email enumeration:** `forgot-password` always returns success regardless of email existence.
-- **Session management:** Password reset invalidates all sessions. Logout invalidates specific session. Metadata (user agent, IP) stored for audit.
+- **Session management:** Password reset invalidates all sessions. Logout invalidates every session of that login (its token family). Metadata (user agent, IP) stored for audit.
 - **Email service:** Delivery runs through `@jovandyaz/email-nestjs` and is selected by `EMAIL_PROVIDER`. **Resend** is the production provider (`ResendSender`, requires `RESEND_API_KEY`); the `console` provider (`ConsoleSender`) only logs emails and is for local development.
 
 ### Environment variables
@@ -203,7 +212,7 @@ All endpoints prefixed with `/api/v1/auth`. Swagger available at `/api/docs` in 
 Four tables: `users`, `sessions`, `email_verification_tokens`, `password_reset_tokens`.
 
 - **`users`** — `id` (uuid PK), `email` (unique), `name`, `avatar_url`, `provider` (default `'local'`; `'anonymous'` for anonymous users), `provider_id`, `password_hash`, `locale`, `is_anonymous` (default `false`), `role` (`user_role` enum: `'user'` | `'admin'`, default `'user'`), `email_verified_at`, timestamps. Indexes: GIN `gin_trgm_ops` on `email` (admin substring search) and a unique `(provider, provider_id)`. Anonymous users get the synthetic email `anon-<uuid>@anonymous.knowtis.local`.
-- **`sessions`** — `id` (uuid PK), `user_id` (FK), `family_id` (uuid, groups rotated tokens), `refresh_token_hash`, `rotated_at`, `user_agent`, `ip_address`, `expires_at`, `created_at`. Indexes: `user_id`, `family_id`, `refresh_token_hash`, `rotated_at`.
+- **`sessions`** — `id` (uuid PK), `user_id` (FK), `family_id` (uuid, groups rotated tokens), `refresh_token_hash`, `rotated_at`, `user_agent`, `ip_address`, `expires_at`, `created_at`. Indexes: `user_id`, `family_id`, `refresh_token_hash` (unique), `rotated_at` (no query uses it now that pruning is per family).
 - **`email_verification_tokens`** — `id` (uuid PK), `user_id` (FK), `token_hash`, `expires_at` (link, 24h), `code_hash`, `code_expires_at` (code, 15min), `attempts` (int, default `0`, capped at `VERIFICATION_CODE_MAX_ATTEMPTS`), `created_at`
 - **`password_reset_tokens`** — `id` (uuid PK), `user_id` (FK), `token_hash`, `expires_at`, `created_at`
 

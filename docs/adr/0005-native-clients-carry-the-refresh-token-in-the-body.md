@@ -18,9 +18,10 @@ Reading a refresh token from the request body is not new. Web `refresh` and `log
 
 - The app persists the refresh token only in the iOS Keychain, through a native plugin. Script still holds it in memory: it arrives in each auth response body, and the auth adapter returns that response, token included, to its callers. The access token stays in memory.
 - A registered user's native session lives 30 days idle, renewed by each refresh, and at most 90 days from the start of its family. A guest's native session has the idle window only: a guest has no credential to sign back in with, so the cap would end its identity and, once the guest cleanup runs, delete its notes.
-- Each refresh rotates the token, and reuse of a rotated token after a 30-second grace window revokes the token's family.
-- Every native auth response from the controller, refusals included, carries `Cache-Control: no-store`. A refusal from a guard or the validation pipe (bad credentials, throttling, a malformed body) comes before the request is identified as native, carries no token, and goes without it.
-- The web flow does not change: cookie transport, no refresh token in a response body, the body fallback above, `SESSION_EXPIRY_MS` lifetime.
+- Each refresh rotates the token, and reuse of a rotated token after a 30-second grace window revokes the token's family, with one exception for native sessions: a rotated token whose successor was never rotated is rotated again, and the successor it replaces is deleted. A native client that lost the response to a rotation, because the app died or the Keychain write failed, holds nothing but that token, and for a guest losing the family means losing the notes. The exception is keyed on the signed claim `client: 'native'`, never on request headers.
+- Rotation, recovery and family revocation run in one transaction under a lock per family, so two requests at the same instant cannot leave a live session after a revocation, nor, outside the grace window, two lineages.
+- Every response of the five routes, web and native, carries `Cache-Control: no-store`, refusals from a guard or the validation pipe included. The one exception is a body the JSON parser rejects, which never reaches the module and carries no token.
+- The web flow keeps its transport and its reuse rule: cookie transport, no refresh token in a response body, the body fallback above, `SESSION_EXPIRY_MS` lifetime.
 
 ## Options considered
 
@@ -32,17 +33,22 @@ Reading a refresh token from the request body is not new. Web `refresh` and `log
 
 ## Consequences
 
-- Script running in the WebView can ask the plugin for the refresh token, which an HttpOnly cookie would prevent. An XSS in the app therefore reaches a 30 to 90 day credential, not just the access token in memory: the blast radius grows in the app, not on the web. A stolen guest token has no 90-day bound: whoever refreshes it at least once every 30 days keeps it.
+- Script running in the WebView can ask the plugin for the refresh token, which an HttpOnly cookie would prevent. An XSS in the app therefore reaches a 30 to 90 day credential, not just the access token in memory: the blast radius grows in the app, not on the web. A stolen guest token has no 90-day bound: whoever refreshes it at least once every 30 days keeps it. If the owner stays away for 30 days, whoever redeemed it first keeps the session for good, because the owner's successor has expired by then and an expired token cannot revoke the family.
 - `Knowtis-Client` and `Origin` identify the app; they do not authenticate it. A native app is a public client that cannot keep a secret (RFC 8252 §8.4 to §8.6), and any non-browser client can send both values, so anyone holding valid credentials, or none for a guest, can open a session with the native lifetime. That lifetime is all it gains: the native routes read no cookie, so there is no ambient credential to ride.
 - A rotated refresh token stays usable for 30 seconds (`REFRESH_TOKEN_GRACE_MS`), so two refreshes racing from one app do not revoke the family. That deviates from strict rotation, which invalidates the previous token at once (RFC 9700 §4.14.2, ASVS 5.0 10.4.5): a token replayed inside the window is not detected. The web has the same window.
+- Recovery makes a stolen predecessor useful. Until the owner's next refresh, the last native token the family rotated can be exchanged for a working pair: up to 15 minutes while the app is in use, and up to 30 days while it is closed. Without recovery it is worth nothing after 30 seconds. The owner's next refresh then presents the deleted successor and revokes the family, which costs a guest the notes.
+- A recovery restarts the 30-second window. An owner and a thief who both present the same predecessor inside it each get a live token, and nothing detects it.
+- Recovery hides a one-time theft. When a thief rotates a stolen current token once and the owner refreshes next, the owner recovers and nothing is revoked, unless the thief comes back. Strict rotation revokes there (RFC 9700 §4.14.2). The thief keeps an access token for at most 15 minutes. Each recovery is logged at `warn` with its family id, and repeated recoveries in one family are the pattern to look for.
+- Recovery has two limits. A duplicate request that arrives more than 30 seconds late still ends the session, because it cannot be told apart from a replay: it replaces the successor the app has stored. And a token past its own expiry does not recover, so a response lost on day 29 is not recoverable on day 31.
 - The plugin stores the token with `kSecAttrAccessibleAfterFirstUnlock` (`capacitor-secure-storage-plugin` `Keychain.swift:28`), not a `ThisDeviceOnly` class, so it travels in encrypted backups and device-to-device migration. The plugin offers no option to change it.
 - The native bundle has no enforced CSP, because the headers in `vercel.json` do not apply to a bundle loaded from `capacitor://localhost`.
 - The artifact iframe cannot use the bridge: Capacitor accepts plugin messages only from the trusted main frame (`WebViewDelegationHandler.swift:195`), so [ADR 0004](./0004-render-model-html-on-a-separate-origin.md)'s sandboxed frames cannot reach the Keychain plugin.
-- The `.coderabbit.yaml` rule needs a native carve-out. It lands in the same change that marks this record Accepted, so the rule and the code never disagree on `main`; until then the rule flags the change. This ADR does not edit it.
+- Two `.coderabbit.yaml` rules for the auth module need a native carve-out: "Flag tokens in localStorage (refresh tokens must use HttpOnly cookies)", because the native token travels in the body, and "Verify refresh token rotation invalidates old tokens", because a recovery accepts a rotated token after the grace window. The owner writes both in the same change that marks this record Accepted, so the rules and the code never disagree on `main`; until then they flag the change. This ADR does not edit them.
 - Keychain items outlive an uninstall, so the app clears its token on the first launch after an install.
 
 ## Revisit when
 
+- Detection of a one-time theft matters more than a write on the request path. Confirming the successor on the first use of its access token, instead of on its rotation, restores that detection and shortens the life of a stolen predecessor to the owner's next request. It needs a session id claim in the access token and a write in `JwtStrategy`, which the web shares.
 - The refresh token must stop reaching script. Two designs do that: rotation in native code, a small plugin that reads the Keychain, calls `/auth/refresh` and returns only the access token; or DPoP (RFC 9449) with a non-extractable key, which sender-constrains the token as RFC 9700 §2.2.2 and the first-party apps draft (§9.5) prefer. Either removes the XSS consequence this record accepts.
 - The app ships an enforced CSP, which would lower the XSS exposure.
 - The OIDC provider grows past the MCP resource to cover the app's own API, which leaves guests as option C's remaining limit.
@@ -51,8 +57,9 @@ Reading a refresh token from the request body is not new. Web `refresh` and `log
 
 Checked 2026-12-21.
 
-- RFC 9700, OAuth 2.0 Security Best Current Practice: §2.2.2, refresh tokens for public clients must be sender-constrained or rotated, met here by rotation with family revocation; §4.14.2, strict rotation, from which the grace window deviates.
-- RFC 6749 §5.1: `Cache-Control: no-store` on token responses, met on every native route.
+- RFC 9700, OAuth 2.0 Security Best Current Practice: §2.2.2, refresh tokens for public clients must be sender-constrained or rotated, met here by rotation with family revocation; §4.14.2, strict rotation, from which the grace window and the native recovery deviate.
+- Supabase Auth, [User sessions](https://supabase.com/docs/guides/auth/sessions): presenting the parent of the active refresh token returns the active token instead of revoking the session, the precedent for the native recovery.
+- RFC 6749 §5.1: `Cache-Control: no-store` on token responses, met on every session route.
 - RFC 8252, OAuth 2.0 for Native Apps: §7.1, private-use URI scheme redirects; §8.4 to §8.6, native apps are public clients. It does not apply directly, since there is no authorization request to a separate server.
 - OWASP ASVS 5.0: 10.4.5 (L1), rotation accepted for L1 and L2 applications provided each refresh token is invalidated after use, which the grace window relaxes; 10.4.8 (L2), absolute refresh token expiration, met for registered native sessions and not for guests or the web.
 - IETF draft-ietf-oauth-first-party-apps-04, OAuth 2.0 for First-Party Applications: §9.1 lets a first-party app collect credentials itself; §9.5 says its tokens SHOULD be sender-constrained, the one recommendation this design does not follow.

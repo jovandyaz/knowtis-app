@@ -1,9 +1,11 @@
 import { AuthErrors } from '@jovandyaz/auth/server';
+import { Logger } from '@nestjs/common';
 import type { EventEmitter2 } from '@nestjs/event-emitter';
 import { err, ok } from 'neverthrow';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
+  RotationOutcome,
   SessionEntity,
   SessionRepository,
 } from '../ports/session.repository';
@@ -45,12 +47,10 @@ function createDeps(
 
   const sessionRepository = {
     findByRefreshTokenHash: vi.fn().mockResolvedValue(session),
-    markRotated: vi.fn().mockResolvedValue(undefined),
+    rotate: vi.fn().mockResolvedValue(ok('rotated')),
     deleteById: vi.fn().mockResolvedValue(undefined),
-    deleteByFamilyId: vi.fn().mockResolvedValue(undefined),
+    deleteByFamilyId: vi.fn().mockResolvedValue(true),
     deleteAllByUserId: vi.fn().mockResolvedValue(undefined),
-    deleteRotatedBefore: vi.fn().mockResolvedValue(undefined),
-    create: vi.fn().mockResolvedValue(ok({ id: 's2' })),
   } as unknown as SessionRepository;
 
   const userRepository = {
@@ -64,6 +64,12 @@ function createDeps(
   return { tokenService, sessionRepository, userRepository, eventEmitter };
 }
 
+const WEB_PAYLOAD = {
+  sub: 'user-1',
+  email: 'u@example.com',
+  familyId: 'fam-1',
+};
+
 function createHandler(deps: ReturnType<typeof createDeps>) {
   return new RefreshTokensHandler(
     deps.userRepository,
@@ -75,59 +81,122 @@ function createHandler(deps: ReturnType<typeof createDeps>) {
 }
 
 describe('RefreshTokensHandler', () => {
-  it('rotates an active session by marking it rotated and re-issuing in the same family', async () => {
-    const deps = createDeps({
-      sub: 'user-1',
-      email: 'u@example.com',
-      familyId: 'fam-1',
-    });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('replaces the presented session with a successor in the same family', async () => {
+    const deps = createDeps(WEB_PAYLOAD);
     const handler = createHandler(deps);
 
     const result = await handler.execute('refresh-token');
 
-    expect(result.isOk()).toBe(true);
-    expect(deps.sessionRepository.markRotated).toHaveBeenCalledWith('s1');
-    expect(deps.sessionRepository.deleteById).not.toHaveBeenCalled();
-    expect(deps.sessionRepository.deleteAllByUserId).not.toHaveBeenCalled();
-    expect(deps.sessionRepository.create).toHaveBeenCalledWith(
-      expect.objectContaining({ familyId: 'fam-1' })
+    expect(result._unsafeUnwrap()).toEqual({
+      accessToken: 'at',
+      refreshToken: 'rt',
+    });
+    expect(deps.sessionRepository.rotate).toHaveBeenCalledExactlyOnceWith({
+      presentedTokenHash: 'hash',
+      graceMs: 30_000,
+      recoverUnconfirmed: false,
+      successor: {
+        userId: 'user-1',
+        familyId: 'fam-1',
+        refreshTokenHash: tokenHasher.hash('rt'),
+        userAgent: undefined,
+        ipAddress: undefined,
+        expiresAt: expect.any(Date),
+      },
+    });
+    expect(deps.eventEmitter.emit).toHaveBeenCalledOnce();
+  });
+
+  it('lets a rotated token recover only when its signed claim is native', async () => {
+    const deps = createDeps({
+      ...WEB_PAYLOAD,
+      client: 'native',
+      familyIssuedAt: Math.floor(Date.now() / 1000),
+    });
+    const handler = createHandler(deps);
+
+    await handler.execute('refresh-token');
+
+    expect(deps.sessionRepository.rotate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ recoverUnconfirmed: true })
     );
   });
 
-  it('treats a concurrent refresh within the grace window as benign and re-issues tokens', async () => {
-    const deps = createDeps(
-      { sub: 'user-1', email: 'u@example.com', familyId: 'fam-1' },
-      createSession({ rotatedAt: new Date(Date.now() - 1_000) })
-    );
+  it('answers a refresh within the grace window with the new tokens', async () => {
+    const deps = createDeps(WEB_PAYLOAD);
+    vi.mocked(deps.sessionRepository.rotate).mockResolvedValue(ok('grace'));
     const handler = createHandler(deps);
 
     const result = await handler.execute('just-rotated-token');
 
     expect(result.isOk()).toBe(true);
-    expect(deps.tokenService.generateTokens).toHaveBeenCalled();
-    expect(deps.sessionRepository.deleteByFamilyId).not.toHaveBeenCalled();
-    expect(deps.sessionRepository.deleteAllByUserId).not.toHaveBeenCalled();
+    expect(deps.eventEmitter.emit).toHaveBeenCalledOnce();
   });
 
-  it('invalidates only the token family when a rotated token is reused past the grace window', async () => {
-    const deps = createDeps(
-      { sub: 'user-1', email: 'u@example.com', familyId: 'fam-1' },
-      createSession({
-        familyId: 'fam-1',
-        rotatedAt: new Date(Date.now() - 10 * 60_000),
-      })
+  it('answers a recovery with the new tokens and logs the family', async () => {
+    const warn = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const deps = createDeps(WEB_PAYLOAD);
+    vi.mocked(deps.sessionRepository.rotate).mockResolvedValue(ok('recovered'));
+    const handler = createHandler(deps);
+
+    const result = await handler.execute('token-of-a-lost-response');
+
+    expect(result.isOk()).toBe(true);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      'Recovered family fam-1: a rotated refresh token came back and its successor was never rotated.'
+    );
+  });
+
+  it.each<{ rotation: RotationOutcome; warnings: string[] }>([
+    { rotation: 'reused', warnings: [] },
+    {
+      rotation: 'missing',
+      warnings: [
+        'Family fam-1 of user user-1 ended while its refresh was waiting.',
+      ],
+    },
+  ])(
+    'refuses a $rotation token as reuse and announces no refresh',
+    async ({ rotation, warnings }) => {
+      const warn = vi
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      const deps = createDeps(WEB_PAYLOAD);
+      vi.mocked(deps.sessionRepository.rotate).mockResolvedValue(ok(rotation));
+      const handler = createHandler(deps);
+
+      const result = await handler.execute('stale-rotated-token');
+
+      expect(result._unsafeUnwrapErr().code).toBe('TOKEN_REUSE_DETECTED');
+      expect(deps.sessionRepository.deleteAllByUserId).not.toHaveBeenCalled();
+      expect(deps.eventEmitter.emit).not.toHaveBeenCalled();
+      expect(warn.mock.calls.flat()).toEqual(warnings);
+    }
+  );
+
+  it('reports the reuse of a token without a session even when the revoke fails', async () => {
+    const warn = vi
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    const deps = createDeps(WEB_PAYLOAD, null);
+    vi.mocked(deps.sessionRepository.deleteByFamilyId).mockRejectedValue(
+      new Error('connection lost')
     );
     const handler = createHandler(deps);
 
-    const result = await handler.execute('stale-rotated-token');
-
-    expect(result.isErr()).toBe(true);
-    expect(result._unsafeUnwrapErr().code).toBe('TOKEN_REUSE_DETECTED');
-    expect(deps.sessionRepository.deleteByFamilyId).toHaveBeenCalledWith(
-      'fam-1'
+    await expect(handler.execute('orphaned-token')).rejects.toThrow(
+      'connection lost'
     );
-    expect(deps.sessionRepository.deleteAllByUserId).not.toHaveBeenCalled();
-    expect(deps.tokenService.generateTokens).not.toHaveBeenCalled();
+
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      'Refresh token reuse (no session) for user user-1. Invalidating family fam-1.'
+    );
   });
 
   it('invalidates the family from the token claim when no session row exists', async () => {
@@ -195,79 +264,28 @@ describe('RefreshTokensHandler', () => {
     expect(deps.tokenService.generateTokens).not.toHaveBeenCalled();
   });
 
-  it('succeeds even when pruning rotated sessions fails after re-issuing tokens', async () => {
-    const deps = createDeps({
-      sub: 'user-1',
-      email: 'u@example.com',
-      familyId: 'fam-1',
-    });
-    vi.mocked(deps.sessionRepository.deleteRotatedBefore).mockRejectedValue(
-      new Error('db unavailable')
-    );
+  it('returns the signing error without rotating the session', async () => {
+    const deps = createDeps(WEB_PAYLOAD);
+    const failure = AuthErrors.internalError('signing key unavailable');
+    vi.mocked(deps.tokenService.generateTokens).mockResolvedValue(err(failure));
     const handler = createHandler(deps);
 
     const result = await handler.execute('refresh-token');
 
-    expect(result.isOk()).toBe(true);
-    expect(deps.sessionRepository.create).toHaveBeenCalled();
+    expect(result._unsafeUnwrapErr()).toBe(failure);
+    expect(deps.sessionRepository.rotate).not.toHaveBeenCalled();
   });
 
-  it('returns tokens even when markRotated throws after successful issuance', async () => {
-    const deps = createDeps({
-      sub: 'user-1',
-      email: 'u@example.com',
-      familyId: 'fam-1',
-    });
-    vi.mocked(deps.sessionRepository.markRotated).mockRejectedValue(
-      new Error('db unavailable')
-    );
+  it('returns the storage error instead of the tokens it signed', async () => {
+    const deps = createDeps(WEB_PAYLOAD);
+    const failure = AuthErrors.internalError('db unavailable');
+    vi.mocked(deps.sessionRepository.rotate).mockResolvedValue(err(failure));
     const handler = createHandler(deps);
 
     const result = await handler.execute('refresh-token');
 
-    expect(result.isOk()).toBe(true);
-    expect(deps.sessionRepository.markRotated).toHaveBeenCalledWith('s1');
-  });
-
-  it('creates the replacement session before marking the old one rotated', async () => {
-    const deps = createDeps({
-      sub: 'user-1',
-      email: 'u@example.com',
-      familyId: 'fam-1',
-    });
-    const callOrder: string[] = [];
-    vi.mocked(deps.sessionRepository.create).mockImplementation(async () => {
-      callOrder.push('create');
-      return ok({ id: 's2' } as SessionEntity);
-    });
-    vi.mocked(deps.sessionRepository.markRotated).mockImplementation(
-      async () => {
-        callOrder.push('markRotated');
-      }
-    );
-    const handler = createHandler(deps);
-
-    const result = await handler.execute('refresh-token');
-
-    expect(result.isOk()).toBe(true);
-    expect(callOrder).toEqual(['create', 'markRotated']);
-  });
-
-  it('does not mark the session rotated when token generation fails', async () => {
-    const deps = createDeps({
-      sub: 'user-1',
-      email: 'u@example.com',
-      familyId: 'fam-1',
-    });
-    vi.mocked(deps.sessionRepository.create).mockResolvedValue(
-      err(AuthErrors.internalError('db unavailable'))
-    );
-    const handler = createHandler(deps);
-
-    const result = await handler.execute('refresh-token');
-
-    expect(result.isErr()).toBe(true);
-    expect(deps.sessionRepository.markRotated).not.toHaveBeenCalled();
+    expect(result._unsafeUnwrapErr()).toBe(failure);
+    expect(deps.eventEmitter.emit).not.toHaveBeenCalled();
   });
 
   it('does not flag registered users as anonymous', async () => {
@@ -318,7 +336,7 @@ describe('RefreshTokensHandler', () => {
         'fam-1'
       );
       expect(deps.tokenService.generateTokens).not.toHaveBeenCalled();
-      expect(deps.sessionRepository.markRotated).not.toHaveBeenCalled();
+      expect(deps.sessionRepository.rotate).not.toHaveBeenCalled();
     });
 
     it('refuses a native token that carries no family start', async () => {
@@ -365,8 +383,10 @@ describe('RefreshTokensHandler', () => {
           refreshExpiresAt: expiresAt,
         }
       );
-      expect(deps.sessionRepository.create).toHaveBeenCalledWith(
-        expect.objectContaining({ familyId: 'fam-1', expiresAt })
+      expect(deps.sessionRepository.rotate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          successor: expect.objectContaining({ familyId: 'fam-1', expiresAt }),
+        })
       );
     });
 
@@ -386,9 +406,11 @@ describe('RefreshTokensHandler', () => {
         'u@example.com',
         { familyId: 'fam-1' }
       );
-      expect(deps.sessionRepository.create).toHaveBeenCalledWith(
+      expect(deps.sessionRepository.rotate).toHaveBeenCalledWith(
         expect.objectContaining({
-          expiresAt: new Date('2026-12-27T12:00:00.000Z'),
+          successor: expect.objectContaining({
+            expiresAt: new Date('2026-12-27T12:00:00.000Z'),
+          }),
         })
       );
     });

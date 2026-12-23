@@ -1,6 +1,10 @@
 import { AuthNestjsModule } from '@jovandyaz/auth-nestjs';
 import { AuthEmailService } from '@jovandyaz/email-nestjs';
-import { Module } from '@nestjs/common';
+import {
+  Module,
+  type MiddlewareConsumer,
+  type NestModule,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtModule, type JwtSignOptions } from '@nestjs/jwt';
 
@@ -19,6 +23,7 @@ import { DrizzleUserRepository } from './infrastructure/persistence/drizzle-user
 import { BcryptPasswordHasher } from './infrastructure/security/bcrypt-password-hasher';
 import { JwtTokenService } from './infrastructure/security/jwt-token.service';
 import { AuthCleanupTask } from './tasks/auth-cleanup.task';
+import { noStore } from './utils/no-store.middleware';
 
 @Module({
   imports: [
@@ -68,4 +73,8 @@ import { AuthCleanupTask } from './tasks/auth-cleanup.task';
   ],
   exports: [AnonymousAuthService, AuthNestjsModule],
 })
-export class AuthModule {}
+export class AuthModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(noStore).forRoutes(AuthSessionController);
+  }
+}
