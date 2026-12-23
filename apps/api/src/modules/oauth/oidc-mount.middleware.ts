@@ -1,4 +1,7 @@
-import type { INestApplication } from '@nestjs/common';
+import {
+  UnsupportedMediaTypeException,
+  type INestApplication,
+} from '@nestjs/common';
 import express from 'express';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 
@@ -49,22 +52,31 @@ export function createOidcMount(app: INestApplication): RequestHandler {
   };
 }
 
-/**
- * Re-applies Nest's default body parsers (disabled app-wide via
- * bodyParser: false) everywhere except the oauth surfaces — oidc-provider
- * reads the raw request stream itself and a pre-parsed body breaks it.
- */
 // Content autosaves carry the note's CRDT state alongside its HTML, which
 // roughly doubles the payload; express's 100kb default cut those off.
 const JSON_BODY_LIMIT = '2mb';
+const FORM_MEDIA_TYPE = 'application/x-www-form-urlencoded';
 
+/**
+ * Parses only JSON because an HTML form on any site can post urlencoded here
+ * without a CORS preflight. Refuses that type instead of leaving it unparsed,
+ * or a route whose fields are all optional would accept it as an empty body.
+ * Skips the oauth surfaces because oidc-provider reads the raw request stream
+ * itself and a pre-parsed body breaks it.
+ */
 export function applyBodyParsersExcludingOauth(app: INestApplication): void {
   const jsonParser = express.json({ limit: JSON_BODY_LIMIT });
-  const urlencodedParser = express.urlencoded({ extended: true });
-  app.use((req: Request, res: Response, next: NextFunction) =>
-    isOauthPath(req.path) ? next() : jsonParser(req, res, next)
-  );
-  app.use((req: Request, res: Response, next: NextFunction) =>
-    isOauthPath(req.path) ? next() : urlencodedParser(req, res, next)
-  );
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (isOauthPath(req.path)) {
+      return next();
+    }
+    if (req.is(FORM_MEDIA_TYPE)) {
+      return next(
+        new UnsupportedMediaTypeException(
+          `${FORM_MEDIA_TYPE} bodies are not accepted`
+        )
+      );
+    }
+    return jsonParser(req, res, next);
+  });
 }

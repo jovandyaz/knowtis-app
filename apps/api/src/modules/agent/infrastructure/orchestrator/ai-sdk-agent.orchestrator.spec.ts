@@ -1831,6 +1831,33 @@ describe('AiSdkAgentOrchestrator', () => {
     });
   });
 
+  it('does not switch models when a continuation step fails after its tool ran', async () => {
+    streamTextMock.mockClear();
+    streamTextMock
+      .mockImplementationOnce(() => ({
+        stream: (async function* () {
+          yield { type: 'tool-call', toolName: 'getNote' };
+          yield { type: 'finish', finishReason: 'tool-calls' };
+        })(),
+        usage: Promise.resolve({ inputTokens: 1, outputTokens: 1 }),
+        response: Promise.resolve({ messages: [] }),
+      }))
+      .mockImplementationOnce(() => ({
+        stream: (async function* () {
+          yield { type: 'tool-call', toolName: 'getNote' };
+          yield { type: 'tool-result', toolName: 'getNote' };
+          throw new Error('socket closed');
+        })(),
+        usage: new Promise(() => {}),
+      }));
+    const orchestrator = makeOrchestrator();
+
+    const events = await collect(orchestrator.run(baseInput));
+
+    expect(streamTextMock).toHaveBeenCalledTimes(2);
+    expect(events.at(-1)).toMatchObject({ type: 'error' });
+  });
+
   it('does not fall back when the caller aborts before the first chunk', async () => {
     streamTextMock.mockClear();
     const controller = new AbortController();
