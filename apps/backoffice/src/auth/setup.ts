@@ -12,6 +12,8 @@ import { safeLocalStorage } from '@knowtis/shared-util';
 import { createBackofficeAuthApi } from './auth-api-adapter';
 import { AUTH_STORAGE_KEY } from './constants';
 
+const SERVER_LOGOUT_TIMEOUT_MS = 5_000;
+
 export const tokenStorage = createTokenStorage();
 
 export const authStore = createAuthStore({
@@ -24,9 +26,18 @@ httpClient.setTokenProvider(tokenStorage);
 
 export const authApi = createBackofficeAuthApi({ httpClient, tokenStorage });
 
+function serverLogoutTimeout(): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    setTimeout(
+      () => reject(new Error('the server did not answer in time')),
+      SERVER_LOGOUT_TIMEOUT_MS
+    );
+  });
+}
+
 export async function performLogout(): Promise<void> {
   try {
-    await authApi.logout();
+    await Promise.race([authApi.logout(), serverLogoutTimeout()]);
   } catch (error) {
     console.warn('[backoffice-auth] server logout failed', error);
   }

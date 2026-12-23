@@ -5,8 +5,24 @@ import { ROUTES } from '@/config/routes.config';
 import { loadPage } from '@/test/load-page';
 import { stubDesktopViewport } from '@/test/media-query';
 import { USER_ROLE } from '@jovandyaz/auth';
-import { act, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vitest';
 
 type Answer = (init?: RequestInit) => Promise<Response>;
 
@@ -84,6 +100,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   Object.defineProperty(window, 'location', {
@@ -175,6 +192,82 @@ describe('booting with a stored session', () => {
         '"isAuthenticated":false'
       );
     });
+  });
+});
+
+describe('on the error screen', () => {
+  const RETRY = { name: 'Try again' };
+  const SIGN_OUT = { name: 'Sign out' };
+
+  async function openErrorScreen(signal: AbortSignal): Promise<void> {
+    answers['/auth/refresh'] = status(503);
+    await openPage(ROUTES.USERS, signal);
+    await expectOnlyTheErrorScreen();
+  }
+
+  it('signs out to a working login form while the server is still down', async ({
+    signal,
+  }) => {
+    answers['/auth/logout'] = status(503);
+    await openErrorScreen(signal);
+
+    await userEvent.click(screen.getByRole('button', SIGN_OUT));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(ROUTES.LOGIN));
+    cleanup();
+    await openPage(ROUTES.LOGIN, signal);
+
+    expect(
+      await screen.findByRole('button', { name: 'Sign in' })
+    ).toBeInTheDocument();
+    expect(screen.queryByText(ERROR_SCREEN)).toBeNull();
+  });
+
+  it('signs out when the server never answers', async ({ signal }) => {
+    answers['/auth/logout'] = () => new Promise(() => undefined);
+    await openErrorScreen(signal);
+    vi.useFakeTimers();
+
+    fireEvent.click(screen.getByRole('button', SIGN_OUT));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(assign).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole('button', { name: 'Signing out...' })
+    ).toBeDisabled();
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+
+    expect(assign).toHaveBeenCalledWith(ROUTES.LOGIN);
+    expect(localStorage.getItem(AUTH_STORAGE_KEY)).toContain(
+      '"isAuthenticated":false'
+    );
+  });
+
+  it('keeps the session when the visitor retries', async ({ signal }) => {
+    await openErrorScreen(signal);
+
+    await userEvent.click(screen.getByRole('button', RETRY));
+
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(assign).not.toHaveBeenCalled();
+    expect(requestedPaths).not.toContain('/auth/logout');
+    expect(localStorage.getItem(AUTH_STORAGE_KEY)).toBe(STORED_SESSION);
+  });
+
+  it('offers no sign-out to a visitor without a session', async ({
+    signal,
+  }) => {
+    localStorage.clear();
+    vi.doMock('@/pages/LoginPage', () => ({
+      LoginPage: () => {
+        throw new Error('broken page');
+      },
+    }));
+    onTestFinished(() => void vi.doUnmock('@/pages/LoginPage'));
+
+    await openPage(ROUTES.LOGIN, signal);
+
+    await expectOnlyTheErrorScreen();
+    expect(screen.getByRole('button', RETRY)).toBeInTheDocument();
+    expect(screen.queryByRole('button', SIGN_OUT)).toBeNull();
   });
 });
 
