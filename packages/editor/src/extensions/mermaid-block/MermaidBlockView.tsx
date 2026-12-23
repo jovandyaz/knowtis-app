@@ -186,7 +186,7 @@ export function MermaidBlockView({
         {showCode && (
           <div className="bg-muted/60 opacity-50 transition-opacity focus-within:opacity-100">
             <textarea
-              className="w-full bg-transparent p-3 font-mono text-sm resize-none outline-none min-h-[120px] text-foreground"
+              className="w-full bg-transparent p-3 font-mono text-base md:text-sm resize-none outline-none min-h-[120px] text-foreground"
               value={code}
               onChange={(e) => updateAttributes({ code: e.target.value })}
               readOnly={!editor.isEditable}

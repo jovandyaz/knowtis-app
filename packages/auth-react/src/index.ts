@@ -50,7 +50,7 @@ export {
   type VerifiedUserBroadcast,
 } from './lib/sync/cross-tab-sync';
 
-export { parseTokenExpiry } from './lib/utils/token-expiry';
+export { parseTokenExpiry, parseTokenSubject } from './lib/utils/token-claims';
 
 export {
   createLoginSchema,

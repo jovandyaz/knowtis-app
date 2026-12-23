@@ -60,7 +60,11 @@ describe('createBackofficeAuthApi', () => {
 
     await api.refreshToken();
 
-    expect(post).toHaveBeenCalledWith('/auth/refresh', {}, { skipAuth: true });
+    expect(post).toHaveBeenCalledWith(
+      '/auth/refresh',
+      {},
+      { skipAuth: true, signal: expect.any(AbortSignal) }
+    );
     expect(tokenStorage.setAccessToken).toHaveBeenCalledWith('new-token');
   });
 

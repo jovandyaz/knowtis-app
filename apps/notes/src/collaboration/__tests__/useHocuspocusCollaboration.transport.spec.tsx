@@ -12,13 +12,25 @@ import {
 import { writeSyncStep2 } from 'y-protocols/sync';
 import * as Y from 'yjs';
 
+import type { RefreshOutcome } from '@knowtis/api-client';
 import {
   COLLABORATION_CLOSE_REASON,
   HANDSHAKE_FAILURE,
 } from '@knowtis/shared-types';
 
+import type * as AppResume from '../../native/use-app-resume';
 import { setTokenStorage } from '../token-provider';
 import { useHocuspocusCollaboration } from '../useHocuspocusCollaboration';
+
+const resumeListeners = vi.hoisted(() => new Set<() => void>());
+
+vi.mock('../../native/use-app-resume', async (importOriginal) => ({
+  ...(await importOriginal<typeof AppResume>()),
+  onAppResume: (listener: () => void) => {
+    resumeListeners.add(listener);
+    return () => resumeListeners.delete(listener);
+  },
+}));
 
 const NOTE_ID = 'transport-recovery';
 const USER = { name: 'Brave Otter', color: '#4ade80' };
@@ -408,6 +420,249 @@ describe('useHocuspocusCollaboration — actual transport recovery', () => {
     expect(yDoc.getMap('draft').get('text')).toBe('keep');
     expect(destroyAwareness).not.toHaveBeenCalled();
     expect(result.current.awareness).toBe(awareness);
+  });
+});
+
+const MINUTE_MS = 60_000;
+
+function tokenExpiringAt(expiresAtMs: number): string {
+  const payload = btoa(
+    JSON.stringify({ sub: 'user-1', exp: Math.floor(expiresAtMs / 1000) })
+  );
+  return `header.${payload}.signature`;
+}
+
+function resumeApp() {
+  for (const listener of [...resumeListeners]) {
+    listener();
+  }
+}
+
+function stayInBackground(ms: number) {
+  vi.setSystemTime(Date.now() + ms);
+}
+
+describe('useHocuspocusCollaboration — app resume', () => {
+  let yDoc: Y.Doc;
+  let tokens: TokenStorage;
+  let unmount: (() => void) | undefined;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    tokens = createTokenStorage();
+    setTokenStorage(tokens);
+    vi.stubGlobal('WebSocket', ControlledWebSocket);
+    ControlledWebSocket.instances = [];
+    ControlledWebSocket.onOpen = (socket) => {
+      setTimeout(() => authenticateAndSync(socket), 1);
+    };
+    yDoc = new Y.Doc();
+    yDoc.getMap('draft').set('text', 'keep');
+  });
+
+  afterEach(() => {
+    unmount?.();
+    unmount = undefined;
+    yDoc.destroy();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    setTokenStorage(createTokenStorage());
+  });
+
+  async function mountSynced(onAuthRefresh: () => Promise<RefreshOutcome>) {
+    const onSessionExpired = vi.fn();
+    const hook = renderHook(() =>
+      useHocuspocusCollaboration({
+        noteId: NOTE_ID,
+        userId: 'user-1',
+        yDoc,
+        user: USER,
+        serverUrl: 'ws://controlled',
+        onSessionExpired,
+        onAuthRefresh,
+      })
+    );
+    unmount = hook.unmount;
+    await act(async () => vi.advanceTimersByTimeAsync(20));
+    expect(hook.result.current.isSynced).toBe(true);
+    return { ...hook, onSessionExpired };
+  }
+
+  function pendingRefresh() {
+    let finish: (outcome: RefreshOutcome) => void = () => undefined;
+    const socketsWhenCalled: number[] = [];
+    const onAuthRefresh = vi.fn(() => {
+      socketsWhenCalled.push(ControlledWebSocket.instances.length);
+      return new Promise<RefreshOutcome>((resolve) => {
+        finish = resolve;
+      });
+    });
+    return {
+      onAuthRefresh,
+      socketsWhenCalled,
+      finish: (outcome: RefreshOutcome) => finish(outcome),
+    };
+  }
+
+  it('refreshes before reconnecting on resume', async () => {
+    tokens.setAccessToken(tokenExpiringAt(Date.now() + 90_000));
+    const refresh = pendingRefresh();
+    const { result } = await mountSynced(refresh.onAuthRefresh);
+
+    stayInBackground(10 * MINUTE_MS);
+    act(() => ControlledWebSocket.instances[0].serverClose(1006, ''));
+    act(() => resumeApp());
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+
+    expect(refresh.socketsWhenCalled).toEqual([1]);
+    expect(ControlledWebSocket.instances).toHaveLength(1);
+
+    const fresh = tokenExpiringAt(Date.now() + 15 * MINUTE_MS);
+    await act(async () => {
+      tokens.setAccessToken(fresh);
+      refresh.finish('refreshed');
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    expect(ControlledWebSocket.instances).toHaveLength(2);
+    expect(ControlledWebSocket.instances[1].authenticationTokens).toEqual([
+      fresh,
+    ]);
+    expect(result.current).toMatchObject({
+      status: 'connected',
+      isSynced: true,
+      readOnly: false,
+    });
+    expect(yDoc.getMap('draft').get('text')).toBe('keep');
+  });
+
+  it('holds a reconnect that starts while the resume refresh is pending', async () => {
+    tokens.setAccessToken(tokenExpiringAt(Date.now() + 90_000));
+    const refresh = pendingRefresh();
+    const { result } = await mountSynced(refresh.onAuthRefresh);
+
+    stayInBackground(10 * MINUTE_MS);
+    act(() => resumeApp());
+    act(() => ControlledWebSocket.instances[0].serverClose(1006, ''));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+
+    expect(ControlledWebSocket.instances).toHaveLength(1);
+
+    const fresh = tokenExpiringAt(Date.now() + 15 * MINUTE_MS);
+    await act(async () => {
+      tokens.setAccessToken(fresh);
+      refresh.finish('refreshed');
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    expect(ControlledWebSocket.instances[1].authenticationTokens).toEqual([
+      fresh,
+    ]);
+    expect(result.current.status).toBe('connected');
+  });
+
+  it('reconnects with a token that is still valid without refreshing it', async () => {
+    const valid = tokenExpiringAt(Date.now() + 15 * MINUTE_MS);
+    tokens.setAccessToken(valid);
+    const onAuthRefresh = vi.fn();
+    const { result } = await mountSynced(onAuthRefresh);
+
+    stayInBackground(2 * MINUTE_MS);
+    act(() => ControlledWebSocket.instances[0].serverClose(1006, ''));
+    act(() => resumeApp());
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+
+    expect(onAuthRefresh).not.toHaveBeenCalled();
+    expect(ControlledWebSocket.instances).toHaveLength(2);
+    expect(ControlledWebSocket.instances[1].authenticationTokens).toEqual([
+      valid,
+    ]);
+    expect(result.current.status).toBe('connected');
+  });
+
+  it('leaves a live connection alone when the token is still valid', async () => {
+    tokens.setAccessToken(tokenExpiringAt(Date.now() + 15 * MINUTE_MS));
+    const onAuthRefresh = vi.fn();
+    await mountSynced(onAuthRefresh);
+
+    act(() => resumeApp());
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+
+    expect(onAuthRefresh).not.toHaveBeenCalled();
+    expect(ControlledWebSocket.instances).toHaveLength(1);
+    expect(ControlledWebSocket.instances[0].authenticationAttempts).toBe(1);
+  });
+
+  it('ends the session without reconnecting when the resume refresh is rejected', async () => {
+    tokens.setAccessToken(tokenExpiringAt(Date.now() + 90_000));
+    const onAuthRefresh = vi.fn().mockResolvedValue('rejected');
+    const { result, onSessionExpired } = await mountSynced(onAuthRefresh);
+
+    stayInBackground(10 * MINUTE_MS);
+    act(() => ControlledWebSocket.instances[0].serverClose(1006, ''));
+    act(() => resumeApp());
+    await act(async () => vi.advanceTimersByTimeAsync(30000));
+
+    expect(ControlledWebSocket.instances).toHaveLength(1);
+    expect(onSessionExpired).toHaveBeenCalledOnce();
+    expect(result.current).toMatchObject({
+      status: 'disconnected',
+      isSynced: false,
+      readOnly: true,
+      awareness: null,
+    });
+    expect(yDoc.getMap('draft').get('text')).toBe('keep');
+  });
+
+  it('falls back to its own retries when the resume refresh cannot reach the server', async () => {
+    tokens.setAccessToken(tokenExpiringAt(Date.now() + 90_000));
+    const onAuthRefresh = vi.fn().mockResolvedValue('unavailable');
+    const { onSessionExpired } = await mountSynced(onAuthRefresh);
+
+    stayInBackground(10 * MINUTE_MS);
+    act(() => ControlledWebSocket.instances[0].serverClose(1006, ''));
+    act(() => resumeApp());
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+
+    expect(ControlledWebSocket.instances).toHaveLength(2);
+    expect(onSessionExpired).not.toHaveBeenCalled();
+  });
+
+  it('holds every reconnect while a refresh after an expired-token close is pending', async () => {
+    tokens.setAccessToken(tokenExpiringAt(Date.now() + 90_000));
+    const refresh = pendingRefresh();
+    const { result } = await mountSynced(refresh.onAuthRefresh);
+    const [socket] = ControlledWebSocket.instances;
+
+    stayInBackground(2 * MINUTE_MS);
+    act(() =>
+      socket.receive(
+        message(MessageType.CLOSE, (encoder) =>
+          encoding.writeVarString(
+            encoder,
+            COLLABORATION_CLOSE_REASON.TOKEN_EXPIRED
+          )
+        )
+      )
+    );
+    act(() => socket.serverClose(1006, ''));
+    await act(async () => vi.advanceTimersByTimeAsync(30000));
+
+    expect(refresh.onAuthRefresh).toHaveBeenCalledOnce();
+    expect(ControlledWebSocket.instances).toHaveLength(1);
+
+    const fresh = tokenExpiringAt(Date.now() + 15 * MINUTE_MS);
+    await act(async () => {
+      tokens.setAccessToken(fresh);
+      refresh.finish('refreshed');
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    expect(ControlledWebSocket.instances).toHaveLength(2);
+    expect(ControlledWebSocket.instances[1].authenticationTokens).toEqual([
+      fresh,
+    ]);
+    expect(result.current.status).toBe('connected');
   });
 });
 

@@ -207,4 +207,15 @@ describe('RegisterUserHandler', () => {
       )
     );
   });
+
+  it('forwards a native client to the session it opens', async () => {
+    const result = await handler.execute(INPUT, { client: 'native' });
+
+    expect(result.isOk()).toBe(true);
+    expect(tokenService.generateTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ value: USER_ID }),
+      INPUT.email,
+      expect.objectContaining({ client: 'native' })
+    );
+  });
 });

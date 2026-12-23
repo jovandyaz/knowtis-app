@@ -1,8 +1,13 @@
+import { accessTokenFor } from '@/test/access-token';
 import type { AuthResponse, AuthTokens } from '@jovandyaz/auth';
 import type { AuthStoreInstance, TokenStorage } from '@jovandyaz/auth-react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ApiClientError, type IHttpClient } from '@knowtis/api-client';
+import {
+  ApiClientError,
+  type IHttpClient,
+  type RefreshTokenVault,
+} from '@knowtis/api-client';
 
 import { createAnonymousSession } from '../anonymous-session';
 import { createAuthApiAdapter } from '../auth-api-adapter';
@@ -21,6 +26,8 @@ function seedAnonymousSession(
   localStorage.setItem(ANON_STORAGE_KEY, value);
 }
 
+const ANON_AT = accessTokenFor('anon-1');
+
 const VALID_ANON_MARKER = {
   userId: 'anon-1',
   expiresAt: Date.now() + 60_000,
@@ -28,12 +35,18 @@ const VALID_ANON_MARKER = {
 
 function makeAnonymousContext(
   tokenStorage: TokenStorage,
-  authStore: AuthStoreInstance,
-  token = 'anon-jwt'
+  authStore: AuthStoreInstance
 ): void {
   seedAnonymousSession(VALID_ANON_MARKER);
-  vi.mocked(tokenStorage.getAccessToken).mockReturnValue(token);
-  authStore.getState().user = { isAnonymous: true } as ReturnType<
+  vi.mocked(tokenStorage.getAccessToken).mockReturnValue(ANON_AT);
+  showUser(authStore, { id: 'anon-1', isAnonymous: true });
+}
+
+function showUser(
+  authStore: AuthStoreInstance,
+  user: { id: string; isAnonymous: boolean }
+): void {
+  authStore.getState().user = user as ReturnType<
     AuthStoreInstance['getState']
   >['user'];
 }
@@ -50,6 +63,14 @@ function createMockHttpClient() {
     setRefreshTokenCallback: vi.fn(),
   };
   return mock as IHttpClient & typeof mock;
+}
+
+function createMockVault(stored: string | null = 'stored-rt') {
+  return {
+    read: vi.fn<RefreshTokenVault['read']>().mockResolvedValue(stored),
+    write: vi.fn<RefreshTokenVault['write']>().mockResolvedValue(undefined),
+    clear: vi.fn<RefreshTokenVault['clear']>().mockResolvedValue(undefined),
+  };
 }
 
 function createMockTokenStorage(): TokenStorage {
@@ -88,9 +109,18 @@ const AUTH_RESPONSE: AuthResponse = {
 };
 
 const AUTH_TOKENS: AuthTokens = {
-  accessToken: 'new-at',
+  accessToken: accessTokenFor('1'),
   refreshToken: 'new-rt',
 };
+
+async function rejectRefresh(url: string): Promise<AuthResponse> {
+  if (url === '/auth/refresh') {
+    throw new ApiClientError('Refresh token is required', 400);
+  }
+  return AUTH_RESPONSE;
+}
+
+const TIMED_REQUEST = { skipAuth: true, signal: expect.any(AbortSignal) };
 
 describe('createAuthApiAdapter', () => {
   let httpClient: ReturnType<typeof createMockHttpClient>;
@@ -106,10 +136,20 @@ describe('createAuthApiAdapter', () => {
 
   afterEach(() => {
     localStorage.clear();
+    vi.restoreAllMocks();
   });
 
+  function createWebAdapter(onSessionLost = vi.fn()) {
+    return createAuthApiAdapter({
+      httpClient,
+      tokenStorage,
+      authStore,
+      onSessionLost,
+    });
+  }
+
   it('registers a refresh token callback on creation', () => {
-    createAuthApiAdapter({ httpClient, tokenStorage, authStore });
+    createWebAdapter();
     expect(httpClient.setRefreshTokenCallback).toHaveBeenCalledOnce();
     expect(httpClient.setRefreshTokenCallback).toHaveBeenCalledWith(
       expect.any(Function)
@@ -119,11 +159,7 @@ describe('createAuthApiAdapter', () => {
   describe('login', () => {
     it('calls POST /auth/login with skipAuth and stores access token only', async () => {
       httpClient.post.mockResolvedValue(AUTH_RESPONSE);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       const result = await adapter.login({
         email: 'a@b.com',
@@ -133,7 +169,7 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/login',
         { email: 'a@b.com', password: 'pass' },
-        { skipAuth: true }
+        TIMED_REQUEST
       );
       expect(tokenStorage.setAccessToken).toHaveBeenCalledWith('at');
       expect(result).toBe(AUTH_RESPONSE);
@@ -142,11 +178,7 @@ describe('createAuthApiAdapter', () => {
     it('forwards anonymousUserId + the in-memory anonymousToken when an anonymous session exists, then clears it', async () => {
       makeAnonymousContext(tokenStorage, authStore);
       httpClient.post.mockResolvedValue(AUTH_RESPONSE);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.login({ email: 'a@b.com', password: 'pass' });
 
@@ -156,9 +188,9 @@ describe('createAuthApiAdapter', () => {
           email: 'a@b.com',
           password: 'pass',
           anonymousUserId: 'anon-1',
-          anonymousToken: 'anon-jwt',
+          anonymousToken: ANON_AT,
         }),
-        { skipAuth: true }
+        TIMED_REQUEST
       );
       expect(localStorage.getItem(ANON_STORAGE_KEY)).toBeNull();
     });
@@ -167,58 +199,45 @@ describe('createAuthApiAdapter', () => {
       seedAnonymousSession('{not-json', { stringified: true });
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       httpClient.post.mockResolvedValue(AUTH_RESPONSE);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.login({ email: 'a@b.com', password: 'pass' });
 
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/login',
         { email: 'a@b.com', password: 'pass' },
-        { skipAuth: true }
+        TIMED_REQUEST
       );
     });
 
-    it('does not forward anonymous fields when there is no in-memory anonymous token', async () => {
+    it('does not forward anonymous fields when the guest has no token and its refresh is rejected', async () => {
       seedAnonymousSession(VALID_ANON_MARKER);
-      httpClient.post.mockResolvedValue(AUTH_RESPONSE);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      httpClient.post.mockImplementation(rejectRefresh);
+      const adapter = createWebAdapter();
 
       await adapter.login({ email: 'a@b.com', password: 'pass' });
 
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/login',
         { email: 'a@b.com', password: 'pass' },
-        { skipAuth: true }
+        TIMED_REQUEST
       );
     });
 
-    it('does not forward anonymous fields when the stored marker is expired', async () => {
-      makeAnonymousContext(tokenStorage, authStore);
+    it('does not forward anonymous fields when nobody is on screen and the stored marker is expired', async () => {
       seedAnonymousSession({
         userId: 'anon-1',
         expiresAt: Date.now() - 1_000,
       });
       httpClient.post.mockResolvedValue(AUTH_RESPONSE);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.login({ email: 'a@b.com', password: 'pass' });
 
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/login',
         { email: 'a@b.com', password: 'pass' },
-        { skipAuth: true }
+        TIMED_REQUEST
       );
     });
   });
@@ -226,11 +245,7 @@ describe('createAuthApiAdapter', () => {
   describe('register', () => {
     it('calls POST /auth/register with skipAuth and stores access token only', async () => {
       httpClient.post.mockResolvedValue(AUTH_RESPONSE);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       const result = await adapter.register({
         email: 'a@b.com',
@@ -241,7 +256,7 @@ describe('createAuthApiAdapter', () => {
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/register',
         { email: 'a@b.com', name: 'Test', password: 'pass' },
-        { skipAuth: true }
+        TIMED_REQUEST
       );
       expect(tokenStorage.setAccessToken).toHaveBeenCalledWith('at');
       expect(result).toBe(AUTH_RESPONSE);
@@ -250,11 +265,7 @@ describe('createAuthApiAdapter', () => {
     it('forwards anonymousUserId + the in-memory anonymousToken when an anonymous session exists, then clears it', async () => {
       makeAnonymousContext(tokenStorage, authStore);
       httpClient.post.mockResolvedValue(AUTH_RESPONSE);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.register({
         email: 'a@b.com',
@@ -269,23 +280,19 @@ describe('createAuthApiAdapter', () => {
           name: 'Test',
           password: 'pass',
           anonymousUserId: 'anon-1',
-          anonymousToken: 'anon-jwt',
+          anonymousToken: ANON_AT,
         }),
-        { skipAuth: true }
+        TIMED_REQUEST
       );
       expect(localStorage.getItem(ANON_STORAGE_KEY)).toBeNull();
     });
 
-    it('does not forward anonymous fields when the marker is malformed, expired, or no in-memory token exists', async () => {
+    it('does not forward anonymous fields when the marker is malformed, expired, or its guest cannot be refreshed', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-      httpClient.post.mockResolvedValue(AUTH_RESPONSE);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      httpClient.post.mockImplementation(rejectRefresh);
+      const adapter = createWebAdapter();
       const baseInput = { email: 'a@b.com', name: 'Test', password: 'pass' };
-      const baseExpected = { skipAuth: true };
+      const baseExpected = TIMED_REQUEST;
 
       seedAnonymousSession('{not-json', { stringified: true });
       await adapter.register(baseInput);
@@ -303,7 +310,6 @@ describe('createAuthApiAdapter', () => {
         baseExpected
       );
 
-      makeAnonymousContext(tokenStorage, authStore);
       seedAnonymousSession({
         userId: 'anon-1',
         expiresAt: Date.now() - 1_000,
@@ -320,25 +326,21 @@ describe('createAuthApiAdapter', () => {
   describe('logout', () => {
     it('sends empty body to /auth/logout then clears tokens', async () => {
       httpClient.post.mockResolvedValue(undefined);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.logout();
 
-      expect(httpClient.post).toHaveBeenCalledWith('/auth/logout', {});
+      expect(httpClient.post).toHaveBeenCalledWith(
+        '/auth/logout',
+        {},
+        TIMED_REQUEST
+      );
       expect(tokenStorage.clearTokens).toHaveBeenCalledOnce();
     });
 
     it('clears tokens even if the server call fails', async () => {
       httpClient.post.mockRejectedValue(new Error('network'));
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.logout();
 
@@ -347,22 +349,24 @@ describe('createAuthApiAdapter', () => {
   });
 
   describe('refreshToken', () => {
+    beforeEach(() => {
+      showUser(authStore, { id: '1', isAnonymous: false });
+    });
+
     it('calls POST /auth/refresh with empty body and stores access token only', async () => {
       httpClient.post.mockResolvedValue(AUTH_TOKENS);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       const result = await adapter.refreshToken();
 
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/refresh',
         {},
-        { skipAuth: true }
+        TIMED_REQUEST
       );
-      expect(tokenStorage.setAccessToken).toHaveBeenCalledWith('new-at');
+      expect(tokenStorage.setAccessToken).toHaveBeenCalledWith(
+        AUTH_TOKENS.accessToken
+      );
       expect(result).toBe(AUTH_TOKENS);
     });
   });
@@ -376,11 +380,7 @@ describe('createAuthApiAdapter', () => {
         avatarUrl: null,
       };
       httpClient.get.mockResolvedValue({ user: profile });
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       const result = await adapter.getProfile();
 
@@ -392,11 +392,7 @@ describe('createAuthApiAdapter', () => {
   describe('forgotPassword', () => {
     it('calls POST /auth/forgot-password with skipAuth', async () => {
       httpClient.post.mockResolvedValue(undefined);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.forgotPassword('a@b.com');
 
@@ -411,11 +407,7 @@ describe('createAuthApiAdapter', () => {
   describe('resetPassword', () => {
     it('calls POST /auth/reset-password with skipAuth', async () => {
       httpClient.post.mockResolvedValue(undefined);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.resetPassword('tok', 'newpass');
 
@@ -430,11 +422,7 @@ describe('createAuthApiAdapter', () => {
   describe('verifyEmail', () => {
     it('calls POST /auth/verify-email with skipAuth', async () => {
       httpClient.post.mockResolvedValue(undefined);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.verifyEmail('tok');
 
@@ -449,11 +437,7 @@ describe('createAuthApiAdapter', () => {
   describe('verifyEmailCode', () => {
     it('calls POST /auth/verify-email/code (authenticated)', async () => {
       httpClient.post.mockResolvedValue(undefined);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.verifyEmailCode('123456');
 
@@ -466,11 +450,7 @@ describe('createAuthApiAdapter', () => {
   describe('resendVerification', () => {
     it('calls POST /auth/resend-verification (authenticated)', async () => {
       httpClient.post.mockResolvedValue(undefined);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.resendVerification();
 
@@ -484,32 +464,28 @@ describe('createAuthApiAdapter', () => {
   describe('refresh token callback', () => {
     it('returns new access token on successful refresh', async () => {
       httpClient.post.mockResolvedValue(AUTH_TOKENS);
-      authStore.getState().user = { isAnonymous: false } as ReturnType<
-        AuthStoreInstance['getState']
-      >['user'];
-      createAuthApiAdapter({ httpClient, tokenStorage, authStore });
+      showUser(authStore, { id: '1', isAnonymous: false });
+      createWebAdapter();
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
       const result = await callback();
 
-      expect(result).toBe('new-at');
+      expect(result).toBe(AUTH_TOKENS.accessToken);
     });
 
     it('refreshes an anonymous session via the refresh cookie', async () => {
       httpClient.post.mockResolvedValue(AUTH_TOKENS);
-      authStore.getState().user = { isAnonymous: true } as ReturnType<
-        AuthStoreInstance['getState']
-      >['user'];
-      createAuthApiAdapter({ httpClient, tokenStorage, authStore });
+      showUser(authStore, { id: '1', isAnonymous: true });
+      createWebAdapter();
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
       const result = await callback();
 
-      expect(result).toBe('new-at');
+      expect(result).toBe(AUTH_TOKENS.accessToken);
       expect(httpClient.post).toHaveBeenCalledWith(
         '/auth/refresh',
         {},
-        { skipAuth: true }
+        TIMED_REQUEST
       );
     });
 
@@ -522,10 +498,8 @@ describe('createAuthApiAdapter', () => {
         user: { id: 'anon-2', name: 'Anonymous', isAnonymous: true },
         accessToken: 'replacement-at',
       });
-      authStore.getState().user = { isAnonymous: true } as ReturnType<
-        AuthStoreInstance['getState']
-      >['user'];
-      createAuthApiAdapter({ httpClient, tokenStorage, authStore });
+      showUser(authStore, { id: '1', isAnonymous: true });
+      createWebAdapter();
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
       const result = await callback();
@@ -533,36 +507,28 @@ describe('createAuthApiAdapter', () => {
       expect(result).toBe('replacement-at');
       expect(createAnonymousSession).toHaveBeenCalledWith(
         tokenStorage,
-        authStore
+        authStore,
+        TIMED_REQUEST,
+        undefined
       );
       expect(authStore.getState().logout).not.toHaveBeenCalled();
     });
 
-    it('clears store, redirects to login and returns null when the credential is rejected for a non-anonymous user', async () => {
+    it('only reports the loss when the credential of a registered user is rejected', async () => {
       const onSessionLost = vi.fn();
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       httpClient.post.mockRejectedValue(
         new ApiClientError('Invalid refresh token', 401)
       );
-      authStore.getState().user = { isAnonymous: false } as ReturnType<
-        AuthStoreInstance['getState']
-      >['user'];
-      createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-        onSessionLost,
-      });
+      showUser(authStore, { id: '1', isAnonymous: false });
+      createWebAdapter(onSessionLost);
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
-      const result = await callback();
 
-      expect(result).toBeNull();
-      await vi.waitFor(() => {
-        expect(tokenStorage.clearTokens).toHaveBeenCalled();
-      });
-      expect(authStore.getState().logout).toHaveBeenCalledTimes(1);
-      expect(onSessionLost).toHaveBeenCalledTimes(1);
+      await expect(callback()).resolves.toBeNull();
+      expect(onSessionLost).toHaveBeenCalledOnce();
+      expect(authStore.getState().logout).not.toHaveBeenCalled();
+      expect(httpClient.post).toHaveBeenCalledOnce();
     });
 
     it.each([
@@ -574,15 +540,8 @@ describe('createAuthApiAdapter', () => {
         vi.mocked(createAnonymousSession).mockClear();
         const onSessionLost = vi.fn();
         httpClient.post.mockRejectedValue(failure);
-        authStore.getState().user = { isAnonymous: false } as ReturnType<
-          AuthStoreInstance['getState']
-        >['user'];
-        createAuthApiAdapter({
-          httpClient,
-          tokenStorage,
-          authStore,
-          onSessionLost,
-        });
+        showUser(authStore, { id: '1', isAnonymous: false });
+        createWebAdapter(onSessionLost);
 
         const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
 
@@ -598,10 +557,8 @@ describe('createAuthApiAdapter', () => {
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       const failure = new ApiClientError('Service Unavailable', 503);
       httpClient.post.mockRejectedValue(failure);
-      authStore.getState().user = { isAnonymous: true } as ReturnType<
-        AuthStoreInstance['getState']
-      >['user'];
-      createAuthApiAdapter({ httpClient, tokenStorage, authStore });
+      showUser(authStore, { id: '1', isAnonymous: true });
+      createWebAdapter();
 
       const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
 
@@ -610,7 +567,229 @@ describe('createAuthApiAdapter', () => {
     });
   });
 
+  describe('with a refresh-token vault', () => {
+    let refreshTokenVault: ReturnType<typeof createMockVault>;
+
+    beforeEach(() => {
+      refreshTokenVault = createMockVault();
+    });
+
+    function createNativeAdapter(onSessionLost = vi.fn()) {
+      return createAuthApiAdapter({
+        httpClient,
+        tokenStorage,
+        authStore,
+        refreshTokenVault,
+        onSessionLost,
+      });
+    }
+
+    it.each(['login', 'register'] as const)(
+      '%s writes the refresh token from the body to the vault',
+      async (action) => {
+        refreshTokenVault.read.mockResolvedValue(null);
+        httpClient.post.mockResolvedValue(AUTH_RESPONSE);
+        const adapter = createNativeAdapter();
+
+        await adapter[action]({
+          email: 'a@b.com',
+          name: 'Test',
+          password: 'pass',
+        });
+
+        expect(refreshTokenVault.write).toHaveBeenCalledWith('rt');
+        expect(tokenStorage.setAccessToken).toHaveBeenCalledWith('at');
+      }
+    );
+
+    it.each(['login', 'register'] as const)(
+      '%s refuses a response that carries no refresh token',
+      async (action) => {
+        refreshTokenVault.read.mockResolvedValue(null);
+        httpClient.post.mockResolvedValue({
+          user: AUTH_RESPONSE.user,
+          tokens: { accessToken: 'at' },
+        });
+        const adapter = createNativeAdapter();
+
+        await expect(
+          adapter[action]({
+            email: 'a@b.com',
+            name: 'Test',
+            password: 'pass',
+          })
+        ).rejects.toThrow(
+          'The native session response carried no refresh token'
+        );
+
+        expect(refreshTokenVault.write).not.toHaveBeenCalled();
+        expect(tokenStorage.setAccessToken).not.toHaveBeenCalled();
+      }
+    );
+
+    it('logout posts the refresh token from the vault, then clears both tokens', async () => {
+      httpClient.post.mockResolvedValue(undefined);
+      const adapter = createNativeAdapter();
+
+      await adapter.logout();
+
+      expect(httpClient.post).toHaveBeenCalledWith(
+        '/auth/logout',
+        { refreshToken: 'stored-rt' },
+        TIMED_REQUEST
+      );
+      expect(refreshTokenVault.clear).toHaveBeenCalledOnce();
+      expect(tokenStorage.clearTokens).toHaveBeenCalledOnce();
+    });
+
+    it('clears the vault when the logout call fails', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      httpClient.post.mockRejectedValue(new ApiClientError('Network', 0));
+      const adapter = createNativeAdapter();
+
+      await adapter.logout();
+
+      expect(refreshTokenVault.clear).toHaveBeenCalledOnce();
+      expect(tokenStorage.clearTokens).toHaveBeenCalledOnce();
+    });
+
+    it('signs out when the Keychain cannot be read', async () => {
+      const failure = new Error('Keychain error -25308');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      refreshTokenVault.read.mockRejectedValue(failure);
+      httpClient.post.mockResolvedValue(undefined);
+      const adapter = createNativeAdapter();
+
+      await expect(adapter.logout()).resolves.toBeUndefined();
+
+      expect(warn).toHaveBeenCalledWith(expect.any(String), failure);
+      expect(refreshTokenVault.clear).toHaveBeenCalledOnce();
+      expect(tokenStorage.clearTokens).toHaveBeenCalledOnce();
+    });
+
+    it('signs out when the Keychain cannot delete the token', async () => {
+      const failure = new Error('Keychain error -25308');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      refreshTokenVault.clear.mockRejectedValue(failure);
+      httpClient.post.mockResolvedValue(undefined);
+      const adapter = createNativeAdapter();
+
+      await expect(adapter.logout()).resolves.toBeUndefined();
+
+      expect(warn).toHaveBeenCalledWith(expect.any(String), failure);
+      expect(tokenStorage.clearTokens).toHaveBeenCalledOnce();
+    });
+
+    it('logs each of the three failures of one logout', async () => {
+      const failures = [
+        new Error('Keychain read'),
+        new Error('Keychain delete'),
+        new ApiClientError('Network', 0),
+      ] as const;
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      refreshTokenVault.read.mockRejectedValue(failures[0]);
+      refreshTokenVault.clear.mockRejectedValue(failures[1]);
+      httpClient.post.mockRejectedValue(failures[2]);
+      const adapter = createNativeAdapter();
+
+      await expect(adapter.logout()).resolves.toBeUndefined();
+
+      expect(warn.mock.calls.map(([, failure]) => failure)).toEqual(failures);
+    });
+
+    it('logout posts an empty body when the vault holds no token', async () => {
+      refreshTokenVault.read.mockResolvedValue(null);
+      httpClient.post.mockResolvedValue(undefined);
+      const adapter = createNativeAdapter();
+
+      await adapter.logout();
+
+      expect(httpClient.post).toHaveBeenCalledWith(
+        '/auth/logout',
+        {},
+        TIMED_REQUEST
+      );
+      expect(refreshTokenVault.clear).toHaveBeenCalledOnce();
+    });
+
+    it('refreshToken sends the stored token and keeps the rotated one', async () => {
+      showUser(authStore, { id: '1', isAnonymous: false });
+      httpClient.post.mockResolvedValue(AUTH_TOKENS);
+      const adapter = createNativeAdapter();
+
+      await adapter.refreshToken();
+
+      expect(httpClient.post).toHaveBeenCalledWith(
+        '/auth/refresh',
+        { refreshToken: 'stored-rt' },
+        TIMED_REQUEST
+      );
+      expect(refreshTokenVault.write).toHaveBeenCalledWith('new-rt');
+    });
+
+    it('forgets the stored token and reports the loss when the refresh is rejected', async () => {
+      const onSessionLost = vi.fn();
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      httpClient.post.mockImplementation(async (url: string) => {
+        if (url === '/auth/refresh') {
+          throw new ApiClientError('Reused', 401, 'TOKEN_REUSE_DETECTED');
+        }
+        return undefined;
+      });
+      showUser(authStore, { id: '1', isAnonymous: false });
+      createNativeAdapter(onSessionLost);
+
+      const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
+
+      await expect(callback()).resolves.toBeNull();
+      expect(refreshTokenVault.clear).toHaveBeenCalledOnce();
+      expect(onSessionLost).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the vault when the refresh cannot reach the server', async () => {
+      const failure = new ApiClientError('Network error', 0);
+      httpClient.post.mockRejectedValue(failure);
+      showUser(authStore, { id: '1', isAnonymous: false });
+      createNativeAdapter();
+
+      const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
+
+      await expect(callback()).rejects.toBe(failure);
+      expect(refreshTokenVault.clear).not.toHaveBeenCalled();
+      expect(tokenStorage.clearTokens).not.toHaveBeenCalled();
+    });
+
+    it('hands the vault to the replacement anonymous session', async () => {
+      vi.mocked(createAnonymousSession).mockClear();
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      httpClient.post.mockRejectedValue(
+        new ApiClientError('Expired', 401, 'SESSION_EXPIRED')
+      );
+      vi.mocked(createAnonymousSession).mockResolvedValue({
+        user: { id: 'anon-2', name: 'Anonymous', isAnonymous: true },
+        accessToken: 'replacement-at',
+        refreshToken: 'replacement-rt',
+      });
+      showUser(authStore, { id: '1', isAnonymous: true });
+      createNativeAdapter();
+
+      const callback = httpClient.setRefreshTokenCallback.mock.calls[0][0];
+
+      await expect(callback()).resolves.toBe('replacement-at');
+      expect(createAnonymousSession).toHaveBeenCalledWith(
+        tokenStorage,
+        authStore,
+        TIMED_REQUEST,
+        refreshTokenVault
+      );
+    });
+  });
+
   describe('refreshToken idempotency', () => {
+    beforeEach(() => {
+      showUser(authStore, { id: '1', isAnonymous: false });
+    });
+
     it('coalesces concurrent refresh calls into a single POST /auth/refresh', async () => {
       let resolvePost: (value: AuthTokens) => void = () => {};
       httpClient.post.mockImplementation(
@@ -619,21 +798,19 @@ describe('createAuthApiAdapter', () => {
             resolvePost = resolve;
           })
       );
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       const callA = adapter.refreshToken();
       const callB = adapter.refreshToken();
       const callC = adapter.refreshToken();
-
-      expect(httpClient.post).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(httpClient.post).toHaveBeenCalledTimes(1);
+      });
 
       resolvePost(AUTH_TOKENS);
       const [resA, resB, resC] = await Promise.all([callA, callB, callC]);
 
+      expect(httpClient.post).toHaveBeenCalledTimes(1);
       expect(resA).toBe(AUTH_TOKENS);
       expect(resB).toBe(AUTH_TOKENS);
       expect(resC).toBe(AUTH_TOKENS);
@@ -642,31 +819,23 @@ describe('createAuthApiAdapter', () => {
 
     it('allows a new refresh after the previous one settles', async () => {
       httpClient.post.mockResolvedValueOnce(AUTH_TOKENS);
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await adapter.refreshToken();
 
       httpClient.post.mockResolvedValueOnce({
-        accessToken: 'second-at',
+        accessToken: accessTokenFor('1', 'second'),
         refreshToken: 'second-rt',
       });
       const second = await adapter.refreshToken();
 
       expect(httpClient.post).toHaveBeenCalledTimes(2);
-      expect(second.accessToken).toBe('second-at');
+      expect(second.accessToken).toBe(accessTokenFor('1', 'second'));
     });
 
     it('clears the in-flight promise on failure so retries are possible', async () => {
       httpClient.post.mockRejectedValueOnce(new Error('boom'));
-      const adapter = createAuthApiAdapter({
-        httpClient,
-        tokenStorage,
-        authStore,
-      });
+      const adapter = createWebAdapter();
 
       await expect(adapter.refreshToken()).rejects.toThrow('boom');
 

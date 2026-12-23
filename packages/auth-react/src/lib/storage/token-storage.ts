@@ -1,4 +1,4 @@
-import { parseTokenExpiry } from '../utils/token-expiry';
+import { parseTokenExpiry } from '../utils/token-claims';
 
 type TokenChangeCallback = (hasToken: boolean) => void;
 

@@ -1,4 +1,5 @@
 import {
+  AuthErrorCodes,
   AuthErrors,
   AuthEventName,
   Email,
@@ -26,7 +27,7 @@ import type { SessionRepository } from '../ports/session.repository';
 import type { TokenService } from '../ports/token.service';
 import type { UserRepository } from '../ports/user.repository';
 import { TokenHasher } from '../services/token-hasher.service';
-import { createSessionWithTokens } from './shared/create-session';
+import { signSession } from './shared/create-session';
 
 export interface ValidateUserInput {
   readonly email: string;
@@ -50,6 +51,8 @@ export interface LoginUserOutput {
 @Injectable()
 export class LoginUserHandler {
   private dummyHashPromise: Promise<string | null> | null = null;
+  /** The hash each validated user was checked against, kept off an object that ends up on the request. */
+  private readonly verifiedHashes = new WeakMap<ValidatedUser, string>();
 
   constructor(
     @Inject(USER_REPOSITORY) private readonly userRepository: UserRepository,
@@ -117,36 +120,51 @@ export class LoginUserHandler {
       return err(AuthErrors.invalidCredentials());
     }
 
-    return ok({
+    const validated: ValidatedUser = {
       id: user.id,
       email: user.email,
       name: user.name,
       avatarUrl: user.avatarUrl,
-    });
+    };
+    this.verifiedHashes.set(validated, user.passwordHash);
+    return ok(validated);
   }
 
+  /** Takes the very object `validateCredentials` returned: a copy has no verified password and is refused. */
   async login(
     user: ValidatedUser,
     context: SessionContext = {}
   ): Promise<Result<LoginUserOutput, AuthDomainError>> {
-    const tokensResult = await createSessionWithTokens(
-      {
-        tokenService: this.tokenService,
-        sessionRepository: this.sessionRepository,
-        tokenHasher: this.tokenHasher,
-      },
+    const passwordHash = this.verifiedHashes.get(user);
+    if (passwordHash === undefined) {
+      this.emitLoginFailed(user.email, context);
+      return err(AuthErrors.invalidCredentials());
+    }
+
+    const signed = await signSession(
+      { tokenService: this.tokenService, tokenHasher: this.tokenHasher },
       {
         userId: user.id,
         email: user.email,
         userAgent: context.userAgent,
         ipAddress: context.ipAddress,
+        client: context.client,
       }
     );
-    if (tokensResult.isErr()) {
-      return err(tokensResult.error);
+    if (signed.isErr()) {
+      return err(signed.error);
     }
 
-    const tokens = tokensResult.value;
+    const stored = await this.sessionRepository.createIfPasswordUnchanged(
+      signed.value.session,
+      passwordHash
+    );
+    if (stored.isErr()) {
+      if (stored.error.code === AuthErrorCodes.INVALID_CREDENTIALS) {
+        this.emitLoginFailed(user.email, context);
+      }
+      return err(stored.error);
+    }
 
     this.eventEmitter.emit(
       AuthEventName.LOGIN,
@@ -161,7 +179,7 @@ export class LoginUserHandler {
 
     return ok({
       user,
-      tokens,
+      tokens: signed.value.tokens,
     });
   }
 

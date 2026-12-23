@@ -44,14 +44,14 @@ The API must be running for auth, notes and collaboration. See the [root README]
 
 Copy `.env.example` to `.env` in `apps/notes/`:
 
-| Variable                   | Purpose                                                                                                                                            |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VITE_API_URL`             | REST base URL. Default `http://localhost:3333/api/v1` (`libs/api-client/src/lib/config.ts`)                                                        |
-| `VITE_WS_URL`              | WebSocket base. When unset it is derived from `VITE_API_URL`; the app appends `/collaboration` (`src/collaboration/useHocuspocusCollaboration.ts`) |
-| `VITE_COLLABORATION_MODE`  | `websocket` or `hybrid` connects to Hocuspocus; any other value keeps the editor local-only. Use `websocket`                                       |
-| `VITE_MCP_URL`             | MCP connector URL shown in Settings > Integrations (`McpConnectCard.tsx`). Default `https://mcp.knowtis.app/mcp`                                   |
-| `VITE_PUBLIC_POSTHOG_KEY`  | PostHog project key; empty disables analytics (`src/lib/posthog.ts`)                                                                               |
-| `VITE_PUBLIC_POSTHOG_HOST` | PostHog host; defaults to the `/t` reverse proxy                                                                                                   |
+| Variable                   | Purpose                                                                                                                                                                                |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VITE_API_URL`             | REST base URL. Required outside development, where a missing value fails at load; a development build defaults to `http://localhost:3333/api/v1` (`libs/api-client/src/lib/config.ts`) |
+| `VITE_WS_URL`              | WebSocket base. When unset it is derived from `VITE_API_URL`; the app appends `/collaboration` (`libs/api-client/src/lib/ws-url.ts`)                                                   |
+| `VITE_COLLABORATION_MODE`  | `websocket` or `hybrid` connects to Hocuspocus; any other value keeps the editor local-only. Use `websocket`                                                                           |
+| `VITE_MCP_URL`             | MCP connector URL shown in Settings > Integrations (`McpConnectCard.tsx`). Default `https://mcp.knowtis.app/mcp`                                                                       |
+| `VITE_PUBLIC_POSTHOG_KEY`  | PostHog project key; empty disables analytics (`src/lib/posthog.ts`)                                                                                                                   |
+| `VITE_PUBLIC_POSTHOG_HOST` | PostHog host; defaults to the `/t` reverse proxy                                                                                                                                       |
 
 ## Project Structure
 

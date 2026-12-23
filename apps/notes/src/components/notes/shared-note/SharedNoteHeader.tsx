@@ -1,7 +1,7 @@
 import type { DocumentConnectionState } from '@/components/editor/CollaborativeEditor.types';
 import { DocumentConnectionStatus } from '@/components/editor/DocumentConnectionStatus';
 import { KnowtisLogo } from '@/components/layout/KnowtisLogo';
-import { format } from 'date-fns';
+import { format } from 'date-fns/format';
 
 import {
   SharedNoteActions,

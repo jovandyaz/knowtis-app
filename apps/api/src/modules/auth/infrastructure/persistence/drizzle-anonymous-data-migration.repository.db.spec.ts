@@ -37,7 +37,7 @@ const TRASHED_NOTE = '00000000-0000-4000-8000-00000000e811';
 const USER_IDS = [GUEST, REGISTERED];
 const RACING_TITLE = 'created while the guest was merged';
 const CAPPED = { anonymousNoteCap: ANONYMOUS_LIMITS.maxNotes };
-const MIGRATED = 'migrated';
+const MIGRATED = 'moved';
 const LOCK_WAIT_POLL_MS = 20;
 const LOCK_WAIT_TIMEOUT_MS = 3000;
 
@@ -103,10 +103,9 @@ describe.runIf(DB_AVAILABLE)(
     };
 
     const startMigration = (): Promise<unknown> =>
-      migration.migrateAnonymousData(GUEST, REGISTERED).then(
-        () => MIGRATED,
-        (error: unknown) => error
-      );
+      migration
+        .migrateAnonymousData(GUEST, REGISTERED)
+        .catch((error: unknown) => error);
 
     beforeAll(async () => {
       moduleRef = await Test.createTestingModule({

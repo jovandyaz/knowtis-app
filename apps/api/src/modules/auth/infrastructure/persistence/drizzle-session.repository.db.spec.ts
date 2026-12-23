@@ -1,6 +1,8 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
 import { AuthErrorCodes } from '@jovandyaz/auth/server';
 import { Logger } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { eq, inArray } from 'drizzle-orm';
 import {
@@ -23,6 +25,7 @@ import {
 } from '../../../../database';
 import { isUniqueViolation } from '../../../../database/unique-violation';
 import { DB_AVAILABLE } from '../../../../test-support/database';
+import { LockStage } from '../../../../test-support/lock-stage';
 import { DrizzleSessionRepository } from './drizzle-session.repository';
 
 const DB_USER_ID = '00000000-0000-4000-8000-000000000161';
@@ -37,6 +40,7 @@ const SECRET_IP_ADDRESS = '203.0.113.77';
 const SESSION_EXPIRES_AT = new Date('2099-01-01T00:00:00.000Z');
 const REFRESH_TOKEN_HASH_INDEX = 'sessions_refresh_token_hash_idx';
 const COLLIDING_HASH = 'colliding-refresh-token-hash';
+const HANG_AFTER_MS = 8_000;
 
 describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
   let moduleRef: TestingModule;
@@ -58,6 +62,23 @@ describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
       refreshTokenHash,
       expiresAt: SESSION_EXPIRES_AT,
     });
+
+  const failingOn = (operation: 'update' | 'delete') =>
+    ({
+      transaction: (work: Parameters<Database['transaction']>[0]) =>
+        db.transaction((tx) =>
+          work(
+            new Proxy(tx, {
+              get: (target, property) => {
+                if (property === operation) {
+                  throw new Error('connection lost');
+                }
+                return Reflect.get(target, property);
+              },
+            })
+          )
+        ),
+    }) as unknown as Database;
 
   beforeAll(async () => {
     moduleRef = await Test.createTestingModule({
@@ -157,6 +178,240 @@ describe.runIf(DB_AVAILABLE)('DrizzleSessionRepository (database)', () => {
 
     expect(remaining).toEqual([]);
   });
+
+  it('tells whether the family still had a session to delete', async () => {
+    await createSession(DB_USER_ID, CURRENT_FAMILY_ID, 'family-hash');
+
+    expect(await repo.deleteByFamilyId(CURRENT_FAMILY_ID)).toBe(true);
+    expect(await repo.deleteByFamilyId(CURRENT_FAMILY_ID)).toBe(false);
+  });
+
+  it('deletes only the sessions that expired before the given instant', async () => {
+    const insertExpiringAt = (refreshTokenHash: string, expiresAt: Date) =>
+      db.insert(sessions).values({
+        userId: DB_USER_ID,
+        familyId: CURRENT_FAMILY_ID,
+        refreshTokenHash,
+        expiresAt,
+      });
+    await insertExpiringAt('expired', new Date('2000-01-01T00:00:00.000Z'));
+    await insertExpiringAt('unexpired', new Date('2000-01-03T00:00:00.000Z'));
+
+    await repo.deleteExpired(new Date('2000-01-02T00:00:00.000Z'));
+
+    const remaining = await db
+      .select({ hash: sessions.refreshTokenHash })
+      .from(sessions)
+      .where(eq(sessions.userId, DB_USER_ID));
+    expect(remaining).toEqual([{ hash: 'unexpired' }]);
+  });
+
+  it('stores no successor when the presented session cannot be stamped', async () => {
+    vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    await createSession(DB_USER_ID, CURRENT_FAMILY_ID, 'presented-hash');
+    const rotation = await new DrizzleSessionRepository(
+      failingOn('update')
+    ).rotate({
+      presentedTokenHash: 'presented-hash',
+      graceMs: 30_000,
+      recoverUnconfirmed: true,
+      successor: {
+        userId: DB_USER_ID,
+        familyId: CURRENT_FAMILY_ID,
+        refreshTokenHash: 'successor-hash',
+        expiresAt: SESSION_EXPIRES_AT,
+      },
+    });
+
+    expect(rotation.isErr()).toBe(true);
+    const stored = await db
+      .select({ hash: sessions.refreshTokenHash })
+      .from(sessions)
+      .where(eq(sessions.familyId, CURRENT_FAMILY_ID));
+    expect(stored).toEqual([{ hash: 'presented-hash' }]);
+  });
+
+  it.each([
+    { revoke: 'succeeds', database: () => db, left: 0 },
+    { revoke: 'fails', database: () => failingOn('delete'), left: 1 },
+  ])(
+    'reports a reused token when the revoke $revoke',
+    async ({ database, left }) => {
+      const warn = vi
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      await insertSessionRow('presented-hash');
+      await db
+        .update(sessions)
+        .set({ rotatedAt: new Date(Date.now() - 60_000) })
+        .where(eq(sessions.familyId, CURRENT_FAMILY_ID));
+
+      const rotation = await new DrizzleSessionRepository(database()).rotate({
+        presentedTokenHash: 'presented-hash',
+        graceMs: 30_000,
+        recoverUnconfirmed: false,
+        successor: {
+          userId: DB_USER_ID,
+          familyId: CURRENT_FAMILY_ID,
+          refreshTokenHash: 'successor-hash',
+          expiresAt: SESSION_EXPIRES_AT,
+        },
+      });
+
+      expect(rotation.isErr()).toBe(left > 0);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        `Refresh token reuse for user ${DB_USER_ID}. Invalidating family ${CURRENT_FAMILY_ID}.`
+      );
+      const stored = await db
+        .select({ id: sessions.id })
+        .from(sessions)
+        .where(eq(sessions.familyId, CURRENT_FAMILY_ID));
+      expect(stored).toHaveLength(left);
+    }
+  );
+
+  it.each([
+    { family: 'still alive', rows: ['sibling-hash'], outcome: 'reused' },
+    { family: 'already gone', rows: [], outcome: 'missing' },
+  ])(
+    'answers $outcome for a deleted token whose family is $family',
+    async ({ rows, outcome }) => {
+      const warn = vi
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      await Promise.all(rows.map(insertSessionRow));
+
+      const rotation = await repo.rotate({
+        presentedTokenHash: 'deleted-hash',
+        graceMs: 30_000,
+        recoverUnconfirmed: true,
+        successor: {
+          userId: DB_USER_ID,
+          familyId: CURRENT_FAMILY_ID,
+          refreshTokenHash: 'successor-hash',
+          expiresAt: SESSION_EXPIRES_AT,
+        },
+      });
+
+      expect(rotation._unsafeUnwrap()).toBe(outcome);
+      expect(warn).toHaveBeenCalledTimes(rows.length);
+      const stored = await db
+        .select({ id: sessions.id })
+        .from(sessions)
+        .where(eq(sessions.familyId, CURRENT_FAMILY_ID));
+      expect(stored).toEqual([]);
+    }
+  );
+
+  it('leaves the presented session live when its successor cannot be stored', async () => {
+    const log = vi
+      .spyOn(Logger.prototype, 'error')
+      .mockImplementation(() => undefined);
+    await createSession(DB_USER_ID, CURRENT_FAMILY_ID, 'presented-hash');
+    await createSession(DB_USER_ID, STALE_FAMILY_ID, COLLIDING_HASH);
+
+    const rotation = await repo.rotate({
+      presentedTokenHash: 'presented-hash',
+      graceMs: 30_000,
+      recoverUnconfirmed: true,
+      successor: {
+        userId: DB_USER_ID,
+        familyId: CURRENT_FAMILY_ID,
+        refreshTokenHash: COLLIDING_HASH,
+        expiresAt: SESSION_EXPIRES_AT,
+      },
+    });
+
+    expect(rotation._unsafeUnwrapErr()).toEqual({
+      code: AuthErrorCodes.INTERNAL_ERROR,
+      message: 'Failed to rotate session',
+    });
+    expect(await repo.findByRefreshTokenHash('presented-hash')).toMatchObject({
+      rotatedAt: null,
+    });
+    expect(JSON.stringify(log.mock.calls)).toContain(REFRESH_TOKEN_HASH_INDEX);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(COLLIDING_HASH);
+  });
+
+  it(
+    'gives up a rotation that cannot get its locks, and lets a revocation wait for them',
+    async () => {
+      vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      await insertSessionRow('presented-hash');
+      await db.insert(sessions).values({
+        userId: OTHER_USER_ID,
+        familyId: OTHER_USER_FAMILY_ID,
+        refreshTokenHash: 'reused-hash',
+        rotatedAt: new Date(Date.now() - 60_000),
+        expiresAt: SESSION_EXPIRES_AT,
+      });
+      const stage = new LockStage(
+        moduleRef.get(ConfigService).getOrThrow<string>('DATABASE_URL')
+      );
+      const lock = await stage.hold(async (tx) => {
+        await tx`SELECT id FROM users WHERE id = ${DB_USER_ID} FOR UPDATE`;
+        await tx`SELECT pg_advisory_xact_lock(hashtextextended(${CURRENT_FAMILY_ID}, 0))`;
+        await tx`SELECT id FROM sessions WHERE refresh_token_hash = 'reused-hash' FOR UPDATE`;
+      });
+
+      try {
+        const revocations = Promise.allSettled([
+          repo.deleteByFamilyId(CURRENT_FAMILY_ID),
+          repo.deleteAllByUserId(DB_USER_ID),
+          repo.deleteAllByUserIdExceptFamily(DB_USER_ID, STALE_FAMILY_ID),
+        ]);
+        const replay = repo.rotate({
+          presentedTokenHash: 'reused-hash',
+          graceMs: 30_000,
+          recoverUnconfirmed: false,
+          successor: {
+            userId: OTHER_USER_ID,
+            familyId: OTHER_USER_FAMILY_ID,
+            refreshTokenHash: 'thief-hash',
+            expiresAt: SESSION_EXPIRES_AT,
+          },
+        });
+        await lock.untilQueued(4);
+
+        const rotation = await Promise.race([
+          repo.rotate({
+            presentedTokenHash: 'presented-hash',
+            graceMs: 30_000,
+            recoverUnconfirmed: false,
+            successor: {
+              userId: DB_USER_ID,
+              familyId: CURRENT_FAMILY_ID,
+              refreshTokenHash: 'successor-hash',
+              expiresAt: SESSION_EXPIRES_AT,
+            },
+          }),
+          delay(HANG_AFTER_MS, null),
+        ]);
+        expect(rotation?._unsafeUnwrapErr().code).toBe(
+          AuthErrorCodes.INTERNAL_ERROR
+        );
+        expect(
+          await repo.findByRefreshTokenHash('presented-hash')
+        ).toMatchObject({ rotatedAt: null });
+
+        await lock.release();
+        expect((await revocations).map(({ status }) => status)).toEqual([
+          'fulfilled',
+          'fulfilled',
+          'fulfilled',
+        ]);
+        expect(await repo.findByRefreshTokenHash('presented-hash')).toBeNull();
+        expect((await replay).unwrapOr('gave up')).toBe('reused');
+        expect(await repo.findByRefreshTokenHash('reused-hash')).toBeNull();
+      } finally {
+        await lock.release();
+        await stage.close();
+      }
+    },
+    2 * HANG_AFTER_MS
+  );
 
   describe('a session the database rejects', () => {
     const createForMissingUser = () =>

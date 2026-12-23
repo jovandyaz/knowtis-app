@@ -9,12 +9,12 @@ import {
   RefreshTokensHandler,
   RegisterUserHandler,
 } from '@jovandyaz/auth-nestjs';
-import type { RequestUser } from '@jovandyaz/auth/server';
+import type { ValidatedUser } from '@jovandyaz/auth-nestjs';
+import type { SessionContext } from '@jovandyaz/auth/server';
 import {
   BadRequestException,
   Body,
   Controller,
-  ForbiddenException,
   Headers,
   HttpCode,
   HttpStatus,
@@ -23,6 +23,7 @@ import {
   Post,
   Req,
   Res,
+  ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -30,6 +31,7 @@ import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 
+import { stackOf } from '../../core/errors/stack-of';
 import { unwrapOrThrow } from '../../core/http/unwrap-or-throw';
 import { AnonymousAuthService } from './application/services/anonymous-auth.service';
 import {
@@ -38,6 +40,7 @@ import {
   RefreshTokenDto,
   RegisterDto,
 } from './dto/auth.dto';
+import { JsonContentTypeGuard } from './guards/json-content-type.guard';
 import { DrizzleAnonymousDataMigrationRepository } from './infrastructure/persistence/drizzle-anonymous-data-migration.repository';
 import {
   clearLegacyHostOnlyCookie,
@@ -47,10 +50,27 @@ import {
   setRefreshTokenCookie,
   type CookieConfig,
 } from './utils/cookie.utils';
+import {
+  NATIVE_CLIENT_HEADER,
+  resolveNativePlatform,
+} from './utils/native-client';
+
+const NATIVE_SESSION = { client: 'native' } as const satisfies Pick<
+  SessionContext,
+  'client'
+>;
+
+function isNativeClient(
+  origin: string | undefined,
+  clientHeader: string | undefined
+): boolean {
+  return resolveNativePlatform(origin, clientHeader) !== null;
+}
 
 @ApiTags('Authentication')
+@ApiResponse({ status: 415, description: 'Content-Type is not JSON' })
 @Controller('auth')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JsonContentTypeGuard, JwtAuthGuard)
 export class AuthSessionController {
   private readonly logger = new Logger(AuthSessionController.name);
   private readonly secure: boolean;
@@ -93,8 +113,21 @@ export class AuthSessionController {
   async createAnonymousSession(
     @Body() dto: AnonymousSessionDto,
     @Res({ passthrough: true }) res: Response,
-    @Headers('origin') origin?: string
+    @Headers('origin') origin?: string,
+    @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
+    if (isNativeClient(origin, clientHeader)) {
+      const session = await this.anonymousAuthService.createAnonymousSession(
+        dto.anonymousToken,
+        NATIVE_SESSION
+      );
+      return {
+        user: session.user,
+        accessToken: session.accessToken,
+        refreshToken: session.refreshToken,
+      };
+    }
+
     const session = await this.anonymousAuthService.createAnonymousSession(
       dto.anonymousToken
     );
@@ -109,51 +142,44 @@ export class AuthSessionController {
   @ApiOperation({ summary: 'Login with email and password' })
   @ApiResponse({ status: 200, description: 'Login successful, returns tokens' })
   @ApiResponse({ status: 401, description: 'Invalid credentials' })
+  @ApiResponse({ status: 503, description: 'Guest data could not be moved' })
   @Public()
   @Throttle({ default: { limit: 5, ttl: 900000 } })
   @UseGuards(LocalAuthGuard)
   @Post('login')
   @HttpCode(HttpStatus.OK)
   async login(
-    @CurrentUser() user: RequestUser,
+    @CurrentUser() user: ValidatedUser,
     @Body() dto: LoginDto,
     @Res({ passthrough: true }) res: Response,
     @Headers('user-agent') userAgent?: string,
     @Ip() ipAddress?: string,
-    @Headers('origin') origin?: string
+    @Headers('origin') origin?: string,
+    @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
-    const result = await this.loginHandler.login(
-      {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        avatarUrl: user.avatarUrl ?? null,
-      },
-      { userAgent, ipAddress }
-    );
+    const isNative = isNativeClient(origin, clientHeader);
+    // Before the session opens, so a failed move refuses the login instead of
+    // leaving a client that has already dropped the guest's credential.
+    await this.migrateGuest(dto, user.id);
+
+    const result = await this.loginHandler.login(user, {
+      userAgent,
+      ipAddress,
+      ...(isNative && NATIVE_SESSION),
+    });
 
     const data = unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
 
-    const { anonymousUserId, anonymousToken } = dto;
-
-    if (anonymousUserId && anonymousToken) {
-      try {
-        await this.verifyAndMigrateAnonymousData(
-          anonymousUserId,
-          anonymousToken,
-          data.user.id as string
-        );
-      } catch (error) {
-        this.logger.warn('Anonymous data migration failed during login', error);
-      }
-    }
-
-    return this.respondWithTokens(res, data, origin);
+    return this.respondWithTokens(res, data, origin, isNative);
   }
 
   @ApiOperation({ summary: 'Register a new user account' })
   @ApiResponse({ status: 201, description: 'User registered successfully' })
   @ApiResponse({ status: 409, description: 'Email already registered' })
+  @ApiResponse({
+    status: 503,
+    description: 'Account created, but guest data could not be moved',
+  })
   @Public()
   @Throttle({ default: { limit: 3, ttl: 900000 } })
   @Post('register')
@@ -162,30 +188,25 @@ export class AuthSessionController {
     @Res({ passthrough: true }) res: Response,
     @Headers('user-agent') userAgent?: string,
     @Ip() ipAddress?: string,
-    @Headers('origin') origin?: string
+    @Headers('origin') origin?: string,
+    @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
+    const isNative = isNativeClient(origin, clientHeader);
     const result = await this.registerHandler.execute(dto, {
       userAgent,
       ipAddress,
+      ...(isNative && NATIVE_SESSION),
     });
     const data = unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
 
-    if (dto.anonymousUserId && dto.anonymousToken) {
-      try {
-        await this.verifyAndMigrateAnonymousData(
-          dto.anonymousUserId,
-          dto.anonymousToken,
-          data.user.id
-        );
-      } catch (error) {
-        this.logger.warn(
-          'Anonymous data migration failed during registration',
-          error
-        );
-      }
+    try {
+      await this.migrateGuest(dto, data.user.id);
+    } catch (error) {
+      await this.discardSession(data.tokens.refreshToken);
+      throw error;
     }
 
-    return this.respondWithTokens(res, data, origin);
+    return this.respondWithTokens(res, data, origin, isNative);
   }
 
   @ApiOperation({ summary: 'Refresh access token' })
@@ -199,8 +220,13 @@ export class AuthSessionController {
     @Req() req: Request,
     @Body() dto: RefreshTokenDto,
     @Res({ passthrough: true }) res: Response,
-    @Headers('origin') origin?: string
+    @Headers('origin') origin?: string,
+    @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
+    if (isNativeClient(origin, clientHeader)) {
+      return this.refreshNative(dto.refreshToken);
+    }
+
     const cookieConfig = this.cookieConfigFor(origin);
     const refreshToken = this.extractRefreshToken(req, dto, cookieConfig.name);
 
@@ -229,18 +255,49 @@ export class AuthSessionController {
     @Req() req: Request,
     @Body() body: RefreshTokenDto,
     @Res({ passthrough: true }) res: Response,
-    @Headers('origin') origin?: string
+    @Headers('origin') origin?: string,
+    @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
+    if (isNativeClient(origin, clientHeader)) {
+      await this.revokeSession(body.refreshToken);
+      return;
+    }
+
     const cookieConfig = this.cookieConfigFor(origin);
     const refreshToken = this.extractRefreshToken(req, body, cookieConfig.name);
 
-    if (refreshToken) {
-      const result = await this.logoutHandler.execute(refreshToken);
-      unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
-    }
+    await this.revokeSession(refreshToken);
 
     clearLegacyHostOnlyCookie(res, cookieConfig);
     clearRefreshTokenCookie(res, cookieConfig);
+  }
+
+  private async refreshNative(refreshToken: string | undefined) {
+    if (!refreshToken) {
+      throw new BadRequestException('Refresh token is required');
+    }
+
+    const result = await this.refreshHandler.execute(refreshToken);
+    const data = unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
+
+    return { accessToken: data.accessToken, refreshToken: data.refreshToken };
+  }
+
+  private async revokeSession(refreshToken: string | undefined): Promise<void> {
+    if (!refreshToken) {
+      return;
+    }
+
+    const result = await this.logoutHandler.execute(refreshToken);
+    unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
+  }
+
+  private async discardSession(refreshToken: string): Promise<void> {
+    try {
+      await this.logoutHandler.discard(refreshToken);
+    } catch (error) {
+      this.logger.error('Unissued session not revoked', stackOf(error));
+    }
   }
 
   private extractRefreshToken(
@@ -251,26 +308,40 @@ export class AuthSessionController {
     return req.cookies?.[cookieName] ?? dto.refreshToken;
   }
 
-  private async verifyAndMigrateAnonymousData(
-    anonymousUserId: string,
-    anonymousToken: string,
+  private async migrateGuest(
+    {
+      anonymousUserId,
+      anonymousToken,
+    }: Pick<LoginDto, 'anonymousUserId' | 'anonymousToken'>,
     registeredUserId: string
   ): Promise<void> {
-    const verified = await this.anonymousAuthService.verifyMigrationProof(
-      anonymousToken,
-      anonymousUserId
-    );
-
-    if (!verified) {
-      throw new ForbiddenException(
-        'Invalid anonymous token: cannot verify ownership of anonymous session'
-      );
+    if (!anonymousUserId || !anonymousToken) {
+      return;
     }
 
-    await this.anonymousDataMigration.migrateAnonymousData(
-      anonymousUserId,
-      registeredUserId
-    );
+    try {
+      const verified = await this.anonymousAuthService.verifyMigrationProof(
+        anonymousToken,
+        anonymousUserId
+      );
+      if (!verified) {
+        this.logger.warn(
+          'Guest data not moved: the token does not prove the guest'
+        );
+        return;
+      }
+
+      const outcome = await this.anonymousDataMigration.migrateAnonymousData(
+        anonymousUserId,
+        registeredUserId
+      );
+      if (outcome === 'not_a_guest') {
+        this.logger.warn('Guest data not moved: its owner is not a guest');
+      }
+    } catch (error) {
+      this.logger.error('Guest data move failed', stackOf(error));
+      throw new ServiceUnavailableException('Guest data could not be moved');
+    }
   }
 
   private respondWithTokens(
@@ -279,8 +350,19 @@ export class AuthSessionController {
       user: unknown;
       tokens: { accessToken: string; refreshToken: string };
     },
-    origin: string | undefined
+    origin: string | undefined,
+    isNative: boolean
   ) {
+    if (isNative) {
+      return {
+        user: data.user,
+        tokens: {
+          accessToken: data.tokens.accessToken,
+          refreshToken: data.tokens.refreshToken,
+        },
+      };
+    }
+
     const cookieConfig = this.cookieConfigFor(origin);
     clearLegacyHostOnlyCookie(res, cookieConfig);
     setRefreshTokenCookie(res, data.tokens.refreshToken, cookieConfig);

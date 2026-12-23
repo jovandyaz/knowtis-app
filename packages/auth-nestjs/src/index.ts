@@ -51,8 +51,14 @@ export type {
   SessionRepository,
   SessionEntity,
   CreateSessionData,
+  RotateSessionData,
+  RotationOutcome,
 } from './lib/ports/session.repository';
-export type { TokenService, JwtPayload } from './lib/ports/token.service';
+export type {
+  TokenService,
+  JwtPayload,
+  GenerateTokensOptions,
+} from './lib/ports/token.service';
 export type { PasswordHasher } from './lib/ports/password-hasher.port';
 export type { EmailService } from './lib/ports/email.service';
 export type {

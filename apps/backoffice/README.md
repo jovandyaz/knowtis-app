@@ -16,7 +16,7 @@ pnpm dev:api          # API on :3333
 pnpm dev:backoffice   # app on :4400
 ```
 
-`.env.example` has a single variable, `VITE_API_URL` (fallback `http://localhost:3333/api/v1` in `libs/api-client/src/lib/config.ts`).
+`.env.example` has a single variable, `VITE_API_URL`. It is required outside development, where a missing value fails at load; a development build defaults to `http://localhost:3333/api/v1` (`libs/api-client/src/lib/config.ts`).
 
 Seed an admin user: `pnpm db:seed:admin` (runs `nx seed-admin api`).
 

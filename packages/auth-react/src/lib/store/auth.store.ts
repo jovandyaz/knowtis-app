@@ -37,7 +37,7 @@ export function createAuthStore(options: CreateAuthStoreOptions) {
 
   return create<AuthStore>()(
     persist(
-      (set) => ({
+      (set, get) => ({
         user: null,
         isLoading: true,
         isAuthenticated: false,
@@ -73,7 +73,13 @@ export function createAuthStore(options: CreateAuthStoreOptions) {
           });
         },
 
-        setLoading: (isLoading: boolean) => set({ isLoading }),
+        // Every `set` persists the whole state, and an idle tab must not write
+        // its old user over the one another tab just signed in.
+        setLoading: (isLoading: boolean) => {
+          if (get().isLoading !== isLoading) {
+            set({ isLoading });
+          }
+        },
       }),
       {
         name: storageKey,

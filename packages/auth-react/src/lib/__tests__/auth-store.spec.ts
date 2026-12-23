@@ -242,4 +242,17 @@ describe('createAuthStore', () => {
     store.getState().setLoading(true);
     expect(store.getState().isLoading).toBe(true);
   });
+
+  it('leaves the user another tab persisted alone when the loading state does not change', () => {
+    const { store, storageKey } = setup();
+    const signedInElsewhere = JSON.stringify({
+      state: { user: { id: '2' }, isAuthenticated: true },
+      version: 0,
+    });
+    localStorage.setItem(storageKey, signedInElsewhere);
+
+    store.getState().setLoading(false);
+
+    expect(localStorage.getItem(storageKey)).toBe(signedInElsewhere);
+  });
 });

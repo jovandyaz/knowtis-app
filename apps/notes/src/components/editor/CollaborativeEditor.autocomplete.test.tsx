@@ -29,10 +29,9 @@ const { streamSuggestion } = vi.hoisted(() => ({
   streamSuggestion: vi.fn<() => AsyncIterable<{ text: string }>>(),
 }));
 
-vi.mock('@/auth', () => ({
+vi.mock('@/auth/setup', () => ({
+  authApi: {},
   authStore: { getState: () => ({}) },
-  tokenStorage: {},
-  performSessionLogout: vi.fn(),
   refreshAccessToken: vi.fn(),
 }));
 vi.mock('@tanstack/react-router', () => ({

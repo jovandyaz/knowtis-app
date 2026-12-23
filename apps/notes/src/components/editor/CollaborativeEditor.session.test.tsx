@@ -16,17 +16,20 @@ import {
 
 import { CollaborativeEditor } from './CollaborativeEditor';
 
+const authApi = vi.hoisted(() => ({ logout: vi.fn() }));
 const performSessionLogout = vi.fn();
 const navigate = vi.fn();
 let accessChanged: (() => void) | undefined;
 let expireSession: (() => void) | undefined;
 let connectedAs: string | undefined;
 
-vi.mock('@/auth', () => ({
+vi.mock('@/auth/setup', () => ({
+  authApi,
   authStore: { getState: () => ({}) },
-  tokenStorage: {},
-  performSessionLogout: (...a: unknown[]) => performSessionLogout(...a),
   refreshAccessToken: vi.fn(),
+}));
+vi.mock('@/auth/perform-session-logout', () => ({
+  performSessionLogout: (...a: unknown[]) => performSessionLogout(...a),
 }));
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => navigate,
@@ -174,9 +177,9 @@ describe('CollaborativeEditor session expiry', () => {
     expireSession?.();
 
     expect(performSessionLogout).toHaveBeenCalledTimes(1);
-    const [{ redirect }] = performSessionLogout.mock.calls[0] as [
-      { redirect?: () => void },
-    ];
+    const [{ authApi: sessionApi, redirect }] = performSessionLogout.mock
+      .calls[0] as [{ authApi: unknown; redirect?: () => void }];
+    expect(sessionApi).toBe(authApi);
     expect(redirect).toBeTypeOf('function');
     redirect?.();
     expect(navigate).toHaveBeenCalledWith(

@@ -95,7 +95,7 @@ export function ImageView({
 
       {editingAlt && (
         <input
-          className="mt-1 w-full rounded-(--radius) border border-(--border) bg-transparent px-2 py-1 text-sm"
+          className="mt-1 w-full rounded-(--radius) border border-(--border) bg-transparent px-2 py-1 text-base md:text-sm"
           placeholder={t('ai.image.altPlaceholder')}
           defaultValue={alt}
           contentEditable={false}

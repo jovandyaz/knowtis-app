@@ -3,12 +3,8 @@ import { useTranslation } from 'react-i18next';
 
 import { useNavigate } from '@tanstack/react-router';
 
-import {
-  authStore,
-  performSessionLogout,
-  refreshAccessToken,
-  tokenStorage,
-} from '@/auth';
+import { performSessionLogout } from '@/auth/perform-session-logout';
+import { authApi, authStore, refreshAccessToken } from '@/auth/setup';
 import {
   getCollaborationServerUrl,
   isWebSocketEnabled,
@@ -23,6 +19,7 @@ import {
   useUpdateAISettings,
 } from '@/hooks';
 import { queryClient } from '@/lib/query-client';
+import { useNativeKeyboardHeight } from '@/native/keyboard-height';
 import { useAIMenuStore } from '@/stores/ai-menu.store';
 import { useAIStore } from '@/stores/ai.store';
 import { useAuthUser } from '@jovandyaz/auth-react';
@@ -150,6 +147,8 @@ function InternalEditor({
   const autocompletePreference = canTuneAI ? storedAutocomplete : true;
   const autocompleteEnabled = autocompletePreference ?? true;
 
+  const keyboardHeight = useNativeKeyboardHeight();
+
   const onUpdateRef = useRef(onUpdate);
   const isInitializingRef = useRef(false);
   const isSyncedRef = useRef(isSynced);
@@ -179,7 +178,7 @@ function InternalEditor({
         role: 'textbox',
         'aria-label': t('editor.contentLabel'),
         class: cn(
-          'prose prose-sm sm:prose-base max-w-none',
+          'prose prose-base max-w-none',
           `${EDITOR_MIN_HEIGHT} ${EDITOR_PADDING}`,
           'focus:outline-none',
           'prose-headings:text-foreground prose-headings:font-bold',
@@ -276,6 +275,17 @@ function InternalEditor({
     }
   }, [editor, onEditorReady]);
 
+  useEffect(() => {
+    if (
+      keyboardHeight > 0 &&
+      editor &&
+      !editor.isDestroyed &&
+      editor.isFocused
+    ) {
+      editor.commands.scrollIntoView();
+    }
+  }, [editor, keyboardHeight]);
+
   return (
     <>
       <EditorToolbar
@@ -356,9 +366,9 @@ export function CollaborativeEditor({
   const handleSessionExpired = useCallback(() => {
     // Logging out an account-less visitor looks wrong, but the dead token is
     // reused until cleared, and a share link has no login to fall back to.
-    performSessionLogout({
+    void performSessionLogout({
+      authApi,
       authStore,
-      tokenStorage,
       ...(shareToken
         ? {}
         : {
