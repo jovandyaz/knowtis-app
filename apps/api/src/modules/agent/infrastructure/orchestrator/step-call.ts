@@ -52,12 +52,29 @@ import { bestEffortUsage, type StepUsageAccumulator } from './turn-usage';
 const AGENT_TEMPERATURE = 0.7;
 const TOOL_ERROR_LOG_MAX_CHARS = 300;
 const AGENT_RUN_FAILED = 'Agent run failed';
+const FINISH_REASON_OTHER = 'other';
+const FAILED_FINISH_REASONS = new Set<string | null>(['error', 'interrupted']);
 
 export function errorMessage(error: unknown, redact: boolean): string {
   if (redact) {
     return 'BYOK provider request failed';
   }
   return error instanceof Error ? reasonOf(error) : AGENT_RUN_FAILED;
+}
+
+// A call that fails inside a 200 stream still ends the step normally for the SDK.
+// `other` is a failure after an error, or with no raw reason: the SDK closes a stream
+// that lost its finish part that way. A reason it cannot map keeps its raw one.
+function endedByProviderError(
+  finishReason: string | null,
+  rawFinishReason: string | undefined,
+  streamError: unknown
+): boolean {
+  return (
+    FAILED_FINISH_REASONS.has(finishReason) ||
+    (finishReason === FINISH_REASON_OTHER &&
+      (streamError !== undefined || rawFinishReason === undefined))
+  );
 }
 
 function describeToolError(
@@ -195,6 +212,7 @@ export type StepCallResult =
       kind: typeof STEP_CALL_KIND.ERRORED;
       cause: unknown;
       fromStream: boolean;
+      usage?: LanguageModelUsage;
     })
   | (StepCallHealth & {
       kind: typeof STEP_CALL_KIND.LEAKED;
@@ -219,6 +237,8 @@ export async function* runStepCall(
   let lastPartAt = callStartedAt;
 
   let streamError: unknown;
+  let rawFinishReason: string | undefined;
+  const invalidToolCalls = new Set<string>();
   let toolChoiceViolation: ToolChoiceViolationError | undefined;
   let result;
   let firstPartReceived = false;
@@ -261,8 +281,13 @@ export async function* runStepCall(
         ...params.providerOptions,
         abortSignal: runSignal,
         onError: logStreamErrorRedacted(logger, { userId, model }),
-        onStepEnd: ({ toolResults, usage }) => {
-          turn.progressed = true;
+        onStepEnd: ({ toolResults, usage, finishReason }) => {
+          const mayHaveFailed =
+            FAILED_FINISH_REASONS.has(finishReason) ||
+            finishReason === FINISH_REASON_OTHER;
+          if (toolResults.length > 0 || !mayHaveFailed) {
+            turn.progressed = true;
+          }
           collectSources(toolResults, turn.sources);
           turn.stepUsage.inputTokens += usage?.inputTokens ?? 0;
           turn.stepUsage.outputTokens += usage?.outputTokens ?? 0;
@@ -348,8 +373,19 @@ export async function* runStepCall(
         }
         case 'tool-call':
           health.toolCalls += 1;
+          if (part.invalid) {
+            invalidToolCalls.add(part.toolCallId);
+          }
+          break;
+        case 'tool-result':
+          health.toolsRan += 1;
+          turn.progressed = true;
           break;
         case 'tool-error':
+          if (!invalidToolCalls.has(part.toolCallId)) {
+            health.toolsRan += 1;
+            turn.progressed = true;
+          }
           health.toolErrors += 1;
           logger.warn({
             event: 'agent.tool.error',
@@ -362,6 +398,7 @@ export async function* runStepCall(
         case 'finish':
           health.finishReason =
             toolChoiceViolation?.finishReason ?? part.finishReason;
+          rawFinishReason = part.rawFinishReason;
           break;
         default:
           break;
@@ -395,10 +432,23 @@ export async function* runStepCall(
     if (stalled) {
       return { kind: STEP_CALL_KIND.STALLED, health, callStartedAt };
     }
+    if (
+      endedByProviderError(health.finishReason, rawFinishReason, streamError)
+    ) {
+      return {
+        kind: STEP_CALL_KIND.ERRORED,
+        cause: streamError ?? new Error('The provider cut the response short'),
+        fromStream: true,
+        usage: await result.usage,
+        health,
+        callStartedAt,
+      };
+    }
     if (heldText) {
       yield chunkOf(heldText);
     }
     const usage = await result.usage;
+    turn.progressed = true;
     return {
       kind: STEP_CALL_KIND.COMPLETED,
       finishReason: health.finishReason,

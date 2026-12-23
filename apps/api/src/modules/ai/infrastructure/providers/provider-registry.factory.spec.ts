@@ -27,8 +27,8 @@ vi.mock('ai', () => ({
   createProviderRegistry: vi.fn(() => ({ languageModel })),
   createGateway,
   wrapLanguageModel: vi.fn(
-    ({ model, middleware }: { model: string; middleware: string }) =>
-      `${middleware}(${model})`
+    ({ model, middleware }: { model: string; middleware: string[] }) =>
+      `${middleware.join('+')}(${model})`
   ),
 }));
 
@@ -36,6 +36,10 @@ vi.mock('./byok-key-failure', () => ({
   keyRefusalMiddleware: vi.fn(
     (provider: string) => `refusal-final-for-${provider}`
   ),
+}));
+
+vi.mock('./openrouter-finish-reason', () => ({
+  openRouterFinishReasonMiddleware: 'failed-finishes-restored',
 }));
 
 vi.mock('@ai-sdk/anthropic', () => ({
@@ -233,7 +237,9 @@ describe('ProviderRegistryFactory', () => {
 
     const model = factory.languageModel('openrouter:deepseek/deepseek-v3.2');
 
-    expect(model).toBe('refusal-final-for-openrouter(mock-model)');
+    expect(model).toBe(
+      'refusal-final-for-openrouter+failed-finishes-restored(mock-model)'
+    );
     expect(languageModel).toHaveBeenCalledWith(
       'openrouter:deepseek/deepseek-v3.2'
     );
@@ -547,7 +553,9 @@ describe('ProviderRegistryFactory', () => {
         'probe-key'
       );
 
-      expect(model).toBe('refusal-final-for-openrouter(mock-openrouter)');
+      expect(model).toBe(
+        'refusal-final-for-openrouter+failed-finishes-restored(mock-openrouter)'
+      );
       expect(createOpenRouter).toHaveBeenCalledWith({ apiKey: 'probe-key' });
     });
   });

@@ -16,6 +16,26 @@ export interface TurnUsageAccumulator {
   cacheWriteTokens: number;
 }
 
+/** What a turn has spent across every model that served it; it outlives a call the fallback chain moved past. */
+export interface TurnSpend {
+  readonly turnUsage: TurnUsageAccumulator;
+  readonly stepUsage: StepUsageAccumulator;
+  costUsd: number;
+}
+
+export function createTurnSpend(): TurnSpend {
+  return {
+    turnUsage: {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    },
+    stepUsage: { inputTokens: 0, outputTokens: 0 },
+    costUsd: 0,
+  };
+}
+
 export function accumulateTurnUsage(
   acc: TurnUsageAccumulator,
   usage: LanguageModelUsage

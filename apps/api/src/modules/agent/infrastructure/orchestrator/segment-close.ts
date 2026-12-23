@@ -45,7 +45,7 @@ function hasTokenPrices(pricing: ModelPricing | undefined): boolean {
 // so a step with a full output or large tool results can leave the synthesis
 // unaffordable. Negated so a NaN
 // anywhere closes the segment instead of running unbudgeted.
-function tokensRunOut(state: SegmentState): boolean {
+export function tokensRunOut(state: SegmentState): boolean {
   return !(
     state.spentTurnTokens +
       2 * state.nextInputTokens +
