@@ -11,16 +11,20 @@ import {
   classifyRefreshFailure,
   httpClient,
   type RefreshOutcome,
+  type RefreshTokenVault,
 } from '@knowtis/api-client';
 import { safeLocalStorage } from '@knowtis/shared-util';
 
 import { setTokenStorage as setCollaborationTokenStorage } from '../collaboration/token-provider';
+import { purgeVaultOnFirstLaunch } from '../native/first-launch-vault';
+import { createKeychainRefreshTokenVault } from '../native/keychain-refresh-token-vault';
+import { nativePlatform } from '../native/platform';
 import { initAnonymousSession } from './anonymous-session';
 import { createAuthApiAdapter } from './auth-api-adapter';
 import { AUTH_STORAGE_KEY } from './constants';
 import { syncVerifiedUserFromOtherTab } from './cross-tab-profile-sync';
 import { runEnsureGuestSession } from './guest-session';
-import { runInitAuth } from './init-auth';
+import { runInitAuth, type InitAuthDeps } from './init-auth';
 import { performSessionLogout } from './perform-session-logout';
 import { redirectToLoginWithReload } from './redirect-to-login';
 
@@ -38,11 +42,37 @@ setCollaborationTokenStorage(tokenStorage);
 aiClient.setTokenProvider(tokenStorage);
 agentClient.setTokenProvider(tokenStorage);
 
+// The API takes only the iOS app as a native client, so any other platform
+// keeps the cookie flow: a vault there would never receive a refresh token.
+function configureNativeClient(): RefreshTokenVault | undefined {
+  if (nativePlatform() !== 'ios') {
+    return undefined;
+  }
+  httpClient.setDefaultHeaders({ 'Knowtis-Client': 'ios' });
+  return purgeVaultOnFirstLaunch(
+    createKeychainRefreshTokenVault(),
+    localStorage
+  );
+}
+
+const refreshTokenVault = configureNativeClient();
+
 export const authApi = createAuthApiAdapter({
   httpClient,
   tokenStorage,
   authStore,
+  refreshTokenVault,
 });
+
+const initAnonymousSessionWithVault: InitAuthDeps['initAnonymousSession'] = (
+  sessionTokenStorage,
+  sessionAuthStore
+) =>
+  initAnonymousSession(
+    sessionTokenStorage,
+    sessionAuthStore,
+    refreshTokenVault
+  );
 
 function handleSessionExpired(): void {
   performSessionLogout({
@@ -81,7 +111,7 @@ export async function initAuth(): Promise<void> {
     authStore,
     authApi,
     tokenStorage,
-    initAnonymousSession,
+    initAnonymousSession: initAnonymousSessionWithVault,
   });
 }
 
@@ -90,7 +120,7 @@ export async function ensureGuestSession(): Promise<boolean> {
   return runEnsureGuestSession({
     authStore,
     tokenStorage,
-    initAnonymousSession,
+    initAnonymousSession: initAnonymousSessionWithVault,
   });
 }
 

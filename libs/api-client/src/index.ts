@@ -56,6 +56,8 @@ export {
   AUTH_REFRESH_LOCK,
   refreshSessionTokens,
   withAuthRefreshLock,
+  writeRefreshToken,
+  type RefreshTokenVault,
 } from './lib/session-refresh';
 
 export {

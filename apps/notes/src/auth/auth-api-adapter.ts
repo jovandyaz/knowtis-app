@@ -14,7 +14,9 @@ import type {
 import {
   classifyRefreshFailure,
   refreshSessionTokens,
+  writeRefreshToken,
   type IHttpClient,
+  type RefreshTokenVault,
 } from '@knowtis/api-client';
 
 import {
@@ -27,6 +29,7 @@ interface CreateAuthApiAdapterDeps {
   httpClient: IHttpClient;
   tokenStorage: TokenStorage;
   authStore: AuthStoreInstance;
+  refreshTokenVault?: RefreshTokenVault | undefined;
   onSessionLost?: () => void;
 }
 
@@ -49,6 +52,7 @@ export function createAuthApiAdapter(
     httpClient,
     tokenStorage,
     authStore,
+    refreshTokenVault,
     onSessionLost = defaultOnSessionLost,
   } = deps;
 
@@ -66,6 +70,19 @@ export function createAuthApiAdapter(
     return { anonymousUserId, anonymousToken };
   }
 
+  async function startSession(response: AuthResponse): Promise<void> {
+    if (refreshTokenVault) {
+      await writeRefreshToken(refreshTokenVault, response.tokens.refreshToken);
+    }
+    clearAnonymousSession();
+    tokenStorage.setAccessToken(response.tokens.accessToken);
+  }
+
+  async function logoutBody(): Promise<{ refreshToken?: string }> {
+    const refreshToken = await refreshTokenVault?.read();
+    return refreshToken ? { refreshToken } : {};
+  }
+
   const adapter: AuthApiAdapter = {
     async login(input: LoginInput): Promise<AuthResponse> {
       const response = await httpClient.post<AuthResponse>(
@@ -74,8 +91,7 @@ export function createAuthApiAdapter(
         { skipAuth: true }
       );
 
-      clearAnonymousSession();
-      tokenStorage.setAccessToken(response.tokens.accessToken);
+      await startSession(response);
 
       return response;
     },
@@ -87,24 +103,26 @@ export function createAuthApiAdapter(
         { skipAuth: true }
       );
 
-      clearAnonymousSession();
-      tokenStorage.setAccessToken(response.tokens.accessToken);
+      await startSession(response);
 
       return response;
     },
 
     async logout(): Promise<void> {
-      await httpClient.post('/auth/logout', {}).catch((error) => {
+      try {
+        await httpClient.post('/auth/logout', await logoutBody());
+      } catch (error) {
         console.warn(
           '[AuthApiAdapter] Server logout call failed (ignored):',
           error
         );
-      });
+      }
       tokenStorage.clearTokens();
+      await refreshTokenVault?.clear();
     },
 
     async refreshToken(): Promise<AuthTokens> {
-      return refreshSessionTokens(httpClient, tokenStorage);
+      return refreshSessionTokens(httpClient, tokenStorage, refreshTokenVault);
     },
 
     async getProfile(): Promise<AuthUserProfile> {
@@ -168,7 +186,11 @@ export function createAuthApiAdapter(
           '[AuthApiAdapter] Anonymous session rejected, creating a new one:',
           refreshError
         );
-        const response = await createAnonymousSession(tokenStorage, authStore);
+        const response = await createAnonymousSession(
+          tokenStorage,
+          authStore,
+          refreshTokenVault
+        );
         return response.accessToken;
       }
     }
