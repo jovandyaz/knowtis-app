@@ -4,7 +4,10 @@ import { resolve } from 'node:path';
 import { expect, type Page } from '@playwright/test';
 import { z } from 'zod';
 
-import { SANDBOX_PROBE_TIMEOUT_MS } from '@knowtis/shared-types';
+import {
+  RESOURCE_HINT_RELS,
+  SANDBOX_PROBE_TIMEOUT_MS,
+} from '@knowtis/shared-types';
 
 import {
   artifactFrame,
@@ -123,14 +126,6 @@ const GUARD_SETTLE_MS = SETTLE_MS + SANDBOX_PROBE_TIMEOUT_MS;
 const BENIGN_RENDERS = 8;
 const STUN_GATHERING_MS = 3_000;
 const RESULTS_TIMEOUT_MS = 15_000;
-const RESOURCE_HINT_RELS = [
-  'dns-prefetch',
-  'preconnect',
-  'prefetch',
-  'prerender',
-  'preload',
-  'modulepreload',
-];
 const ISOLATED_APIS = [
   'readCookie',
   'writeCookie',

@@ -1,5 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
+  boolean,
+  char,
   check,
   index,
   integer,
@@ -12,15 +14,19 @@ import {
   timestamp,
   unique,
   uuid,
+  varchar,
 } from 'drizzle-orm/pg-core';
 
 import {
   ARTIFACT_TYPES,
+  HTML_ARTIFACT_MAX_BYTES,
+  MODEL_ID_MAX_LENGTH,
   QUIZ_ATTEMPT_SCOPES,
   type ArtifactType,
   type QuizAttemptScope,
 } from '@knowtis/shared-types';
 
+import { conversations } from './conversations.schema';
 import { notes } from './notes.schema';
 import { users } from './users.schema';
 
@@ -58,6 +64,43 @@ export const artifacts = pgTable(
 
 export type ArtifactRow = typeof artifacts.$inferSelect;
 export type NewArtifactRow = typeof artifacts.$inferInsert;
+
+export const artifactVersions = pgTable(
+  'artifact_versions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    artifactId: uuid('artifact_id')
+      .notNull()
+      .references(() => artifacts.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    html: text('html').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    sha256: char('sha256', { length: 64 }).notNull(),
+    tainted: boolean('tainted').notNull(),
+    model: varchar('model', { length: MODEL_ID_MAX_LENGTH }),
+    conversationId: uuid('conversation_id').references(() => conversations.id, {
+      onDelete: 'set null',
+    }),
+    turnId: uuid('turn_id'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    unique('artifact_versions_artifact_version_unique').on(
+      table.artifactId,
+      table.version
+    ),
+    check('artifact_versions_version_check', sql`${table.version} >= 1`),
+    check(
+      'artifact_versions_size_check',
+      sql`${table.sizeBytes} <= ${sql.raw(String(HTML_ARTIFACT_MAX_BYTES))}`
+    ),
+  ]
+);
+
+export type ArtifactVersionRow = typeof artifactVersions.$inferSelect;
+export type NewArtifactVersionRow = typeof artifactVersions.$inferInsert;
 
 export const flashcardProgress = pgTable(
   'flashcard_progress',

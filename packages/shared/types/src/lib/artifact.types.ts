@@ -5,10 +5,22 @@ export const ARTIFACT_TYPE = {
   QUIZ: 'quiz',
   SUMMARY: 'summary',
   MIND_MAP: 'mind_map',
+  HTML: 'html',
 } as const;
 
 export const ARTIFACT_TYPES = Object.values(ARTIFACT_TYPE);
 export type ArtifactType = (typeof ARTIFACT_TYPES)[number];
+
+export type GeneratedArtifactType = Exclude<
+  ArtifactType,
+  typeof ARTIFACT_TYPE.HTML
+>;
+export const GENERATED_ARTIFACT_TYPES = ARTIFACT_TYPES.filter(
+  (type): type is GeneratedArtifactType => type !== ARTIFACT_TYPE.HTML
+);
+
+export const HTML_ARTIFACT_MAX_BYTES = 24_576;
+export const HTML_ARTIFACT_MAX_VERSIONS = 20;
 
 export const FLASHCARD_DIFFICULTIES = ['easy', 'medium', 'hard'] as const;
 export type FlashcardDifficulty = (typeof FLASHCARD_DIFFICULTIES)[number];
@@ -45,11 +57,16 @@ export interface MindMapContent {
   children: MindMapNode[];
 }
 
+export interface HtmlArtifactContent {
+  currentVersion: number;
+}
+
 export type ArtifactContent =
   | FlashcardContent
   | QuizContent
   | SummaryContent
-  | MindMapContent;
+  | MindMapContent
+  | HtmlArtifactContent;
 
 interface ArtifactBase {
   id: string;
@@ -64,12 +81,38 @@ export type Artifact =
   | (ArtifactBase & { type: 'flashcard_deck'; content: FlashcardContent })
   | (ArtifactBase & { type: 'quiz'; content: QuizContent })
   | (ArtifactBase & { type: 'summary'; content: SummaryContent })
-  | (ArtifactBase & { type: 'mind_map'; content: MindMapContent });
+  | (ArtifactBase & { type: 'mind_map'; content: MindMapContent })
+  | (ArtifactBase & { type: 'html'; content: HtmlArtifactContent });
 
 export type FlashcardArtifact = Extract<Artifact, { type: 'flashcard_deck' }>;
 export type QuizArtifact = Extract<Artifact, { type: 'quiz' }>;
 export type SummaryArtifact = Extract<Artifact, { type: 'summary' }>;
 export type MindMapArtifact = Extract<Artifact, { type: 'mind_map' }>;
+export type HtmlArtifact = Extract<Artifact, { type: 'html' }>;
+
+export interface HtmlArtifactVersionSummary {
+  version: number;
+  sizeBytes: number;
+  tainted: boolean;
+  model: string | null;
+  createdAt: string;
+}
+
+export interface HtmlArtifactVersionPage {
+  items: HtmlArtifactVersionSummary[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+export interface HtmlArtifactVersion extends HtmlArtifactVersionSummary {
+  html: string;
+}
+
+export type SharedHtmlArtifactVersion = Pick<
+  HtmlArtifactVersion,
+  'version' | 'html' | 'tainted'
+>;
 
 /** SM-2 spaced repetition quality ratings (0–5 scale) */
 export const SM2_QUALITY = {
@@ -190,7 +233,8 @@ export type ArtifactWithStudyState =
   | (FlashcardArtifact & { studyState: FlashcardDeckStudyState })
   | (QuizArtifact & { studyState: QuizStudyState | null })
   | (SummaryArtifact & { studyState: null })
-  | (MindMapArtifact & { studyState: null });
+  | (MindMapArtifact & { studyState: null })
+  | (HtmlArtifact & { studyState: null });
 
 export const CARD_SESSION_STATUSES = [
   'pending',

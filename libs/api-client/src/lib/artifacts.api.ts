@@ -1,8 +1,8 @@
 import type {
   Artifact,
-  ArtifactType,
   ArtifactWithStudyState,
   FlashcardProgress,
+  GeneratedArtifactType,
   LatestQuizAttemptResponse,
   QuizAttempt,
   QuizAttemptScope,
@@ -15,7 +15,7 @@ import { httpClient } from './http-client';
 
 export interface GenerateArtifactInput {
   noteId: string;
-  type: ArtifactType;
+  type: GeneratedArtifactType;
 }
 
 export interface ReviewCardInput {

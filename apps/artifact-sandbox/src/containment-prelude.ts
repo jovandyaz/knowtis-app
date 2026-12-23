@@ -1,3 +1,5 @@
+import { RESOURCE_HINT_RELS } from '@knowtis/shared-types';
+
 /** The WebRTC constructors the prelude removes from the window of a scripted render. */
 export const WEBRTC_GLOBALS: readonly string[] = [
   'RTCPeerConnection',
@@ -7,15 +9,6 @@ export const WEBRTC_GLOBALS: readonly string[] = [
   'RTCIceCandidate',
   'RTCRtpSender',
   'RTCRtpReceiver',
-];
-/** The link types that name a resource hint. The child page's loader strips the same set. */
-export const RESOURCE_HINT_RELS: readonly string[] = [
-  'dns-prefetch',
-  'preconnect',
-  'prefetch',
-  'prerender',
-  'preload',
-  'modulepreload',
 ];
 
 interface PreludeConstants {

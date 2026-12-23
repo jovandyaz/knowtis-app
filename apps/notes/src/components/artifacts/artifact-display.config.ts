@@ -1,4 +1,10 @@
-import { BookOpen, BrainCircuit, HelpCircle, Layers } from 'lucide-react';
+import {
+  AppWindow,
+  BookOpen,
+  BrainCircuit,
+  HelpCircle,
+  Layers,
+} from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 import type { ArtifactType } from '@knowtis/shared-types';
@@ -13,4 +19,5 @@ export const ARTIFACT_DISPLAY: Record<ArtifactType, ArtifactDisplayConfig> = {
   quiz: { icon: HelpCircle, labelKey: 'ai.artifacts.types.quiz' },
   summary: { icon: BookOpen, labelKey: 'ai.artifacts.types.summary' },
   mind_map: { icon: BrainCircuit, labelKey: 'ai.artifacts.types.mindMap' },
+  html: { icon: AppWindow, labelKey: 'ai.artifacts.types.html' },
 };

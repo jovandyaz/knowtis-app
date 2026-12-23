@@ -661,7 +661,8 @@
         "flashcards": "Flashcards",
         "quiz": "Quiz",
         "summary": "Resumen",
-        "mindMap": "Mapa mental"
+        "mindMap": "Mapa mental",
+        "html": "Interactivo"
       },
       "back": "Volver",
       "sidebar": {

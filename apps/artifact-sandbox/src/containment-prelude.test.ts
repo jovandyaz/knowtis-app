@@ -1,10 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import {
-  CONTAINMENT_PRELUDE,
-  RESOURCE_HINT_RELS,
-  WEBRTC_GLOBALS,
-} from './containment-prelude';
+import { RESOURCE_HINT_RELS } from '@knowtis/shared-types';
+
+import { CONTAINMENT_PRELUDE, WEBRTC_GLOBALS } from './containment-prelude';
 import { injectFrameRuntime, RUNTIME_PORT_PROPERTY } from './inject-csp';
 
 type ChildWindow = Window & typeof globalThis;

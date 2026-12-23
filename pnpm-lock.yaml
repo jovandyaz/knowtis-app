@@ -696,6 +696,9 @@ importers:
       ipaddr.js:
         specifier: ^2.3.0
         version: 2.3.0
+      parse5:
+        specifier: ^7.3.0
+        version: 7.3.0
       request-filtering-agent:
         specifier: ^3.2.1
         version: 3.2.1

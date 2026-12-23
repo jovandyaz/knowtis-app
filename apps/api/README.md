@@ -54,7 +54,7 @@ apps/api/src/
 ├── config/         # env.config.ts — Zod schema for environment variables
 ├── core/           # Cross-cutting: auth, domain, errors, filters, http,
 │                   # interceptors, pagination, swagger, throttling, validation
-├── database/       # Drizzle schema (27 tables), migrate.ts, baseline, module
+├── database/       # Drizzle schema (32 tables), migrate.ts, baseline, module
 ├── i18n/           # Validation messages (en, es)
 ├── modules/        # Feature modules (below)
 ├── scripts/        # seed-admin.ts, generate-oauth-jwks.ts
@@ -72,7 +72,7 @@ apps/api/src/
 | `admin`         | Service                | User management, AI metrics, admin audit log                                                                                                        |
 | `agent`         | DDD                    | Conversational copilot: tool-use step loop, HITL proposals (Redis), long-term memory. See `modules/agent/README.md`                                 |
 | `ai`            | DDD                    | Editor AI assistant (WebSocket streaming) plus the shared model layer: catalog, per-user preferences, system provider keys, reasoning effort        |
-| `artifacts`     | DDD                    | Flashcards, quizzes, summaries, mind maps; spaced repetition                                                                                        |
+| `artifacts`     | DDD                    | Flashcards, quizzes, summaries, mind maps, versioned HTML artifacts; spaced repetition                                                              |
 | `auth`          | Controllers + services | Register/login/refresh/logout, email verification, password reset. Domain lives in `packages/auth` and `packages/auth-nestjs`; sessions in Postgres |
 | `authorization` | Service                | CASL ability factory over `libs/authorization`                                                                                                      |
 | `collaboration` | Service                | `HocuspocusService`: Hocuspocus on the `/collaboration` upgrade path, auth + persistence extensions, optional Redis extension. No Nest gateway      |
@@ -151,7 +151,7 @@ AI variables are documented in [docs/AI.md → Environment Variables](../../docs
 
 - Global prefix `/api`, URI versioning with default version `1` → every route is `/api/v1/...` (`main.ts`).
 - Swagger UI at `/api/docs` when `NODE_ENV=development`.
-- 25 controllers (`rg @Controller apps/api/src --glob '!*.spec.ts'`): `auth`, `notes`, `tags`, `search`, `ai`, `ai/models`, `ai/keys`, `ai/providers`, `ai/catalog`, `ai/organization`, `agent/memories`, `artifacts`, `notes/shared`, `admin`, `users`, `flags`, `mcp/keys`, `auth/token-exchange`, `oauth/grants`, `oauth/interactions`, `health`.
+- 30 controllers (`rg @Controller apps/api/src --glob '!*.spec.ts'`): `auth`, `notes`, `tags`, `search`, `ai`, `ai/models`, `ai/keys`, `ai/providers`, `ai/catalog`, `ai/organization`, `agent/memories`, `artifacts`, `notes/shared`, `admin`, `users`, `flags`, `mcp/keys`, `auth/token-exchange`, `oauth/grants`, `oauth/interactions`, `health`.
 - Authentication: `Authorization: Bearer <accessToken>`; refresh token in an HttpOnly cookie (`rid` / `rid_bo`, path `/api/v1/auth`). See [docs/AUTH.md](../../docs/AUTH.md).
 - Rate limit: 60 requests per 60 s window, keyed per registered user; anonymous callers are keyed per client IP — `core/throttling/`. The IP is `clientIpOf()` (`core/http/client-ip.ts`): Railway's edge-set `X-Real-IP`, which the edge overwrites on every request, never `X-Forwarded-For`; `req.ip` is only the fallback where no edge stamps the header (local development, private-network callers). The `/oauth` express-rate-limit tiers use the same key. Counters are in-memory per replica and reset on every rollout. `RATE_LIMITING_ENABLED=false` skips every `@nestjs/throttler` route budget for disposable test environments and is refused in production; the `/oauth` tiers and AI budgets are separate.
 - Pagination envelope: `{ items, total, page, limit }`; defaults `page=1`, `limit=25`; ceilings `MAX_PAGE` and `MAX_LIMIT` (100) in `core/pagination/pagination.constants.ts`.
@@ -181,7 +181,7 @@ Payloads and error codes: [docs/AI.md → WebSocket Protocol](../../docs/AI.md#w
 
 ## Database
 
-PostgreSQL 16 with the `vector` extension (`pgvector/pgvector:pg16` in `docker-compose.yml` and CI). Schema: `src/database/schema/` (27 tables); browse with `pnpm db:studio`.
+PostgreSQL 16 with the `vector` extension (`pgvector/pgvector:pg16` in `docker-compose.yml` and CI). Schema: `src/database/schema/` (32 tables); browse with `pnpm db:studio`.
 
 | Command               | Purpose                                                                                            |
 | --------------------- | -------------------------------------------------------------------------------------------------- |

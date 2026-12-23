@@ -1312,6 +1312,18 @@ The `artifacts` module (`apps/api/src/modules/artifacts/`) uses the AI structure
 
 **Pipeline:** `AIGenerationPipeline` orchestrates each generation request: model selection via `AIOrchestrator`, rate limit check, the caller's screen (the note's [injection screening](#prompt-injection-defense) for `POST /artifacts/generate`), structured output call, usage recording. Shared types live in `packages/shared/types/src/lib/artifact.types.ts`.
 
+**HTML artifacts** (`html`) skip this pipeline, and `POST /artifacts/generate` refuses the type: one exists only when a user saves a copilot draft ([ADR 0004](adr/0004-render-model-html-on-a-separate-origin.md)). The client names the draft by `conversationId` and `toolCallId`, and the server reads the HTML, taint and model through the `DraftReader` port, so the caller cannot forge them. Until the draft tool ships, that port finds no draft and every save answers 404.
+
+| Route                                  | Effect                                                               |
+| -------------------------------------- | -------------------------------------------------------------------- |
+| `POST /notes/:noteId/artifacts/html`   | New artifact at version 1, on a note the caller can read             |
+| `POST /artifacts/:id/versions`         | Next version, made current; identical HTML reuses its stored version |
+| `GET /artifacts/:id/versions`          | Paginated version list, no HTML                                      |
+| `GET /artifacts/:id/versions/:version` | One version with its HTML                                            |
+| `PATCH /artifacts/:id`                 | Chooses the current version                                          |
+
+All but the first require owning the artifact. `artifact_versions` keeps the latest 20 versions. `validateHtmlArtifact` lints every save (24 KiB, whole markup, at most 10,000 elements and attributes once parsed, no external URLs, `<base>`, meta refresh, resource hints or WebRTC); the sandbox, not this lint, is the boundary. `GET /notes/shared/:token/artifacts` returns the current version as `current`, and only for HTML artifacts of the note's owner, so a reader cannot place a page on someone else's public link.
+
 **Frontend:** `apps/notes/src/components/artifacts/` contains the sidebar, generators, and viewers (flashcard study with SM-2 spaced repetition, quiz sessions, summary viewer, mind map viewer).
 
 ---

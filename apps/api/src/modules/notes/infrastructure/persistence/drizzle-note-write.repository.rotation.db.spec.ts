@@ -11,6 +11,7 @@ import { notes } from '../../../../database/schema/notes.schema';
 import { DB_AVAILABLE } from '../../../../test-support/database';
 import { GetSharedNoteArtifactsHandler } from '../../../artifacts/application/queries/get-shared-note-artifacts.handler';
 import { DrizzleArtifactRepository } from '../../../artifacts/infrastructure/persistence/drizzle-artifact.repository';
+import { DrizzleHtmlArtifactRepository } from '../../../artifacts/infrastructure/persistence/drizzle-html-artifact.repository';
 import { RotateShareLinkHandler } from '../../application/commands/rotate-share-link.handler';
 import { DrizzleNoteReadRepository } from './drizzle-note-read.repository';
 import { DrizzleNoteWriteRepository } from './drizzle-note-write.repository';
@@ -216,7 +217,8 @@ describe.runIf(DB_AVAILABLE)('Share link rotation PostgreSQL contract', () => {
     const reader = new DrizzleNoteReadRepository(f.db);
     const artifacts = new GetSharedNoteArtifactsHandler(
       reader,
-      new DrizzleArtifactRepository(f.db)
+      new DrizzleArtifactRepository(f.db),
+      new DrizzleHtmlArtifactRepository(f.db)
     );
     const before = await row();
     expect((await artifacts.execute(before.shareToken ?? '')).isOk()).toBe(

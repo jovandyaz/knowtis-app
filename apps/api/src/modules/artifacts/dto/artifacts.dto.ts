@@ -5,20 +5,29 @@ import {
   IsArray,
   IsIn,
   IsInt,
+  IsNotEmpty,
   IsOptional,
+  IsString,
   IsUUID,
   Max,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
 
 import {
-  ARTIFACT_TYPES,
+  GENERATED_ARTIFACT_TYPES,
   QUIZ_ATTEMPT_SCOPES,
-  type ArtifactType,
+  type GeneratedArtifactType,
   type QuizAttemptScope,
 } from '@knowtis/shared-types';
 
+import {
+  DEFAULT_LIMIT,
+  DEFAULT_PAGE,
+  MAX_LIMIT,
+  MAX_PAGE,
+} from '../../../core/pagination/pagination.constants';
 import { IsIanaTimeZone } from './is-iana-time-zone.validator';
 
 export class GenerateArtifactDto {
@@ -27,11 +36,11 @@ export class GenerateArtifactDto {
   noteId!: string;
 
   @ApiProperty({
-    enum: ARTIFACT_TYPES,
+    enum: GENERATED_ARTIFACT_TYPES,
     description: 'Type of artifact to generate',
   })
-  @IsIn(ARTIFACT_TYPES)
-  type!: ArtifactType;
+  @IsIn(GENERATED_ARTIFACT_TYPES)
+  type!: GeneratedArtifactType;
 }
 
 export class ReviewCardDto {
@@ -79,6 +88,65 @@ export class SubmitQuizDto {
   @ValidateNested({ each: true })
   @Type(() => QuizAnswerDto)
   answers!: QuizAnswerDto[];
+}
+
+const TOOL_CALL_ID_MAX_LENGTH = 256;
+const POSTGRES_INTEGER_MAX = 2_147_483_647;
+
+export class SaveHtmlArtifactDto {
+  @ApiProperty({ description: 'Conversation that holds the draft' })
+  @IsUUID()
+  conversationId!: string;
+
+  @ApiProperty({
+    description: 'Tool call that wrote the draft',
+    maxLength: TOOL_CALL_ID_MAX_LENGTH,
+  })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(TOOL_CALL_ID_MAX_LENGTH)
+  toolCallId!: string;
+}
+
+export class HtmlArtifactVersionParamsDto {
+  @IsUUID()
+  id!: string;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(POSTGRES_INTEGER_MAX)
+  version!: number;
+}
+
+export class HtmlArtifactVersionsQueryDto {
+  @ApiPropertyOptional({ minimum: 1, maximum: MAX_PAGE, default: DEFAULT_PAGE })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(MAX_PAGE)
+  @IsOptional()
+  page?: number;
+
+  @ApiPropertyOptional({
+    minimum: 1,
+    maximum: MAX_LIMIT,
+    default: DEFAULT_LIMIT,
+  })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(MAX_LIMIT)
+  @IsOptional()
+  limit?: number;
+}
+
+export class SetCurrentVersionDto {
+  @ApiProperty({ description: 'Version to show', minimum: 1 })
+  @IsInt()
+  @Min(1)
+  @Max(POSTGRES_INTEGER_MAX)
+  currentVersion!: number;
 }
 
 export class ArtifactsQueryDto {

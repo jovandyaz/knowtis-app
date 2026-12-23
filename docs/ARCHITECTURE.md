@@ -60,7 +60,7 @@ Knowtis is a full-stack collaborative notes platform consisting of:
 │  │ PostgreSQL 16        │    │ Redis 7                      │   │
 │  │ (pgvector/pgvector:  │    │ • AI rate limiting (RPM)     │   │
 │  │  pg16, `vector` ext) │    │ • AI response cache          │   │
-│  │ 27 tables, see       │    │ • Agent HITL pending         │   │
+│  │ 32 tables, see       │    │ • Agent HITL pending         │   │
 │  │ apps/api/src/        │    │   proposals                  │   │
 │  │ database/schema/     │    │ • Hocuspocus multi-instance  │   │
 │  │ (users, notes, tags, │    │   sync (extension-redis)     │   │
@@ -345,7 +345,7 @@ The backend is a **modular monolith**. `apps/api/src/modules/` holds 17 modules:
 │                      NestJS Application                     │
 │                                                             │
 │  ┌───────────────────────────────────────────────────────┐  │
-│  │  Controllers — 25 (`rg @Controller apps/api/src`)     │  │
+│  │  Controllers — 30 (`rg @Controller apps/api/src`)     │  │
 │  │  e.g. AuthAccountController, AuthSessionController,   │  │
 │  │  NotesController, TagsController, SearchController,   │  │
 │  │  AIController, ArtifactsController, AdminController,  │  │

@@ -20,19 +20,22 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@knowtis/design-system';
-import type { ArtifactType } from '@knowtis/shared-types';
+import type {
+  ArtifactType,
+  GeneratedArtifactType,
+} from '@knowtis/shared-types';
 
 import { ARTIFACT_DISPLAY } from './artifact-display.config';
 
 interface ArtifactOptionDisplay {
-  type: ArtifactType;
+  type: GeneratedArtifactType;
   icon: React.ElementType;
   label: string;
   description: string;
 }
 
 const GENERATE_OPTION_KEYS: {
-  type: ArtifactType;
+  type: GeneratedArtifactType;
   labelKey: string;
   descKey: string;
 }[] = [
@@ -110,7 +113,7 @@ export function ArtifactGeneratorDialog({
   );
 
   const handleGenerate = useCallback(
-    (type: ArtifactType) => {
+    (type: GeneratedArtifactType) => {
       // Generation runs for seconds, so the dialog is often gone before it
       // settles; per-call mutate callbacks are dropped once that happens.
       void generateArtifact
