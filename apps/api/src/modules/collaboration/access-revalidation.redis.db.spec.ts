@@ -194,7 +194,7 @@ describe.runIf(DB_AVAILABLE && REDIS_AVAILABLE)(
         try {
           const started = performance.now();
           if (mode === 'emitter-killed') {
-            const code = `const postgres = require('postgres'); const sql = postgres(process.env.DATABASE_URL); sql\`delete from note_permissions where note_id = \${process.env.S2_NOTE} and user_id = \${process.env.S2_USER}\`.then(() => process.kill(process.pid, 'SIGKILL'));`;
+            const code = `const { default: postgres } = require('postgres'); const sql = postgres(process.env.DATABASE_URL); sql\`delete from note_permissions where note_id = \${process.env.S2_NOTE} and user_id = \${process.env.S2_USER}\`.then(() => process.kill(process.pid, 'SIGKILL'));`;
             const child = spawn(process.execPath, ['-e', code], {
               env: {
                 ...process.env,

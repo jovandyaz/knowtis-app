@@ -154,7 +154,7 @@
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
     "passport-local": "^1.0.0",
-    "postgres": "^3.4.9",
+    "postgres": "^4.3.0",
     "posthog-js": "^1.375.0",
     "posthog-node": "^5.51.6",
     "radix-ui": "^1.6.7",

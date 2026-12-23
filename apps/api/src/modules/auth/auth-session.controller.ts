@@ -38,6 +38,7 @@ import {
   RefreshTokenDto,
   RegisterDto,
 } from './dto/auth.dto';
+import { JsonContentTypeGuard } from './guards/json-content-type.guard';
 import { DrizzleAnonymousDataMigrationRepository } from './infrastructure/persistence/drizzle-anonymous-data-migration.repository';
 import {
   clearLegacyHostOnlyCookie,
@@ -71,8 +72,9 @@ function identifyNativeClient(
 }
 
 @ApiTags('Authentication')
+@ApiResponse({ status: 415, description: 'Content-Type is not JSON' })
 @Controller('auth')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JsonContentTypeGuard, JwtAuthGuard)
 export class AuthSessionController {
   private readonly logger = new Logger(AuthSessionController.name);
   private readonly secure: boolean;

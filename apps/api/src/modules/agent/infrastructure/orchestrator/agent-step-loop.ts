@@ -7,6 +7,7 @@ import {
 } from '@jovandyaz/llm-router';
 import {
   pruneMessages,
+  type LanguageModelUsage,
   type ModelMessage,
   type TelemetryOptions,
   type ToolSet,
@@ -39,6 +40,7 @@ import {
   costRunsOut,
   nextInputTokens,
   segmentEndAfterToolStep,
+  tokensRunOut,
   type SegmentEnd,
   type SegmentState,
 } from './segment-close';
@@ -65,7 +67,7 @@ import {
   hasCompleteUsage,
   turnUsageEvent,
   type StepUsageAccumulator,
-  type TurnUsageAccumulator,
+  type TurnSpend,
 } from './turn-usage';
 import { WebSourceCollector } from './web-source.collector';
 
@@ -102,13 +104,20 @@ function logRetry(
   });
 }
 
+// Not counted by parts: a call that fails inside its stream still sends the parts
+// that open and close the step, and the SDK never runs the tools it called.
+// Thinking does not count, as the client treats it as ephemeral.
+function safeToRerun(health: StreamHealth): boolean {
+  return health.textDeltas === 0 && health.toolsRan === 0;
+}
+
 function canRetrySilentStep(health: StreamHealth, attempt: number): boolean {
   return health.parts === 0 && attempt + 1 < MAX_STEP_ATTEMPTS;
 }
 
 // A BYOK turn must never bill another key, so a 429/503 gets one more shot on
-// the same key and model instead of failing over. Only before anything reached
-// the client, so nothing streamed is duplicated. No backoff here: the retried
+// the same key and model instead of failing over. Only before any answer
+// text, so nothing the client keeps is duplicated. No backoff here: the retried
 // step re-enters streamText, whose maxRetries backs off exponentially within
 // each call.
 function canRetryTransientStep(
@@ -119,7 +128,7 @@ function canRetryTransientStep(
 ): boolean {
   return (
     byok &&
-    health.parts === 0 &&
+    safeToRerun(health) &&
     attempt + 1 < MAX_STEP_ATTEMPTS &&
     isOverloadedError(cause) &&
     !isAbortError(cause)
@@ -193,6 +202,7 @@ export interface AgentStepLoopParams {
     readonly synthesisReserveMs: number;
     readonly deadlineAt: number;
   };
+  readonly spend: TurnSpend;
   readonly sources: Map<string, AgentSource>;
   readonly proposals: ProposalCollector;
   readonly webSources: WebSourceCollector;
@@ -205,7 +215,8 @@ export interface AgentStepLoopParams {
 export async function* runAgentStepLoop(
   params: AgentStepLoopParams
 ): AsyncGenerator<AgentEvent> {
-  const { input, logger } = params;
+  const { input, logger, spend } = params;
+  const { turnUsage } = spend;
   const { userId } = input.execution.subject;
   const { stallMs } = params.budgets;
   const byok = Boolean(input.byokApiKey);
@@ -239,21 +250,14 @@ export async function* runAgentStepLoop(
   const turn: TurnState = {
     progressed: false,
     textDeltas: 0,
-    stepUsage: { inputTokens: 0, outputTokens: 0 },
+    stepUsage: spend.stepUsage,
     sources: params.sources,
-  };
-  const turnUsage: TurnUsageAccumulator = {
-    inputTokens: 0,
-    outputTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
   };
   let completedSteps = 0;
   let segmentEnd: SegmentEnd | null = null;
   let nextCallInputTokens = 0;
   let synthesisMaxOutputTokens = params.budgets.maxOutputTokens;
   let unreportedLeakTokens = 0;
-  let spentTurnCostUsd = 0;
 
   const segmentStateOn = (
     model: string,
@@ -271,7 +275,7 @@ export async function* runAgentStepLoop(
     now: Date.now(),
     deadlineAt: params.budgets.deadlineAt,
     reserveMs: params.budgets.synthesisReserveMs,
-    spentTurnCostUsd,
+    spentTurnCostUsd: spend.costUsd,
     maxTurnCostUsd: params.budgets.maxTurnCostUsd,
     model,
     pricing: input.pricingFor(model),
@@ -307,7 +311,7 @@ export async function* runAgentStepLoop(
         return undefined;
       }
       const state = segmentStateOn(candidate, completedSteps, 0);
-      if (segmentEnd === null && !costRunsOut(state)) {
+      if (segmentEnd === null && !tokensRunOut(state) && !costRunsOut(state)) {
         return candidate;
       }
       const cap = closingSynthesisCap(state, params.budgets.maxOutputTokens);
@@ -328,6 +332,18 @@ export async function* runAgentStepLoop(
         nextInputTokens: state.nextInputTokens,
         maxTurnTokens: state.maxTurnTokens,
         maxTurnCostUsd: state.maxTurnCostUsd,
+      });
+    }
+  };
+
+  const warnIfUsageIncomplete = (usage: LanguageModelUsage | undefined) => {
+    if (!usage || !hasCompleteUsage(usage)) {
+      logger.warn({
+        event: 'agent.turn.usage_incomplete',
+        userId,
+        model: currentModel,
+        inputTokens: usage?.inputTokens,
+        outputTokens: usage?.outputTokens,
       });
     }
   };
@@ -444,6 +460,17 @@ export async function* runAgentStepLoop(
         }
         case STEP_CALL_KIND.ERRORED: {
           const { cause, fromStream } = result;
+          if (result.usage) {
+            accumulateTurnUsage(turnUsage, result.usage);
+            spend.costUsd += callCostUsd(
+              currentModel,
+              input.pricingFor(currentModel),
+              result.usage
+            );
+          }
+          if (result.usage || result.health.parts > 0) {
+            warnIfUsageIncomplete(result.usage);
+          }
           const keyFailure =
             byokProvider === null
               ? null
@@ -484,7 +511,7 @@ export async function* runAgentStepLoop(
             !isAbortError(cause) &&
             !params.abortSignal.aborted &&
             eligibleForStepFailover(
-              result.health.parts === 0,
+              safeToRerun(result.health),
               completedSteps,
               byok,
               failoverCandidates
@@ -530,16 +557,18 @@ export async function* runAgentStepLoop(
             byokProvider !== null && keyFailure !== null
               ? AIErrors.byokKeyFailed(byokProvider, keyFailure)
               : toError(cause, byok),
-            fromStream
-              ? bestEffortUsage(currentModel, turn.stepUsage)
-              : undefined
+            result.usage
+              ? turnUsageEvent(turnUsage, currentModel)
+              : fromStream || turn.stepUsage.inputTokens > 0
+                ? bestEffortUsage(currentModel, turn.stepUsage)
+                : undefined
           );
           return;
         }
         case STEP_CALL_KIND.LEAKED: {
           if (result.usage) {
             accumulateTurnUsage(turnUsage, result.usage);
-            spentTurnCostUsd += callCostUsd(
+            spend.costUsd += callCostUsd(
               currentModel,
               input.pricingFor(currentModel),
               result.usage
@@ -572,7 +601,7 @@ export async function* runAgentStepLoop(
               nextCallInputTokens + SYNTHESIS_REQUEST_TOKENS;
             unreportedLeakTokens +=
               unreportedInputTokens + synthesisMaxOutputTokens;
-            spentTurnCostUsd += callCostUsd(
+            spend.costUsd += callCostUsd(
               currentModel,
               input.pricingFor(currentModel),
               {
@@ -602,20 +631,12 @@ export async function* runAgentStepLoop(
         }
         case STEP_CALL_KIND.COMPLETED: {
           accumulateTurnUsage(turnUsage, result.usage);
-          spentTurnCostUsd += callCostUsd(
+          spend.costUsd += callCostUsd(
             currentModel,
             input.pricingFor(currentModel),
             result.usage
           );
-          if (!hasCompleteUsage(result.usage)) {
-            logger.warn({
-              event: 'agent.turn.usage_incomplete',
-              userId,
-              model: currentModel,
-              inputTokens: result.usage.inputTokens,
-              outputTokens: result.usage.outputTokens,
-            });
-          }
+          warnIfUsageIncomplete(result.usage);
           const { messages: stepMessages } = await result.response;
           const stepRows = fromResponseMessages(stepMessages);
           yield { type: 'step', messages: stepRows };

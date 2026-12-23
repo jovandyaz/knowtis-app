@@ -17,6 +17,7 @@ import {
 
 import type { EnvConfig } from '../../../../config/env.config';
 import { keyRefusalMiddleware } from './byok-key-failure';
+import { openRouterFinishReasonMiddleware } from './openrouter-finish-reason';
 
 const OPENROUTER_SPECIFICATION_VERSION = 'v4' as const;
 const shimLogger = new Logger('OpenRouterProviderShim');
@@ -178,7 +179,9 @@ export class ProviderRegistryFactory implements OnModuleInit {
     this.assertProviderRoutable(modelId);
     const model = this.registry.languageModel(modelId);
     const provider = providerOf(modelId);
-    return isByokProvider(provider) ? withKeyRefusal(model, provider) : model;
+    return isByokProvider(provider)
+      ? withProviderFixes(model, provider)
+      : model;
   }
 
   /**
@@ -199,7 +202,10 @@ export class ProviderRegistryFactory implements OnModuleInit {
         `Provider '${provider}' does not support a caller-supplied key`
       );
     }
-    return withKeyRefusal(callerKeyedModel(provider, bareId, apiKey), provider);
+    return withProviderFixes(
+      callerKeyedModel(provider, bareId, apiKey),
+      provider
+    );
   }
 
   /** True when this process can route the model: gateway mode accepts any qualified id except 'openrouter:*' (a different catalog); direct mode requires the provider to be enabled and hold a key. */
@@ -351,13 +357,18 @@ export class ProviderRegistryFactory implements OnModuleInit {
   }
 }
 
-function withKeyRefusal(
+function withProviderFixes(
   model: Parameters<typeof wrapLanguageModel>[0]['model'],
   provider: ByokProvider
 ): LanguageModel {
   return wrapLanguageModel({
     model,
-    middleware: keyRefusalMiddleware(provider),
+    middleware: [
+      keyRefusalMiddleware(provider),
+      ...(provider === OPENROUTER_PROVIDER
+        ? [openRouterFinishReasonMiddleware]
+        : []),
+    ],
   });
 }
 

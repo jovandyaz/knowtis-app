@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 
 import { logPostgresNotice } from '../../../../database/postgres-notice';
+import { RECONNECT_BACKOFF_SECONDS } from '../../../../database/reconnect-backoff';
 import * as schema from '../../../../database/schema';
 
 export const ACCESS_DATABASE_CONNECTION = Symbol('ACCESS_DATABASE_CONNECTION');
@@ -23,6 +24,7 @@ export class AccessDatabase implements OnApplicationShutdown {
     this.client = postgres(url.toString(), {
       max: 2,
       connect_timeout: 1,
+      backoff: RECONNECT_BACKOFF_SECONDS,
       idle_timeout: 20,
       target_session_attrs: 'read-write',
       onnotice: logPostgresNotice(this.logger),
