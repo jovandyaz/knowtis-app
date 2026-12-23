@@ -81,6 +81,9 @@ export async function initAuth(): Promise<void> {
   } catch (error) {
     console.warn('[backoffice-auth] session restore failed', error);
     if (classifyRefreshFailure(error) === 'unavailable') {
+      // Another tab may sign in before the next attempt, which must then ask
+      // the cookie whose session this is.
+      tokenStorage.clearTokens();
       throw error;
     }
     authStore.getState().logout();

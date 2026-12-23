@@ -8,7 +8,7 @@ import { USER_ROLE } from '@jovandyaz/auth';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-type Answer = () => Promise<Response>;
+type Answer = (init?: RequestInit) => Promise<Response>;
 
 const ADMIN = {
   id: 'user-b',
@@ -24,6 +24,10 @@ const ERROR_SCREEN = 'Something went wrong';
 
 const answers: Record<string, Answer> = {};
 const requestedPaths: string[] = [];
+
+const originalLocation = window.location;
+const assign = vi.fn();
+const reload = vi.fn();
 
 const status =
   (code: number): Answer =>
@@ -56,14 +60,24 @@ async function expectOnlyTheErrorScreen(): Promise<void> {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks();
   requestedPaths.length = 0;
   localStorage.setItem(AUTH_STORAGE_KEY, STORED_SESSION);
   serverIsUp();
   stubDesktopViewport();
-  vi.stubGlobal('fetch', (url: string) => {
+  vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
     const path = new URL(url).pathname.replace('/api/v1', '');
     requestedPaths.push(path);
-    return (answers[path] ?? status(404))();
+    return (answers[path] ?? status(404))(init);
+  });
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: {
+      href: 'http://localhost/',
+      origin: 'http://localhost',
+      assign,
+      reload,
+    },
   });
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -72,6 +86,10 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: originalLocation,
+  });
   localStorage.clear();
 });
 
@@ -110,6 +128,30 @@ describe('booting with a stored session', () => {
       }
     );
 
+    it('answers 503 once, opens the account another tab signed in to meanwhile', async () => {
+      const other = { ...ADMIN, id: 'user-c', email: 'c@knowtis.app' };
+      answers[endpoint] = status(503);
+      const router = await loadPage(ROUTES.USERS);
+      answers['/auth/refresh'] = async () =>
+        Response.json({ accessToken: 'token-of-c' });
+      answers['/auth/me'] = async (init) => {
+        const { authorization } = Object.fromEntries(
+          new Headers(init?.headers)
+        );
+        const user = authorization === 'Bearer token-of-c' ? other : ADMIN;
+        return Response.json({ user: { ...user, role: USER_ROLE.ADMIN } });
+      };
+      localStorage.setItem(
+        AUTH_STORAGE_KEY,
+        STORED_SESSION.replaceAll(ADMIN.id, other.id)
+      );
+
+      await router.navigate({ to: ROUTES.AUDIT });
+
+      expect(router.state.location.pathname).toBe(ROUTES.AUDIT);
+      expect(localStorage.getItem(AUTH_STORAGE_KEY)).toContain(other.id);
+    });
+
     it('answers 503 once, opens the page on the next attempt', async () => {
       answers[endpoint] = status(503);
       const router = await loadPage(ROUTES.USERS);
@@ -137,9 +179,7 @@ describe('booting with a stored session', () => {
 });
 
 describe('on an admin page', () => {
-  const originalLocation = window.location;
   const LISTED_USER = 'listed@knowtis.app';
-  const assign = vi.fn();
   const logoutRequest = vi.fn(status(200));
 
   function sessionDies(): void {
@@ -159,7 +199,6 @@ describe('on an admin page', () => {
   }
 
   beforeEach(() => {
-    vi.clearAllMocks();
     answers['/auth/logout'] = logoutRequest;
     answers['/admin/users'] = async () =>
       Response.json({
@@ -180,17 +219,6 @@ describe('on an admin page', () => {
         page: 1,
         limit: 20,
       });
-    Object.defineProperty(window, 'location', {
-      configurable: true,
-      value: { href: 'http://localhost/', origin: 'http://localhost', assign },
-    });
-  });
-
-  afterEach(() => {
-    Object.defineProperty(window, 'location', {
-      configurable: true,
-      value: originalLocation,
-    });
   });
 
   const discoveries: [
