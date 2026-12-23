@@ -1,10 +1,14 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 import {
   useAuthApi,
   useAuthStore,
   useTokenStorage,
 } from '../provider/auth-provider';
+import type { TokenStorage } from '../storage/token-storage';
+import type { AuthStoreInstance } from '../store/auth.store';
+import type { AuthState } from '../store/auth.store.types';
+import type { AuthApiAdapter } from '../types';
 
 const DEFAULT_REFRESH_MARGIN_MS = 60_000;
 
@@ -17,6 +21,39 @@ interface UseSessionManagerOptions {
    * treating every failure as terminal.
    */
   isTerminalRefreshFailure?: (error: unknown) => boolean;
+}
+
+function selectRegisteredUserId({
+  isAuthenticated,
+  user,
+}: AuthState): string | null {
+  return isAuthenticated && user && !user.isAnonymous ? user.id : null;
+}
+
+/** A late failure says nothing about the session that replaced this one. */
+async function refreshCurrentSession(
+  api: AuthApiAdapter,
+  store: AuthStoreInstance,
+  tokenStorage: TokenStorage
+): Promise<void> {
+  const token = tokenStorage.getAccessToken();
+  const userId = selectRegisteredUserId(store.getState());
+  let userChanged = false;
+  const unsubscribe = store.subscribe((state) => {
+    userChanged ||= selectRegisteredUserId(state) !== userId;
+  });
+
+  try {
+    await api.refreshToken();
+  } catch (error) {
+    const latestToken = tokenStorage.getAccessToken();
+    const receivedNewToken = latestToken !== null && latestToken !== token;
+    if (!userChanged && !receivedNewToken) {
+      throw error;
+    }
+  } finally {
+    unsubscribe();
+  }
 }
 
 /**
@@ -33,6 +70,7 @@ export function useSessionManager(
     refreshMarginMs = DEFAULT_REFRESH_MARGIN_MS,
     isTerminalRefreshFailure = () => true,
   } = options;
+  const registeredUserId = store(selectRegisteredUserId);
 
   const refreshMarginRef = useRef(refreshMarginMs);
   const isTerminalRef = useRef(isTerminalRefreshFailure);
@@ -78,11 +116,16 @@ export function useSessionManager(
 
     let cancelled = false;
 
-    apiRef.current
-      .refreshToken()
+    refreshCurrentSession(
+      apiRef.current,
+      storeRef.current,
+      tokenStorageRef.current
+    )
       .then(() => {
-        if (!cancelled) {
-          storeRef.current.getState().setLoading(false);
+        // A store write persists the whole state, so a needless one could
+        // overwrite the login another tab stored meanwhile.
+        if (!cancelled && storeRef.current.getState().isLoading) {
+          setLoading(false);
         }
       })
       .catch((error: unknown) => {
@@ -101,9 +144,17 @@ export function useSessionManager(
     };
   }, []);
 
+  const refreshOrLogout = useCallback((): void => {
+    refreshCurrentSession(api, store, tokenStorage).catch((error: unknown) => {
+      if (isTerminalRef.current(error)) {
+        store.getState().logout();
+      }
+    });
+  }, [api, store, tokenStorage]);
+
   // --- Proactive refresh timer ---
   useEffect(() => {
-    if (store.getState().user?.isAnonymous) {
+    if (!registeredUserId) {
       return;
     }
 
@@ -118,13 +169,7 @@ export function useSessionManager(
         0
       );
 
-      return setTimeout(() => {
-        api.refreshToken().catch((error: unknown) => {
-          if (isTerminalRef.current(error)) {
-            store.getState().logout();
-          }
-        });
-      }, delay);
+      return setTimeout(refreshOrLogout, delay);
     }
 
     let timerId = scheduleRefresh();
@@ -142,19 +187,16 @@ export function useSessionManager(
       }
       unsubscribe();
     };
-  }, [api, tokenStorage, store]);
+  }, [registeredUserId, refreshOrLogout, tokenStorage]);
 
   // --- Visibility change handler ---
   useEffect(() => {
-    if (store.getState().user?.isAnonymous) {
+    if (!registeredUserId) {
       return;
     }
 
     function handleVisibilityChange(): void {
       if (document.visibilityState !== 'visible') {
-        return;
-      }
-      if (!store.getState().isAuthenticated) {
         return;
       }
 
@@ -164,11 +206,7 @@ export function useSessionManager(
         expiresAt !== null && expiresAt - Date.now() < refreshMarginRef.current;
 
       if (tokenMissing || tokenExpiringSoon) {
-        api.refreshToken().catch((error: unknown) => {
-          if (isTerminalRef.current(error)) {
-            store.getState().logout();
-          }
-        });
+        refreshOrLogout();
       }
     }
 
@@ -176,5 +214,5 @@ export function useSessionManager(
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [api, store, tokenStorage]);
+  }, [registeredUserId, refreshOrLogout, tokenStorage]);
 }

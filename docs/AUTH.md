@@ -302,7 +302,7 @@ Frontend (`apps/notes`):
 ```
 <AuthProvider api={adapter} tokenStorage store>   apps/notes/src/providers/AppProviders.tsx
   adapter = auth-api-adapter.ts → IHttpClient (@knowtis/api-client) → REST API
-  useSessionManager()            bootstrap refresh, pre-expiry refresh, visibility resume
+  useSessionManager()            bootstrap refresh; pre-expiry refresh and visibility resume while an account is signed in
   Components → useLogin(), useAuth(), ...
   HttpClient handles 401 → refresh callback → retry (transparent)
 ```

@@ -285,4 +285,252 @@ describe('useSessionManager', () => {
       expect(store.getState().isAuthenticated).toBe(true);
     });
   });
+
+  describe('when the user changes after mount', () => {
+    const TOKEN_TTL_MS = 900_000;
+    const guest: AuthUserProfile = {
+      id: 'anon-1',
+      email: '',
+      name: 'Anonymous',
+      avatarUrl: null,
+      isAnonymous: true,
+    };
+    const accountA: AuthUserProfile = {
+      id: 'user-a',
+      email: 'a@b.com',
+      name: 'A',
+      avatarUrl: null,
+    };
+    const accountB: AuthUserProfile = {
+      id: 'user-b',
+      email: 'b@b.com',
+      name: 'B',
+      avatarUrl: null,
+    };
+
+    type Session = ReturnType<typeof setup>;
+
+    function signIn(
+      { tokenStorage, store }: Session,
+      user: AuthUserProfile
+    ): void {
+      act(() => {
+        tokenStorage.setAccessToken(
+          createJwt(Math.floor((Date.now() + TOKEN_TTL_MS) / 1000))
+        );
+        store.getState().setUser(user);
+      });
+    }
+
+    function signOut({ store }: Session): void {
+      act(() => store.getState().logout());
+    }
+
+    function mountSignedInAs(
+      user: AuthUserProfile,
+      apiOverrides: Partial<AuthApiAdapter> = {}
+    ): Session {
+      const session = setup(apiOverrides);
+      signIn(session, user);
+      renderHook(() => useSessionManager(), { wrapper: session.wrapper });
+      return session;
+    }
+
+    async function advance(ms: number): Promise<void> {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    }
+
+    async function resumeTab(): Promise<void> {
+      Object.defineProperty(document, 'visibilityState', {
+        value: 'visible',
+        writable: true,
+        configurable: true,
+      });
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    }
+
+    function deferredRefresh() {
+      const { promise, reject } =
+        Promise.withResolvers<
+          Awaited<ReturnType<AuthApiAdapter['refreshToken']>>
+        >();
+      return {
+        refreshToken: vi.fn(() => promise),
+        fail: () =>
+          act(async () => {
+            reject(new Error('refresh token revoked'));
+          }),
+      };
+    }
+
+    it('refreshes before exp once a guest signs in', async () => {
+      const session = mountSignedInAs(guest);
+
+      signIn(session, accountA);
+      await advance(TOKEN_TTL_MS - 65_000);
+      expect(session.api.refreshToken).not.toHaveBeenCalled();
+      await advance(10_000);
+
+      expect(session.api.refreshToken).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes before exp once a signed-out visitor signs in', async () => {
+      const session = setup();
+      renderHook(() => useSessionManager(), { wrapper: session.wrapper });
+
+      signIn(session, accountA);
+      await advance(TOKEN_TTL_MS - 55_000);
+
+      expect(session.api.refreshToken).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes on resume once a guest signs in', async () => {
+      const session = mountSignedInAs(guest);
+
+      signIn(session, accountA);
+      session.tokenStorage.clearTokens();
+      await resumeTab();
+
+      expect(session.api.refreshToken).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a guest that replaces the account alone', async () => {
+      const session = mountSignedInAs(accountA);
+
+      signOut(session);
+      signIn(session, guest);
+      await advance(TOKEN_TTL_MS + 1_000);
+      await resumeTab();
+
+      expect(session.api.refreshToken).not.toHaveBeenCalled();
+      expect(session.store.getState().user).toEqual(guest);
+    });
+
+    it('stops refreshing once the account signs out', async () => {
+      const session = mountSignedInAs(accountA);
+
+      signOut(session);
+      await advance(TOKEN_TTL_MS);
+      await resumeTab();
+
+      expect(session.api.refreshToken).not.toHaveBeenCalled();
+    });
+
+    it('follows the token of the account it switched to', async () => {
+      const session = mountSignedInAs(accountA);
+
+      await advance(TOKEN_TTL_MS / 2);
+      signIn(session, accountB);
+      await advance(TOKEN_TTL_MS / 2);
+      expect(session.api.refreshToken).not.toHaveBeenCalled();
+      await advance(TOKEN_TTL_MS / 2);
+
+      expect(session.api.refreshToken).toHaveBeenCalledTimes(1);
+    });
+
+    const inFlightRefreshes: [string, (session: Session) => Promise<void>][] = [
+      [
+        'bootstrap',
+        async ({ store, wrapper }) => {
+          store.getState().setUser(accountA);
+          renderHook(() => useSessionManager(), { wrapper });
+        },
+      ],
+      [
+        'proactive',
+        async (session) => {
+          signIn(session, accountA);
+          renderHook(() => useSessionManager(), { wrapper: session.wrapper });
+          await advance(TOKEN_TTL_MS - 55_000);
+        },
+      ],
+      [
+        'resume',
+        async (session) => {
+          signIn(session, accountA);
+          renderHook(() => useSessionManager(), { wrapper: session.wrapper });
+          session.tokenStorage.clearTokens();
+          await resumeTab();
+        },
+      ],
+    ];
+
+    describe.each(inFlightRefreshes)(
+      'with a %s refresh in flight',
+      (_path, startRefresh) => {
+        it.each([
+          ['another account', accountB],
+          ['a guest', guest],
+          ['a new session of the same account', accountA],
+        ])('keeps %s signed in when it fails', async (_next, nextUser) => {
+          const { refreshToken, fail } = deferredRefresh();
+          const session = setup({ refreshToken });
+          await startRefresh(session);
+          expect(refreshToken).toHaveBeenCalledTimes(1);
+
+          signOut(session);
+          signIn(session, nextUser);
+          await fail();
+
+          expect(session.store.getState().user).toEqual(nextUser);
+          expect(session.tokenStorage.hasTokens()).toBe(true);
+        });
+
+        it('keeps the account signed in when it signed in again without a sign-out', async () => {
+          const { refreshToken, fail } = deferredRefresh();
+          const session = setup({ refreshToken });
+          await startRefresh(session);
+
+          signIn(session, accountA);
+          await fail();
+
+          expect(session.store.getState().user).toEqual(accountA);
+          expect(session.tokenStorage.hasTokens()).toBe(true);
+        });
+
+        it('signs the account out when its token was only cleared meanwhile', async () => {
+          const { refreshToken, fail } = deferredRefresh();
+          const session = setup({ refreshToken });
+          await startRefresh(session);
+
+          act(() => session.tokenStorage.clearTokens());
+          await fail();
+
+          expect(session.store.getState().user).toBeNull();
+        });
+
+        it('does not overwrite the login another tab stored after the sign-out', async () => {
+          const { refreshToken, fail } = deferredRefresh();
+          const session = setup({ refreshToken });
+          await startRefresh(session);
+
+          signOut(session);
+          const storageKey = session.store.persist.getOptions().name as string;
+          localStorage.setItem(storageKey, 'login from another tab');
+          await fail();
+
+          expect(localStorage.getItem(storageKey)).toBe(
+            'login from another tab'
+          );
+        });
+
+        it('signs the account out when it fails after a profile sync', async () => {
+          const { refreshToken, fail } = deferredRefresh();
+          const session = setup({ refreshToken });
+          await startRefresh(session);
+
+          act(() =>
+            session.store.getState().setUser({ ...accountA, name: 'Renamed' })
+          );
+          await fail();
+
+          expect(session.store.getState().user).toBeNull();
+        });
+      }
+    );
+  });
 });

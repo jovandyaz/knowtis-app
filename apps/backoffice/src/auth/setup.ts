@@ -12,6 +12,8 @@ import { safeLocalStorage } from '@knowtis/shared-util';
 import { createBackofficeAuthApi } from './auth-api-adapter';
 import { AUTH_STORAGE_KEY } from './constants';
 
+const SERVER_LOGOUT_TIMEOUT_MS = 5_000;
+
 export const tokenStorage = createTokenStorage();
 
 export const authStore = createAuthStore({
@@ -24,9 +26,18 @@ httpClient.setTokenProvider(tokenStorage);
 
 export const authApi = createBackofficeAuthApi({ httpClient, tokenStorage });
 
+function serverLogoutTimeout(): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    setTimeout(
+      () => reject(new Error('the server did not answer in time')),
+      SERVER_LOGOUT_TIMEOUT_MS
+    );
+  });
+}
+
 export async function performLogout(): Promise<void> {
   try {
-    await authApi.logout();
+    await Promise.race([authApi.logout(), serverLogoutTimeout()]);
   } catch (error) {
     console.warn('[backoffice-auth] server logout failed', error);
   }
@@ -34,9 +45,12 @@ export async function performLogout(): Promise<void> {
   window.location.assign(ROUTES.LOGIN);
 }
 
+// A suspended tab hears of the logout late, maybe after the next login and
+// before it can read that login from storage. Only a reload is safe then: the
+// server call would revoke the new session, and a store write would erase it.
 createCrossTabSync({
   storageKey: AUTH_STORAGE_KEY,
-  onLogoutDetected: () => void performLogout(),
+  onLogoutDetected: () => window.location.reload(),
 });
 
 httpClient.setRefreshTokenCallback(async () => {
@@ -77,6 +91,12 @@ export async function initAuth(): Promise<void> {
     await syncUserProfile();
   } catch (error) {
     console.warn('[backoffice-auth] session restore failed', error);
+    if (classifyRefreshFailure(error) === 'unavailable') {
+      // Another tab may sign in before the next attempt, which must then ask
+      // the cookie whose session this is.
+      tokenStorage.clearTokens();
+      throw error;
+    }
     authStore.getState().logout();
   }
 }
@@ -84,6 +104,9 @@ export async function initAuth(): Promise<void> {
 let initAuthPromise: Promise<void> | null = null;
 
 export function initAuthOnce(): Promise<void> {
-  initAuthPromise ??= initAuth();
+  initAuthPromise ??= initAuth().catch((error: unknown) => {
+    initAuthPromise = null;
+    throw error;
+  });
   return initAuthPromise;
 }
