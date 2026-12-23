@@ -3,12 +3,8 @@ import { useTranslation } from 'react-i18next';
 
 import { useNavigate } from '@tanstack/react-router';
 
-import {
-  authStore,
-  performSessionLogout,
-  refreshAccessToken,
-  tokenStorage,
-} from '@/auth';
+import { performSessionLogout } from '@/auth/perform-session-logout';
+import { authApi, authStore, refreshAccessToken } from '@/auth/setup';
 import {
   getCollaborationServerUrl,
   isWebSocketEnabled,
@@ -370,9 +366,9 @@ export function CollaborativeEditor({
   const handleSessionExpired = useCallback(() => {
     // Logging out an account-less visitor looks wrong, but the dead token is
     // reused until cleared, and a share link has no login to fall back to.
-    performSessionLogout({
+    void performSessionLogout({
+      authApi,
       authStore,
-      tokenStorage,
       ...(shareToken
         ? {}
         : {

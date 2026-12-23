@@ -78,6 +78,10 @@ export function useRegister(): UseMutationResult<
   });
 }
 
+/** Signs out of the UI before the adapter's `logout` waits for the server, and
+ *  runs it offline too, since it also forgets the session of this device. The
+ *  signed-out UI may unmount the caller, so what follows belongs on the promise
+ *  of `mutateAsync`: the callbacks of `mutate` would be dropped. */
 export function useLogout(): UseMutationResult<void, Error, void> {
   const api = useAuthApi();
   const store = useAuthStore();
@@ -85,12 +89,13 @@ export function useLogout(): UseMutationResult<void, Error, void> {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: () => api.logout(),
-    onSuccess: () => {
+    onMutate: () => {
       queryClient.cancelQueries();
       logout();
       queryClient.clear();
     },
+    mutationFn: () => api.logout(),
+    networkMode: 'always',
   });
 }
 

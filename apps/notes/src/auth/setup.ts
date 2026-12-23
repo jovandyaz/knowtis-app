@@ -49,10 +49,7 @@ function configureNativeClient(): RefreshTokenVault | undefined {
     return undefined;
   }
   httpClient.setDefaultHeaders({ 'Knowtis-Client': 'ios' });
-  return purgeVaultOnFirstLaunch(
-    createKeychainRefreshTokenVault(),
-    localStorage
-  );
+  return purgeVaultOnFirstLaunch(createKeychainRefreshTokenVault());
 }
 
 const refreshTokenVault = configureNativeClient();
@@ -62,6 +59,7 @@ export const authApi = createAuthApiAdapter({
   tokenStorage,
   authStore,
   refreshTokenVault,
+  onSessionLost: handleSessionExpired,
 });
 
 const initAnonymousSessionWithVault: InitAuthDeps['initAnonymousSession'] = (
@@ -75,15 +73,28 @@ const initAnonymousSessionWithVault: InitAuthDeps['initAnonymousSession'] = (
   );
 
 function handleSessionExpired(): void {
-  performSessionLogout({
+  void performSessionLogout({
+    authApi,
     authStore,
-    tokenStorage,
     redirect: redirectToLoginWithReload,
   });
 }
 
-// `@/lib/query-client` imports this module through `@/auth`, so the query
-// client is loaded lazily to avoid an import cycle.
+// The sync also reports a tab that opens the app for the first time, because the
+// empty state it persists looks like a logout, so a guest stays. A suspended tab
+// hears of a logout when it wakes up, maybe after the next login and before it
+// can read that login from storage, so it writes nothing. A prompt can keep the
+// page open, as in a study session, so the token goes before the navigation.
+function handleLogoutInAnotherTab(): void {
+  const { user } = authStore.getState();
+  if (user && !user.isAnonymous) {
+    tokenStorage.clearTokens();
+    redirectToLoginWithReload();
+  }
+}
+
+// `@/lib/query-client` imports this module, so the query client is loaded
+// lazily to avoid an import cycle.
 function invalidateProfileQuery(): void {
   void import('@/lib/query-client').then(({ queryClient }) =>
     queryClient.invalidateQueries({ queryKey: authQueryKeys.profile() })
@@ -92,7 +103,7 @@ function invalidateProfileQuery(): void {
 
 createCrossTabSync({
   storageKey: AUTH_STORAGE_KEY,
-  onLogoutDetected: handleSessionExpired,
+  onLogoutDetected: handleLogoutInAnotherTab,
   onVerifiedUserDetected: (verified) => {
     syncVerifiedUserFromOtherTab(verified, {
       user: authStore.getState().user,
@@ -100,8 +111,6 @@ createCrossTabSync({
     });
   },
 });
-
-export { performSessionLogout } from './perform-session-logout';
 
 /** Restores the session or creates an anonymous one. Throws SessionExpiredError
  *  only when the refresh credential is rejected; a server or network failure

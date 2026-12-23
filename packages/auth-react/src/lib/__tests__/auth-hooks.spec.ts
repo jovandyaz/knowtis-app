@@ -1,11 +1,16 @@
 import { createElement, type ReactNode } from 'react';
 
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query';
 
 import { renderHook, waitFor } from '@testing-library/react';
 
 import {
   authQueryKeys,
+  useLogout,
   useVerifyEmail,
   useVerifyEmailCode,
 } from '../hooks/auth.hooks';
@@ -60,8 +65,44 @@ function setup(api: AuthApiAdapter) {
       }),
     });
 
-  return { queryClient, wrapper };
+  return { queryClient, store, wrapper };
 }
+
+describe('useLogout', () => {
+  afterEach(() => onlineManager.setOnline(true));
+
+  it('signs out before it asks the server, which may never answer', async () => {
+    let userAtLogout: AuthUserProfile | null | undefined;
+    const api = createMockApi({
+      logout: vi.fn(() => {
+        userAtLogout = store.getState().user;
+        return new Promise<void>(() => undefined);
+      }),
+    });
+    const { queryClient, store, wrapper } = setup(api);
+    store.getState().setUser(UNVERIFIED_PROFILE);
+    queryClient.setQueryData(['notes'], ['private']);
+
+    const { result } = renderHook(() => useLogout(), { wrapper });
+    result.current.mutate();
+
+    await waitFor(() => expect(api.logout).toHaveBeenCalledOnce());
+    expect(userAtLogout).toBeNull();
+    expect(store.getState().isAuthenticated).toBe(false);
+    expect(queryClient.getQueryData(['notes'])).toBeUndefined();
+  });
+
+  it('ends the session of a device that is offline', async () => {
+    onlineManager.setOnline(false);
+    const api = createMockApi({ logout: vi.fn().mockResolvedValue(undefined) });
+    const { wrapper } = setup(api);
+
+    const { result } = renderHook(() => useLogout(), { wrapper });
+    await result.current.mutateAsync();
+
+    expect(api.logout).toHaveBeenCalledOnce();
+  });
+});
 
 describe('useVerifyEmailCode', () => {
   it('submits the code through the auth API adapter', async () => {

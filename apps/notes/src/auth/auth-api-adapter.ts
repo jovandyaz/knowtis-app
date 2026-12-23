@@ -4,46 +4,49 @@ import type {
   LoginInput,
   RegisterInput,
 } from '@jovandyaz/auth';
-import type {
-  AuthApiAdapter,
-  AuthStoreInstance,
-  AuthUserProfile,
-  TokenStorage,
+import {
+  parseTokenSubject,
+  type AuthApiAdapter,
+  type AuthUserProfile,
 } from '@jovandyaz/auth-react';
 
 import {
   classifyRefreshFailure,
+  markSessionOwnerChange,
   refreshSessionTokens,
-  writeRefreshToken,
-  type IHttpClient,
-  type RefreshTokenVault,
+  replaceSession,
+  requestSignOut,
+  rotateSessionTokens,
+  settleSignOut,
+  withSameSessionOwner,
+  withSessionLock,
+  type SessionRequest,
 } from '@knowtis/api-client';
 
 import {
   clearAnonymousSession,
-  createAnonymousSession,
   getAnonymousUserId,
-} from './anonymous-session';
+} from './anonymous-identity';
+import { createAnonymousSession } from './anonymous-session';
+import {
+  followTokenOwner,
+  watchOtherTabs,
+  yieldToOtherTab,
+  type SessionContext,
+} from './session-owner';
 
-interface CreateAuthApiAdapterDeps {
-  httpClient: IHttpClient;
-  tokenStorage: TokenStorage;
-  authStore: AuthStoreInstance;
-  refreshTokenVault?: RefreshTokenVault | undefined;
-  onSessionLost?: () => void;
+interface CreateAuthApiAdapterDeps extends SessionContext {
+  /** The API refused the session of a registered user. The callback must sign
+   *  them out, because the adapter does not. */
+  onSessionLost: () => void;
 }
 
-const DEFAULT_LOGIN_PATH = '/login';
-
-function defaultOnSessionLost(): void {
-  if (typeof window === 'undefined') {
-    return;
-  }
-  if (window.location.pathname.startsWith(DEFAULT_LOGIN_PATH)) {
-    return;
-  }
-  window.location.href = DEFAULT_LOGIN_PATH;
+interface MigrationFields {
+  anonymousUserId: string;
+  anonymousToken: string;
 }
+
+const REVOKE_TIMEOUT_MS = 10_000;
 
 export function createAuthApiAdapter(
   deps: CreateAuthApiAdapterDeps
@@ -53,76 +56,194 @@ export function createAuthApiAdapter(
     tokenStorage,
     authStore,
     refreshTokenVault,
-    onSessionLost = defaultOnSessionLost,
+    onSessionLost,
   } = deps;
+  let inflightLogout: Promise<void> | null = null;
 
-  function anonymousMigrationFields(): {
-    anonymousUserId: string;
-    anonymousToken: string;
-  } | null {
-    const anonymousUserId = getAnonymousUserId();
-    const anonymousToken = authStore.getState().user?.isAnonymous
-      ? tokenStorage.getAccessToken()
-      : null;
-    if (!anonymousUserId || !anonymousToken) {
+  /** Resolves null when the API refuses the stored session. Any other failure
+   *  happened before the credentials were sent, so it must not look like the
+   *  answer to them. */
+  async function refreshStoredSession(
+    request: SessionRequest
+  ): Promise<string | null> {
+    try {
+      const tokens = await rotateSessionTokens(
+        httpClient,
+        tokenStorage,
+        request,
+        refreshTokenVault,
+        followTokenOwner(deps)
+      );
+      return tokens.accessToken;
+    } catch (cause) {
+      if (classifyRefreshFailure(cause) === 'unavailable') {
+        throw new Error('The stored session could not be checked', { cause });
+      }
       return null;
     }
-    return { anonymousUserId, anonymousToken };
   }
 
-  async function startSession(response: AuthResponse): Promise<void> {
-    if (refreshTokenVault) {
-      await writeRefreshToken(refreshTokenVault, response.tokens.refreshToken);
+  /** The guest's notes move only with a token that proves whose they are. A
+   *  session that opened without one would replace the guest's credential and
+   *  lose them, so a refresh that cannot be judged fails the login. */
+  async function anonymousMigrationFields(
+    request: SessionRequest
+  ): Promise<MigrationFields | null> {
+    const { user } = authStore.getState();
+    if (user && !user.isAnonymous) {
+      return null;
     }
-    clearAnonymousSession();
-    tokenStorage.setAccessToken(response.tokens.accessToken);
+    if (!user && !refreshTokenVault && !getAnonymousUserId()) {
+      return null;
+    }
+    const anonymousToken =
+      tokenStorage.getAccessToken() ?? (await refreshStoredSession(request));
+    const guest = authStore.getState().user;
+    if (!anonymousToken || !guest?.isAnonymous) {
+      return null;
+    }
+    return {
+      anonymousUserId: parseTokenSubject(anonymousToken) ?? guest.id,
+      anonymousToken,
+    };
   }
 
-  async function logoutBody(): Promise<{ refreshToken?: string }> {
-    const refreshToken = await refreshTokenVault?.read();
-    return refreshToken ? { refreshToken } : {};
+  /** Persists the user before the lock is free, so a tab that waited for it can
+   *  see whose cookie the browser holds. */
+  function openSession(
+    path: '/auth/login' | '/auth/register',
+    input: LoginInput | RegisterInput
+  ): Promise<AuthResponse> {
+    return withSessionLock(async (request) => {
+      const guest = await anonymousMigrationFields(request);
+      const response = await httpClient.post<AuthResponse>(
+        path,
+        { ...input, ...guest },
+        request
+      );
+      await replaceSession(response.tokens, tokenStorage, refreshTokenVault);
+      clearAnonymousSession();
+      authStore.getState().handleAuthSuccess(response);
+      return response;
+    });
+  }
+
+  async function readTokenToRevoke(): Promise<string | null> {
+    try {
+      return (await refreshTokenVault?.read()) ?? null;
+    } catch (error) {
+      console.warn('[AuthApiAdapter] Token to revoke not readable:', error);
+      return null;
+    }
+  }
+
+  async function forgetStoredToken(): Promise<boolean> {
+    try {
+      await refreshTokenVault?.clear();
+      return true;
+    } catch (error) {
+      console.warn('[AuthApiAdapter] Token left in the vault:', error);
+      return false;
+    }
+  }
+
+  /** Sent without `keepalive`: Chromium and WebKit do not abort such a request,
+   *  and an answer that came after the abort or the page would clear the cookie
+   *  of the next session. */
+  async function revoke(refreshToken: string | null): Promise<boolean> {
+    try {
+      await httpClient.post(
+        '/auth/logout',
+        refreshToken ? { refreshToken } : {},
+        {
+          skipAuth: true,
+          signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+        }
+      );
+      return true;
+    } catch (error) {
+      console.warn(
+        '[AuthApiAdapter] Server logout call failed (ignored):',
+        error
+      );
+      return false;
+    }
+  }
+
+  /** The sign-out stays requested until this device cannot use the session: the
+   *  phone deleted its token or can no longer read it, or the server cleared the
+   *  cookie. */
+  async function endSession(): Promise<void> {
+    const refreshToken = await readTokenToRevoke();
+    tokenStorage.clearTokens();
+    const isForgotten = await forgetStoredToken();
+    markSessionOwnerChange();
+    const isRevoked = await revoke(refreshToken);
+    if (refreshTokenVault ? isForgotten : isRevoked) {
+      settleSignOut();
+    }
+  }
+
+  /** Never rejects. Resolves once the server answered the revoke, or gave no
+   *  answer in the 10 seconds after it was sent. Only then may the page unload,
+   *  because that cuts the request and could leave the session open on the
+   *  server. No revoke is sent when the session changed hands while the logout
+   *  waited for its turn. */
+  function logout(): Promise<void> {
+    inflightLogout ??= leaveSession().finally(() => {
+      inflightLogout = null;
+    });
+    return inflightLogout;
+  }
+
+  async function leaveSession(): Promise<void> {
+    requestSignOut();
+    const isTakenByAnotherTab = watchOtherTabs();
+    try {
+      await withSameSessionOwner(async () => {
+        if (!isTakenByAnotherTab()) {
+          await endSession();
+        }
+      });
+    } catch (error) {
+      console.warn('[AuthApiAdapter] No session ended:', error);
+    }
+  }
+
+  async function replaceRefusedGuest(): Promise<string> {
+    const isTakenByAnotherTab = watchOtherTabs();
+    const response = await withSameSessionOwner((request) => {
+      if (isTakenByAnotherTab()) {
+        yieldToOtherTab(true);
+      }
+      return createAnonymousSession(
+        tokenStorage,
+        authStore,
+        request,
+        refreshTokenVault
+      );
+    });
+    return response.accessToken;
   }
 
   const adapter: AuthApiAdapter = {
-    async login(input: LoginInput): Promise<AuthResponse> {
-      const response = await httpClient.post<AuthResponse>(
-        '/auth/login',
-        { ...input, ...anonymousMigrationFields() },
-        { skipAuth: true }
-      );
-
-      await startSession(response);
-
-      return response;
+    login(input: LoginInput): Promise<AuthResponse> {
+      return openSession('/auth/login', input);
     },
 
-    async register(input: RegisterInput): Promise<AuthResponse> {
-      const response = await httpClient.post<AuthResponse>(
-        '/auth/register',
-        { ...input, ...anonymousMigrationFields() },
-        { skipAuth: true }
-      );
-
-      await startSession(response);
-
-      return response;
+    register(input: RegisterInput): Promise<AuthResponse> {
+      return openSession('/auth/register', input);
     },
 
-    async logout(): Promise<void> {
-      try {
-        await httpClient.post('/auth/logout', await logoutBody());
-      } catch (error) {
-        console.warn(
-          '[AuthApiAdapter] Server logout call failed (ignored):',
-          error
-        );
-      }
-      tokenStorage.clearTokens();
-      await refreshTokenVault?.clear();
-    },
+    logout,
 
     async refreshToken(): Promise<AuthTokens> {
-      return refreshSessionTokens(httpClient, tokenStorage, refreshTokenVault);
+      return refreshSessionTokens(
+        httpClient,
+        tokenStorage,
+        refreshTokenVault,
+        followTokenOwner(deps)
+      );
     },
 
     async getProfile(): Promise<AuthUserProfile> {
@@ -186,12 +307,7 @@ export function createAuthApiAdapter(
           '[AuthApiAdapter] Anonymous session rejected, creating a new one:',
           refreshError
         );
-        const response = await createAnonymousSession(
-          tokenStorage,
-          authStore,
-          refreshTokenVault
-        );
-        return response.accessToken;
+        return replaceRefusedGuest();
       }
     }
 
@@ -202,20 +318,8 @@ export function createAuthApiAdapter(
       if (classifyRefreshFailure(error) === 'unavailable') {
         throw error;
       }
-      console.warn(
-        '[AuthApiAdapter] Refresh credential rejected, logging out:',
-        error
-      );
-      void adapter.logout();
-      authStore.getState().logout();
-      try {
-        onSessionLost();
-      } catch (sessionLostError) {
-        console.warn(
-          '[AuthApiAdapter] onSessionLost callback failed:',
-          sessionLostError
-        );
-      }
+      console.warn('[AuthApiAdapter] Refresh credential rejected:', error);
+      onSessionLost();
       return null;
     }
   });

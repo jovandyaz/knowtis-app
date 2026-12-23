@@ -280,7 +280,7 @@ export class HttpClient implements IHttpClient {
         return {} as T;
       }
 
-      return response.json();
+      return await response.json();
     } catch (error) {
       if (error instanceof ApiClientError) {
         throw error;

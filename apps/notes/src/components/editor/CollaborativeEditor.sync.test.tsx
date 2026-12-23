@@ -19,10 +19,9 @@ let doc: Y.Doc;
 const onConnectionStateChange =
   vi.fn<(state: DocumentConnectionState | null) => void>();
 
-vi.mock('@/auth', () => ({
+vi.mock('@/auth/setup', () => ({
+  authApi: {},
   authStore: { getState: () => ({}) },
-  tokenStorage: {},
-  performSessionLogout: vi.fn(),
   refreshAccessToken: vi.fn(),
 }));
 vi.mock('@tanstack/react-router', () => ({

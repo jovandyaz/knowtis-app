@@ -21,10 +21,9 @@ let doc: Y.Doc;
 const readyEditors: Editor[] = [];
 const owned: Array<{ destroy: () => void }> = [];
 
-vi.mock('@/auth', () => ({
+vi.mock('@/auth/setup', () => ({
+  authApi: {},
   authStore: { getState: () => ({}) },
-  tokenStorage: {},
-  performSessionLogout: vi.fn(),
   refreshAccessToken: vi.fn(),
 }));
 vi.mock('@tanstack/react-router', () => ({

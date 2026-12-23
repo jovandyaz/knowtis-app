@@ -1,6 +1,23 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { accessTokenFor } from '@/test/access-token';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+
+import { persistAnonymousMarker } from '../anonymous-identity';
 
 const plugin = vi.hoisted(() => ({
+  get: vi.fn(),
+  set: vi.fn(),
+  remove: vi.fn(),
+}));
+
+const preferences = vi.hoisted(() => ({
   get: vi.fn(),
   set: vi.fn(),
   remove: vi.fn(),
@@ -9,6 +26,9 @@ const plugin = vi.hoisted(() => ({
 vi.mock('capacitor-secure-storage-plugin', () => ({
   SecureStoragePlugin: plugin,
 }));
+vi.mock('@capacitor/preferences', () => ({ Preferences: preferences }));
+
+const WARM_UP_TIMEOUT_MS = 60_000;
 
 const fetchMock = vi.fn();
 
@@ -37,16 +57,25 @@ function sentRequest(): {
 }
 
 describe('auth setup per platform', () => {
+  beforeAll(async () => {
+    await loadSetupOn('web');
+  }, WARM_UP_TIMEOUT_MS);
+
   beforeEach(() => {
+    persistAnonymousMarker('guest-1');
     vi.stubGlobal('fetch', fetchMock);
     fetchMock.mockResolvedValue({
       ok: true,
       status: 200,
       json: () =>
-        Promise.resolve({ accessToken: 'at', refreshToken: 'rotated-rt' }),
+        Promise.resolve({
+          accessToken: accessTokenFor('guest-1'),
+          refreshToken: 'rotated-rt',
+        }),
     });
     plugin.get.mockResolvedValue({ value: 'stored-rt' });
     plugin.set.mockResolvedValue({ value: true });
+    preferences.get.mockResolvedValue({ value: null });
   });
 
   afterEach(() => {
@@ -57,7 +86,7 @@ describe('auth setup per platform', () => {
   });
 
   it('identifies the iOS app and refreshes with the token from the Keychain', async () => {
-    localStorage.setItem('knowtis-launched', '1');
+    preferences.get.mockResolvedValue({ value: '1' });
     const { authApi } = await loadSetupOn('ios');
 
     await authApi.refreshToken();
@@ -104,6 +133,7 @@ describe('auth setup per platform', () => {
       expect(request.body).toEqual({});
       expect(plugin.get).not.toHaveBeenCalled();
       expect(plugin.set).not.toHaveBeenCalled();
+      expect(preferences.get).not.toHaveBeenCalled();
     }
   );
 });

@@ -12,10 +12,9 @@ let keyboardInset = 0;
 let activeEditor: Editor | null = null;
 let doc: Y.Doc;
 
-vi.mock('@/auth', () => ({
+vi.mock('@/auth/setup', () => ({
+  authApi: {},
   authStore: { getState: () => ({}) },
-  tokenStorage: {},
-  performSessionLogout: vi.fn(),
   refreshAccessToken: vi.fn(),
 }));
 vi.mock('@tanstack/react-router', () => ({

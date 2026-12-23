@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { DEFAULT_LOCALE } from '@knowtis/shared-util';
+
 async function loadBaseUrl(): Promise<string> {
   const { DEFAULT_API_CONFIG } = await import('./config');
   return DEFAULT_API_CONFIG.baseUrl;
@@ -13,6 +15,8 @@ describe('DEFAULT_API_CONFIG', () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it('targets VITE_API_URL', async () => {
@@ -33,5 +37,19 @@ describe('DEFAULT_API_CONFIG', () => {
     await expect(loadBaseUrl()).rejects.toThrow(
       'VITE_API_URL must be set outside development'
     );
+  });
+
+  it('asks for the default language when the browser refuses storage', async () => {
+    vi.stubEnv('DEV', true);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.stubGlobal('window', globalThis);
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new DOMException('Storage is unavailable', 'SecurityError');
+      },
+    });
+    const { DEFAULT_API_CONFIG } = await import('./config');
+
+    expect(DEFAULT_API_CONFIG.localeProvider?.()).toBe(DEFAULT_LOCALE);
   });
 });
