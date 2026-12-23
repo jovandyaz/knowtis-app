@@ -35,7 +35,7 @@ function RootErrorBoundary({ error }: { error: Error }) {
       <ErrorState
         title="Something went wrong"
         message={error.message}
-        onRetry={() => window.location.reload()}
+        {...(!isSigningOut && { onRetry: () => window.location.reload() })}
         fullHeight={false}
       />
       {isAuthenticated && (

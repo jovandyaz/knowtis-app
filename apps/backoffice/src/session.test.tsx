@@ -233,6 +233,7 @@ describe('on the error screen', () => {
     expect(
       screen.getByRole('button', { name: 'Signing out...' })
     ).toBeDisabled();
+    expect(screen.queryByRole('button', RETRY)).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(10_000));
 
     expect(assign).toHaveBeenCalledWith(ROUTES.LOGIN);
