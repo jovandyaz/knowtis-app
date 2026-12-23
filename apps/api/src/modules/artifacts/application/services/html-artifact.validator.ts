@@ -58,7 +58,6 @@ const URL_ATTRIBUTES: ReadonlySet<string> = new Set([
   'poster',
   'data',
   'background',
-  'ping',
 ]);
 const SRCSET_ATTRIBUTES: ReadonlySet<string> = new Set([
   'srcset',
@@ -128,6 +127,9 @@ function textOf(element: Element): string {
 }
 
 function attributeUrls(name: string, value: string): string[] {
+  if (name === 'ping') {
+    return value.split(HTML_WHITESPACE);
+  }
   if (URL_ATTRIBUTES.has(name)) {
     return [value];
   }

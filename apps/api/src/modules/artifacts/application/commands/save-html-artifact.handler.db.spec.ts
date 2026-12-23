@@ -377,4 +377,33 @@ describe.runIf(DB_AVAILABLE)('saving html artifacts', () => {
       current: { version: 2, html: pageOf('second'), tainted: true },
     });
   });
+
+  it('points at the version it returns when the current one changes mid-read', async () => {
+    const artifactId = await createArtifact();
+    await addVersion(artifactId, draft('second'));
+    const artifactRepo = new DrizzleArtifactRepository(f.db);
+    const findBySourceNoteId =
+      artifactRepo.findBySourceNoteId.bind(artifactRepo);
+    artifactRepo.findBySourceNoteId = async (noteId) => {
+      const found = await findBySourceNoteId(noteId);
+      await setCurrent.execute({
+        artifactId,
+        userId: f.ids.owner,
+        version: 1,
+      });
+      return found;
+    };
+    const racing = new GetSharedNoteArtifactsHandler(
+      new DrizzleNoteReadRepository(f.db),
+      artifactRepo,
+      new DrizzleHtmlArtifactRepository(f.db)
+    );
+
+    const listed = (await racing.execute(`s1-${f.ids.note}`))._unsafeUnwrap();
+
+    expect(listed[0]).toMatchObject({
+      content: { currentVersion: 1 },
+      current: { version: 1 },
+    });
+  });
 });

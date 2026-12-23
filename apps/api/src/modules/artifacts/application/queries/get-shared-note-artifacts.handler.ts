@@ -65,7 +65,13 @@ export class GetSharedNoteArtifactsHandler {
     return ok(
       artifacts.map((artifact) => {
         const current = currentById.get(artifact.id);
-        return current ? { ...artifact, current } : artifact;
+        return current
+          ? {
+              ...artifact,
+              content: { currentVersion: current.version },
+              current,
+            }
+          : artifact;
       })
     );
   }

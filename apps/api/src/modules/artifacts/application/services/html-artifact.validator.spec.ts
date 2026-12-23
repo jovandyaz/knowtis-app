@@ -74,6 +74,8 @@ describe('validateHtmlArtifact', () => {
     ['scheme split by a newline', '<img src="ht\ntps://evil.test/a.png">'],
     ['uppercase scheme', '<IMG SRC=" HTTPS://evil.test/a.png">'],
     ['link href', '<a href="https://evil.test">x</a>'],
+    ['ping', '<a href="#a" ping="https://evil.test/a">x</a>'],
+    ['ping later', '<a href="#a" ping="/a\nhttps://evil.test/a">x</a>'],
     ['svg xlink:href', '<svg><use xlink:href="https://evil.test/#a"/></svg>'],
     ['form action', '<form action="https://evil.test"></form>'],
     ['formaction', '<button formaction="https://evil.test">x</button>'],
