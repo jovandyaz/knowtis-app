@@ -13,7 +13,8 @@ vi.mock('../redirect-to-login', () => ({
 const fetchMock = vi.fn();
 const onAgentSessionExpired = vi.spyOn(agentClient, 'setSessionExpiredHandler');
 const onAiSessionExpired = vi.spyOn(aiClient, 'setSessionExpiredHandler');
-const { authApi, authStore, refreshAccessToken } = await import('../setup');
+const { authApi, authStore, refreshAccessToken, tokenStorage } =
+  await import('../setup');
 const [[expireAgentSession], [expireAiSession]] = [
   onAgentSessionExpired.mock.calls[0],
   onAiSessionExpired.mock.calls[0],
@@ -156,6 +157,14 @@ describe('losing the session of a registered user', () => {
     expect(redirectToLogin).toHaveBeenCalledOnce();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it('drops the access token, so a user who cancels the navigation is not left signed in', async () => {
+    tokenStorage.setAccessToken('access-token');
+
+    await hearAnEmptySession();
+
+    expect(tokenStorage.hasTokens()).toBe(false);
   });
 
   describe.each([

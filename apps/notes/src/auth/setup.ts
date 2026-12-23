@@ -83,10 +83,12 @@ function handleSessionExpired(): void {
 // The sync also reports a tab that opens the app for the first time, because the
 // empty state it persists looks like a logout, so a guest stays. A suspended tab
 // hears of a logout when it wakes up, maybe after the next login and before it
-// can read that login from storage, so it writes nothing.
+// can read that login from storage, so it writes nothing. A prompt can keep the
+// page open, as in a study session, so the token goes before the navigation.
 function handleLogoutInAnotherTab(): void {
   const { user } = authStore.getState();
   if (user && !user.isAnonymous) {
+    tokenStorage.clearTokens();
     redirectToLoginWithReload();
   }
 }
