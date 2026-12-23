@@ -115,17 +115,4 @@ describe('performSessionLogout', () => {
     expect(localStorage.getItem('test-auth')).toBe(elsewhere);
     expect(redirect).toHaveBeenCalledOnce();
   });
-
-  it('leaves the server alone when another tab already logged out', async () => {
-    authStore.getState().setUser(REGISTERED);
-
-    await performSessionLogout({
-      authApi: null,
-      authStore,
-      redirect,
-    });
-
-    expect(authStore.getState().user).toBeNull();
-    expect(redirect).toHaveBeenCalledOnce();
-  });
 });

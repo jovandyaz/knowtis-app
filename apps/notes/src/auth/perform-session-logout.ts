@@ -3,9 +3,7 @@ import type { AuthApiAdapter, AuthStoreInstance } from '@jovandyaz/auth-react';
 import { isSignOutRequested } from '@knowtis/api-client';
 
 interface PerformSessionLogoutDeps {
-  /** `null` when another tab already logged out: the refresh cookie it shares
-   *  with this one may belong to a newer login by now. */
-  authApi: Pick<AuthApiAdapter, 'logout'> | null;
+  authApi: Pick<AuthApiAdapter, 'logout'>;
   authStore: AuthStoreInstance;
   redirect?: (() => void) | undefined;
 }
@@ -39,7 +37,7 @@ async function signOut({
     return;
   }
   if (user || isSignOutRequested()) {
-    await authApi?.logout();
+    await authApi.logout();
   }
   redirect?.();
 }
