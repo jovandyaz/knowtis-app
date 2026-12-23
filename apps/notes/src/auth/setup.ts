@@ -3,7 +3,6 @@ import {
   createAuthStore,
   createCrossTabSync,
   createTokenStorage,
-  readPersistedAuth,
 } from '@jovandyaz/auth-react';
 
 import {
@@ -28,7 +27,6 @@ import { runEnsureGuestSession } from './guest-session';
 import { runInitAuth, type InitAuthDeps } from './init-auth';
 import { performSessionLogout } from './perform-session-logout';
 import { redirectToLoginWithReload } from './redirect-to-login';
-import { reloadApp } from './reload-app';
 
 export { SessionExpiredError } from './init-auth';
 
@@ -83,21 +81,14 @@ function handleSessionExpired(): void {
 }
 
 // The sync also reports a tab that opens the app for the first time, because the
-// empty state it persists looks like a logout. A suspended tab hears of a logout
-// when it wakes up, maybe after the next login, which it must not overwrite.
+// empty state it persists looks like a logout, so a guest stays. A suspended tab
+// hears of a logout when it wakes up, maybe after the next login and before it
+// can read that login from storage, so it writes nothing.
 function handleLogoutInAnotherTab(): void {
-  if (!authStore.getState().user) {
-    return;
+  const { user } = authStore.getState();
+  if (user && !user.isAnonymous) {
+    redirectToLoginWithReload();
   }
-  if (readPersistedAuth(AUTH_STORAGE_KEY)?.isAuthenticated) {
-    reloadApp();
-    return;
-  }
-  void performSessionLogout({
-    authApi: null,
-    authStore,
-    redirect: redirectToLoginWithReload,
-  });
 }
 
 // `@/lib/query-client` imports this module, so the query client is loaded

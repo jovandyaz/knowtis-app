@@ -5,12 +5,10 @@ import { agentClient, aiClient, httpClient } from '@knowtis/api-client';
 import { AUTH_STORAGE_KEY } from '../constants';
 
 const redirectToLogin = vi.hoisted(() => vi.fn());
-const reloadApp = vi.hoisted(() => vi.fn());
 
 vi.mock('../redirect-to-login', () => ({
   redirectToLoginWithReload: redirectToLogin,
 }));
-vi.mock('../reload-app', () => ({ reloadApp }));
 
 const fetchMock = vi.fn();
 const onAgentSessionExpired = vi.spyOn(agentClient, 'setSessionExpiredHandler');
@@ -138,47 +136,78 @@ describe('losing the session of a registered user', () => {
     state: { user: null, isAuthenticated: false },
   });
 
-  function hearAnEmptySessionFromAnotherTab(stored = EMPTY_SESSION) {
-    localStorage.setItem(AUTH_STORAGE_KEY, stored);
+  /** The event of the other tab, and time for whatever this one starts. */
+  async function hearAnEmptySession(): Promise<void> {
     window.dispatchEvent(
       new StorageEvent('storage', {
         key: AUTH_STORAGE_KEY,
         newValue: EMPTY_SESSION,
       })
     );
+    await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
-  it('asks nothing of the server when another tab logged out', async () => {
-    hearAnEmptySessionFromAnotherTab();
+  it('goes to the login without a request or a write when another tab logged out', async () => {
+    localStorage.setItem(AUTH_STORAGE_KEY, EMPTY_SESSION);
+    const write = vi.spyOn(Storage.prototype, 'setItem');
 
-    await vi.waitFor(() => expect(redirectToLogin).toHaveBeenCalledOnce());
-    expect(authStore.getState().isAuthenticated).toBe(false);
+    await hearAnEmptySession();
+
+    expect(redirectToLogin).toHaveBeenCalledOnce();
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
   });
 
-  it.each([
+  describe.each([
     ['the same account', { id: 'user-1' }],
     ['another account', { id: 'user-2' }],
     ['a guest', { id: 'guest-1', isAnonymous: true }],
   ])(
-    'opens as %s that another tab signed in before this one heard of the logout',
-    async (_label, user) => {
+    'when %s signed in before this tab heard of the logout',
+    (_label, user) => {
       const stored = JSON.stringify({ state: { user, isAuthenticated: true } });
 
-      hearAnEmptySessionFromAnotherTab(stored);
+      beforeEach(() => localStorage.setItem(AUTH_STORAGE_KEY, stored));
 
-      await vi.waitFor(() => expect(reloadApp).toHaveBeenCalledOnce());
-      expect(localStorage.getItem(AUTH_STORAGE_KEY)).toBe(stored);
-      expect(redirectToLogin).not.toHaveBeenCalled();
-      expect(fetchMock).not.toHaveBeenCalled();
+      it.each([
+        ['it can read that login', stored],
+        ['storage still reads as signed out', EMPTY_SESSION],
+      ])('leaves that login alone while %s', async (_case, readable) => {
+        const read = vi
+          .spyOn(Storage.prototype, 'getItem')
+          .mockReturnValue(readable);
+
+        await hearAnEmptySession();
+
+        read.mockRestore();
+        expect(localStorage.getItem(AUTH_STORAGE_KEY)).toBe(stored);
+        expect(redirectToLogin).toHaveBeenCalledOnce();
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
     }
   );
+
+  it('keeps a guest where they are when another tab opens the app for the first time', async () => {
+    const guest = {
+      id: 'guest-1',
+      email: '',
+      name: 'Guest',
+      avatarUrl: null,
+      isAnonymous: true,
+    };
+    authStore.getState().setUser(guest);
+    localStorage.setItem(AUTH_STORAGE_KEY, EMPTY_SESSION);
+
+    await hearAnEmptySession();
+
+    expect(authStore.getState().user).toEqual(guest);
+    expect(redirectToLogin).not.toHaveBeenCalled();
+  });
 
   it('stays where it is when another tab opens the app and nobody is signed in', async () => {
     authStore.getState().logout();
 
-    hearAnEmptySessionFromAnotherTab();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await hearAnEmptySession();
 
     expect(redirectToLogin).not.toHaveBeenCalled();
   });
