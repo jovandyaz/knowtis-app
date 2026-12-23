@@ -20,7 +20,7 @@ export function RoleSelect({ user }: RoleSelectProps) {
 
   return (
     <select
-      className="rounded border border-(--border) bg-transparent px-2 py-1 text-sm disabled:opacity-50"
+      className="rounded border border-(--border) bg-transparent px-2 py-1 text-base md:text-sm disabled:opacity-50"
       value={user.role}
       disabled={isSelf || updateRole.isPending}
       aria-label={`Role for ${user.email}`}

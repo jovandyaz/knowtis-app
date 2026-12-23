@@ -23,6 +23,7 @@ import {
   useUpdateAISettings,
 } from '@/hooks';
 import { queryClient } from '@/lib/query-client';
+import { useNativeKeyboardHeight } from '@/native/keyboard-height';
 import { useAIMenuStore } from '@/stores/ai-menu.store';
 import { useAIStore } from '@/stores/ai.store';
 import { useAuthUser } from '@jovandyaz/auth-react';
@@ -150,6 +151,8 @@ function InternalEditor({
   const autocompletePreference = canTuneAI ? storedAutocomplete : true;
   const autocompleteEnabled = autocompletePreference ?? true;
 
+  const keyboardHeight = useNativeKeyboardHeight();
+
   const onUpdateRef = useRef(onUpdate);
   const isInitializingRef = useRef(false);
   const isSyncedRef = useRef(isSynced);
@@ -179,7 +182,7 @@ function InternalEditor({
         role: 'textbox',
         'aria-label': t('editor.contentLabel'),
         class: cn(
-          'prose prose-sm sm:prose-base max-w-none',
+          'prose prose-base max-w-none',
           `${EDITOR_MIN_HEIGHT} ${EDITOR_PADDING}`,
           'focus:outline-none',
           'prose-headings:text-foreground prose-headings:font-bold',
@@ -275,6 +278,17 @@ function InternalEditor({
       onEditorReady?.(editor);
     }
   }, [editor, onEditorReady]);
+
+  useEffect(() => {
+    if (
+      keyboardHeight > 0 &&
+      editor &&
+      !editor.isDestroyed &&
+      editor.isFocused
+    ) {
+      editor.commands.scrollIntoView();
+    }
+  }, [editor, keyboardHeight]);
 
   return (
     <>

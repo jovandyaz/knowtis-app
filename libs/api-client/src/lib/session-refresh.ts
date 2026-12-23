@@ -10,7 +10,6 @@ export const AUTH_REFRESH_LOCK = 'knowtis-auth-refresh';
 
 let inflightRefresh: Promise<AuthTokens> | null = null;
 
-/** Stores the refresh token for a client that gets it in the body, not a cookie. */
 export interface RefreshTokenVault {
   read(): Promise<string | null>;
   write(token: string): Promise<void>;

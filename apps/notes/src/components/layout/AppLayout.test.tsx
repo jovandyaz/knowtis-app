@@ -190,6 +190,22 @@ describe('AppLayout', () => {
     expect(main).not.toHaveAttribute('style');
   });
 
+  it('ends the shell where an on-screen keyboard begins', () => {
+    renderAppLayout();
+
+    const shell = screen.getByRole('main').parentElement;
+    expect(shell).toHaveClass('h-[calc(100vh-var(--app-keyboard-inset,0px))]');
+    expect(shell).not.toHaveClass('h-screen');
+  });
+
+  it('keeps the shell out from under the status bar', () => {
+    renderAppLayout();
+
+    expect(screen.getByRole('main').parentElement).toHaveClass(
+      'pt-[env(safe-area-inset-top)]'
+    );
+  });
+
   it('keeps the offset out of the render path so a drag cannot re-render it', () => {
     renderAppLayout();
     const rendersBeforeDrag = outlet.renders;

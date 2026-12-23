@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "../../dist/out-tsc",
+    "types": ["node", "vitest"]
+  },
+  "include": ["capacitor.config.ts", "vitest.config.ts", "*.test.ts"]
+}

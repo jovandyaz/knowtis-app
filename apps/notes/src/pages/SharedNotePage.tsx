@@ -128,7 +128,7 @@ function SharedNoteView({ token }: SharedNoteViewProps) {
   const displayContent = latestContent ?? data.content;
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-(--background)">
+    <div className="flex h-[calc(100vh-var(--app-keyboard-inset,0px))] flex-col overflow-hidden bg-(--background) pt-[env(safe-area-inset-top)]">
       <SharedNoteHeader
         canEdit={canEdit}
         isEditing={isEditing}

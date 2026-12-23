@@ -39,6 +39,10 @@ vi.mock('@knowtis/api-client', async (load) => {
 });
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
+const capacitor = vi.hoisted(() => ({ isNativePlatform: vi.fn() }));
+
+vi.mock('@capacitor/core', () => ({ Capacitor: capacitor }));
+
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(notesApi.getById).mockResolvedValue(SHARE_NOTE);
@@ -107,6 +111,31 @@ describe('ShareDialog authority', () => {
     await waitForPeople();
     expect(screen.getByRole('button', { name: 'Copy link' })).toBeEnabled();
   });
+
+  it.each([
+    { platform: 'the browser', native: false, origin: window.location.origin },
+    { platform: 'the iOS app', native: true, origin: 'https://knowtis.app' },
+  ])(
+    'shows and copies a share link a browser can open, in $platform',
+    async ({ native, origin }) => {
+      capacitor.isNativePlatform.mockReturnValue(native);
+      vi.mocked(notesApi.getById).mockResolvedValue({
+        ...SHARE_NOTE,
+        generalAccess: 'anyone_with_link',
+        shareToken: 'tok',
+      });
+      const user = userEvent.setup();
+      const writeText = vi
+        .spyOn(navigator.clipboard, 'writeText')
+        .mockResolvedValue(undefined);
+      shareHarness().render();
+      await waitForPeople();
+
+      expect(screen.getByText(`${origin}/s/tok`)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Copy link' }));
+      expect(writeText).toHaveBeenCalledWith(`${origin}/s/tok`);
+    }
+  );
 
   it.each([
     {

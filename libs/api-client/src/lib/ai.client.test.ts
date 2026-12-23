@@ -64,6 +64,23 @@ describe('AIClient', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it('refuses to connect to a guessed origin outside development', () => {
+    vi.stubEnv('DEV', false);
+    vi.stubEnv('VITE_WS_URL', undefined);
+    vi.stubEnv('VITE_API_URL', undefined);
+    const unconfigured = new AIClient();
+    unconfigured.setTokenProvider({
+      getAccessToken: () => 'valid-token',
+      clearTokens: vi.fn(),
+    });
+
+    expect(() => unconfigured.stream(PAYLOAD, createCallbacks())).toThrow(
+      'VITE_WS_URL or VITE_API_URL must be set outside development'
+    );
+    expect(io).not.toHaveBeenCalled();
   });
 
   it('emits ai:complete when a token is already available', async () => {

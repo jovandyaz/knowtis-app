@@ -115,7 +115,7 @@ export function LinkPopover({ editor, ...itemProps }: LinkPopoverProps) {
                 }
               }}
               placeholder="https://..."
-              className="h-7 w-48 text-sm"
+              className="h-7 w-48 text-base md:text-sm"
             />
             <Button size="sm" className="h-7 px-2 text-xs" onClick={applyLink}>
               OK

@@ -8,8 +8,11 @@ import react from '@vitejs/plugin-react-swc';
 import { defineConfig, searchForWorkspaceRoot } from 'vite';
 
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   root: __dirname,
+  // The sharing E2E fails on any dotenv file in this directory, so the mobile
+  // env lives with the app it ships in.
+  envDir: mode === 'mobile' ? resolve(__dirname, '../notes-mobile') : __dirname,
   cacheDir: '../../node_modules/.vite/apps/notes',
   define: {
     // Deploys are prebuilt in GitHub Actions, where Vercel's system variables
@@ -58,4 +61,4 @@ export default defineConfig({
     port: 4300,
     host: 'localhost',
   },
-});
+}));

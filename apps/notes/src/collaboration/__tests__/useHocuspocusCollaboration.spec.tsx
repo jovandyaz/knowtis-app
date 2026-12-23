@@ -10,7 +10,10 @@ import {
   HANDSHAKE_FAILURE,
 } from '@knowtis/shared-types';
 
-import { useHocuspocusCollaboration } from '../useHocuspocusCollaboration';
+import {
+  getCollaborationServerUrl,
+  useHocuspocusCollaboration,
+} from '../useHocuspocusCollaboration';
 
 const USER = { name: 'Brave Otter', color: '#4ade80' };
 
@@ -804,5 +807,40 @@ describe('useHocuspocusCollaboration — identity', () => {
 
     expect(mockProviderInstances).toHaveLength(1);
     expect(mockProviderInstances[0].destroy).not.toHaveBeenCalled();
+  });
+});
+
+describe('getCollaborationServerUrl', () => {
+  beforeEach(() => {
+    vi.stubEnv('VITE_WS_URL', undefined);
+    vi.stubEnv('VITE_API_URL', undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('opens the collaboration path on the configured origin over wss', () => {
+    vi.stubEnv('VITE_WS_URL', 'https://api.example.com/');
+
+    expect(getCollaborationServerUrl()).toBe(
+      'wss://api.example.com/collaboration'
+    );
+  });
+
+  it('falls back to the local API in development', () => {
+    vi.stubEnv('DEV', true);
+
+    expect(getCollaborationServerUrl()).toBe(
+      'ws://localhost:3333/collaboration'
+    );
+  });
+
+  it('refuses to guess an origin outside development', () => {
+    vi.stubEnv('DEV', false);
+
+    expect(() => getCollaborationServerUrl()).toThrow(
+      'VITE_WS_URL or VITE_API_URL must be set outside development'
+    );
   });
 });

@@ -43,7 +43,7 @@ export function ProposalActions({
             placeholder={t('ai.copilot.proposal.reasonPlaceholder')}
             aria-label={t('ai.copilot.proposal.reasonPlaceholder')}
             rows={2}
-            className="min-h-14 resize-none text-xs"
+            className="min-h-14 resize-none text-base md:text-xs"
           />
           <ConfirmationActions>
             <ConfirmationAction variant="ghost" onClick={decision.cancelReject}>

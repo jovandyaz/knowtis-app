@@ -6,8 +6,19 @@ export interface ApiClientConfig {
   localeProvider?: () => string;
 }
 
+function resolveApiBaseUrl(): string {
+  const configured = import.meta.env['VITE_API_URL'] as string | undefined;
+  if (configured) {
+    return configured;
+  }
+  if (import.meta.env.DEV) {
+    return 'http://localhost:3333/api/v1';
+  }
+  throw new Error('VITE_API_URL must be set outside development');
+}
+
 export const DEFAULT_API_CONFIG: ApiClientConfig = {
-  baseUrl: import.meta.env?.['VITE_API_URL'] || 'http://localhost:3333/api/v1',
+  baseUrl: resolveApiBaseUrl(),
   timeout: 30000,
   localeProvider: () =>
     typeof window !== 'undefined'

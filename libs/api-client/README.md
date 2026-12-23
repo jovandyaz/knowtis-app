@@ -6,7 +6,7 @@ The frontend's HTTP/WebSocket layer: a shared `HttpClient` with automatic token 
 
 - **`HttpClient`** — `fetch` wrapper that injects the `Authorization: Bearer` token, sends `credentials: 'include'` (for the refresh cookie: `rid` for notes, `rid_bo` for backoffice; see `apps/api/src/modules/auth/utils/cookie.utils.ts`), and on a `401` runs a refresh callback then retries the request once. Surfaces typed `ApiClientError` / `FieldError`.
 - **Shared token-refresh policy** — `createTokenRefreshPolicy` deduplicates concurrent refreshes and is reused by both the AI socket and the Hocuspocus collaboration client (single source of truth for refresh timing).
-- **WebSocket URL derivation** — `deriveWsBaseUrl` turns the HTTP API base URL into the WS origin.
+- **WebSocket URL resolution** — `resolveWsBaseUrl` takes `VITE_WS_URL` or derives the WS origin from `VITE_API_URL`. Only a development build falls back to the local API; any other build throws when both are unset, as `DEFAULT_API_CONFIG` does without `VITE_API_URL`.
 - **Streaming clients** — `aiClient` (text completion) and `agentClient` (copilot turns: chunks, proposals, HITL commit, web sources) over Socket.IO.
 - **Typed REST adapters** — one per domain, all built on the shared `HttpClient`.
 
@@ -22,7 +22,7 @@ Exported from [`src/index.ts`](src/index.ts):
 | `refreshSessionTokens`, `withAuthRefreshLock`, `AUTH_REFRESH_LOCK`                         | Single-flight `/auth/refresh` serialized across tabs with the Web Locks API — [session-refresh.ts](src/lib/session-refresh.ts)             |
 | `classifyRefreshFailure`, `RefreshFailure`                                                 | `rejected` (400/401/403: drop the identity) vs `unavailable` (keep it) — [refresh-failure.ts](src/lib/refresh-failure.ts)                  |
 | `createTokenRefreshPolicy`, `TokenRefreshPolicy`, `TokenRefreshHandlers`, `RefreshOutcome` | Shared 401-refresh policy — [token-refresh-policy.ts](src/lib/token-refresh-policy.ts)                                                     |
-| `deriveWsBaseUrl`                                                                          | HTTP→WS origin derivation — [ws-url.ts](src/lib/ws-url.ts)                                                                                 |
+| `resolveWsBaseUrl`                                                                         | WS origin from `VITE_WS_URL` or `VITE_API_URL` — [ws-url.ts](src/lib/ws-url.ts)                                                            |
 | `aiClient`, `AIClient`                                                                     | AI text streaming over Socket.IO                                                                                                           |
 | `agentClient`, `AgentClient`                                                               | Copilot agent streaming (chunks/proposals/committed/web sources)                                                                           |
 | `notesApi`                                                                                 | Notes CRUD + collaborators/sharing                                                                                                         |
@@ -57,7 +57,7 @@ src/
 ├── lib/
 │   ├── http-client.ts            # HttpClient + 401 refresh/retry
 │   ├── token-refresh-policy.ts   # createTokenRefreshPolicy (shared)
-│   ├── ws-url.ts                 # deriveWsBaseUrl
+│   ├── ws-url.ts                 # resolveWsBaseUrl + deriveWsBaseUrl
 │   ├── ai.client.ts              # aiClient (text streaming)
 │   ├── agent.client.ts           # agentClient (copilot turns)
 │   ├── session-refresh.ts        # refreshSessionTokens + withAuthRefreshLock
@@ -67,7 +67,7 @@ src/
 │   ├── images.api.ts  mcp-keys.api.ts  oauth.api.ts
 │   ├── organization.api.ts  tags.api.ts
 │   ├── ai-models.api.ts  ai-keys.api.ts
-│   └── config.ts                 # DEFAULT_API_CONFIG, VITE_API_URL fallback (internal)
+│   └── config.ts                 # DEFAULT_API_CONFIG from VITE_API_URL (internal)
 └── index.ts                      # Public API
 ```
 
