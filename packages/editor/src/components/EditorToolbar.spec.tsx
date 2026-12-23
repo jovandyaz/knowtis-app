@@ -347,6 +347,26 @@ describe.each([
   }
 );
 
+describe('EditorToolbar tooltips', () => {
+  it('closes the tooltip of the control that loses focus', async () => {
+    mount(TOOLBAR_FOLD_WIDTHS.early);
+    act(() => {
+      control(KEY.bold).focus();
+    });
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(KEY.bold);
+
+    act(() => {
+      control(KEY.link).focus();
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole('tooltip').map((tooltip) => tooltip.textContent)
+      ).toEqual([KEY.link])
+    );
+  });
+});
+
 describe('EditorToolbar overflow menu', () => {
   it('runs the tool action when a menu item is selected', async () => {
     mount(TOOLBAR_FOLD_WIDTHS.early - 1);

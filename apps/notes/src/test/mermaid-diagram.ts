@@ -1,4 +1,8 @@
 import { waitFor } from '@testing-library/react';
+
+// The editor imports it on the first draw, which would charge the whole library to one timed test.
+import 'mermaid';
+
 import { expect } from 'vitest';
 
 import { mermaidBlockHtml } from './hostile-markdown';

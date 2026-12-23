@@ -71,6 +71,8 @@ const DIAGRAM_SAMPLES: Record<string, string> = {
   treemap: 'treemap-beta\n  "A"\n    "B": 1\n    "C": 2',
 };
 
+const TOP_LEVEL = 'top-level';
+
 const UNSAMPLED_CONFIG_SECTIONS: Record<string, string> = {
   themeVariables: 'secure as a whole, with a vector of its own',
   dompurifyConfig: 'set by the app, and mermaid drops it from directives',
@@ -271,22 +273,20 @@ function configCase(path: string[], sample: string): ConfigCase {
   };
 }
 
-function settableConfigCases(): ConfigCase[] {
+function settableConfigCases(section: string): ConfigCase[] {
   const site = siteConfig();
-  const topLevel = Object.entries(site)
-    .filter(([, value]) => isSettable(value))
-    .map(([key]) => configCase([key], FLOWCHART));
-  const perDiagram = Object.entries(DIAGRAM_SAMPLES).flatMap(
-    ([diagram, sample]) => {
-      const section = site[diagram];
-      return isSection(section)
-        ? settablePaths(section).map((path) =>
-            configCase([diagram, ...path], sample)
-          )
-        : [];
-    }
-  );
-  return [...topLevel, ...perDiagram];
+  if (section === TOP_LEVEL) {
+    return Object.entries(site)
+      .filter(([, value]) => isSettable(value))
+      .map(([key]) => configCase([key], FLOWCHART));
+  }
+  const config = site[section];
+  const sample = DIAGRAM_SAMPLES[section];
+  return isSection(config) && sample !== undefined
+    ? settablePaths(config).map((path) =>
+        configCase([section, ...path], sample)
+      )
+    : [];
 }
 
 describe('renderMermaid', () => {
@@ -388,25 +388,31 @@ describe('renderMermaid', () => {
     }
   );
 
-  it('lets no config key a diagram sets carry a resource load into the live document', async () => {
-    await renderMermaid('warm', FLOWCHART, MERMAID_THEME.LIGHT);
-    const leaks: string[] = [];
+  it.each([TOP_LEVEL, ...Object.keys(DIAGRAM_SAMPLES)])(
+    'lets no %s config key a diagram sets carry a resource load into the live document',
+    async (section) => {
+      await renderMermaid('warm', FLOWCHART, MERMAID_THEME.LIGHT);
+      const cases = settableConfigCases(section);
+      const leaks: string[] = [];
 
-    for (const { key, source } of settableConfigCases()) {
-      const sinks = await attachedWhile(
-        () =>
-          renderMermaid('drift', source, MERMAID_THEME.LIGHT).catch(
-            () => undefined
-          ),
-        LOADING_SINKS
-      );
-      if (sinks.length > 0) {
-        leaks.push(`${key} -> ${[...new Set(sinks)].join(', ')}`);
+      for (const { key, source } of cases) {
+        const sinks = await attachedWhile(
+          () =>
+            renderMermaid('drift', source, MERMAID_THEME.LIGHT).catch(
+              () => undefined
+            ),
+          LOADING_SINKS
+        );
+        if (sinks.length > 0) {
+          leaks.push(`${key} -> ${[...new Set(sinks)].join(', ')}`);
+        }
       }
-    }
 
-    expect(leaks).toEqual([]);
-  }, 60_000);
+      expect(cases).not.toEqual([]);
+      expect(leaks).toEqual([]);
+    },
+    60_000
+  );
 
   it.each(Object.entries(SOURCE_STATEMENT_VECTORS))(
     'returns no resource load from %s',

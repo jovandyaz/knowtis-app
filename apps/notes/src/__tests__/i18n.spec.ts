@@ -1,19 +1,14 @@
-import { createInstance, type i18n as I18nInstance } from 'i18next';
+import { createInstance } from 'i18next';
 
-let i18n: I18nInstance;
-let langAfterInitialization: string;
+localStorage.clear();
+document.documentElement.lang = 'before-initialization';
+vi.resetModules();
+const isolatedI18n = createInstance();
+vi.doMock('i18next', () => ({ default: isolatedI18n }));
 
-beforeAll(async () => {
-  localStorage.clear();
-  document.documentElement.lang = 'before-initialization';
-  vi.resetModules();
-  const isolatedI18n = createInstance();
-  vi.doMock('i18next', () => ({ default: isolatedI18n }));
-
-  ({ default: i18n } = await import('../lib/i18n'));
-  await vi.waitFor(() => expect(i18n.isInitialized).toBe(true));
-  langAfterInitialization = document.documentElement.lang;
-});
+const { default: i18n } = await import('../lib/i18n');
+await vi.waitFor(() => expect(i18n.isInitialized).toBe(true));
+const langAfterInitialization = document.documentElement.lang;
 
 beforeEach(async () => {
   Reflect.deleteProperty(i18n, 'resolvedLanguage');
