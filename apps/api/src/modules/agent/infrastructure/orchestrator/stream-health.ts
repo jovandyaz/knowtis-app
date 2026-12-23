@@ -9,6 +9,7 @@ export interface StreamHealth {
   textDeltas: number;
   toolCalls: number;
   toolErrors: number;
+  toolsRan: number;
   finishReason: string | null;
   upstream: string | null;
 }
@@ -21,6 +22,7 @@ export function createHealth(): StreamHealth {
     textDeltas: 0,
     toolCalls: 0,
     toolErrors: 0,
+    toolsRan: 0,
     finishReason: null,
     upstream: null,
   };
