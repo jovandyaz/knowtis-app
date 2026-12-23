@@ -1,4 +1,5 @@
 import { RETRY_AFTER_HEADER } from '../core/http/retry-after.header';
+import { NATIVE_ORIGINS } from '../modules/auth/utils/native-client';
 
 const LOCAL_DEV_ORIGINS = [
   'http://localhost:4200',
@@ -13,13 +14,14 @@ export function buildAllowedOrigins(
   const appOrigins = backofficeUrl
     ? [frontendUrl, backofficeUrl]
     : [frontendUrl];
-  if (nodeEnv === 'production') {
-    return appOrigins;
-  }
-  return [
-    ...appOrigins,
-    ...LOCAL_DEV_ORIGINS.filter((origin) => !appOrigins.includes(origin)),
-  ];
+  const envOrigins =
+    nodeEnv === 'production'
+      ? appOrigins
+      : [
+          ...appOrigins,
+          ...LOCAL_DEV_ORIGINS.filter((origin) => !appOrigins.includes(origin)),
+        ];
+  return [...envOrigins, NATIVE_ORIGINS.ios];
 }
 
 /**

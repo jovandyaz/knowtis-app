@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import { buildAllowedOrigins, buildCorsOptions } from './cors-origins';
 
+const IOS_APP_ORIGIN = 'capacitor://localhost';
+
 describe('buildAllowedOrigins', () => {
-  it('returns exactly the frontend URL in production', () => {
+  it('returns exactly the frontend URL and the iOS app in production', () => {
     expect(buildAllowedOrigins('production', 'https://knowtis.app')).toEqual([
       'https://knowtis.app',
+      IOS_APP_ORIGIN,
     ]);
   });
 
@@ -23,14 +26,24 @@ describe('buildAllowedOrigins', () => {
       'https://staging.knowtis.app',
       'http://localhost:4200',
       'http://localhost:4400',
+      IOS_APP_ORIGIN,
     ]);
   });
 
   it('does not duplicate the frontend URL when it is a localhost origin', () => {
     expect(buildAllowedOrigins('development', 'http://localhost:4200')).toEqual(
-      ['http://localhost:4200', 'http://localhost:4400']
+      ['http://localhost:4200', 'http://localhost:4400', IOS_APP_ORIGIN]
     );
   });
+
+  it.each(['production', 'development', 'test'])(
+    'allows the iOS app origin in %s',
+    (nodeEnv) => {
+      expect(buildAllowedOrigins(nodeEnv, 'https://knowtis.app')).toContain(
+        IOS_APP_ORIGIN
+      );
+    }
+  );
 });
 
 describe('backoffice origin', () => {
@@ -41,12 +54,17 @@ describe('backoffice origin', () => {
         'https://knowtis.app',
         'https://admin.knowtis.app'
       )
-    ).toEqual(['https://knowtis.app', 'https://admin.knowtis.app']);
+    ).toEqual([
+      'https://knowtis.app',
+      'https://admin.knowtis.app',
+      IOS_APP_ORIGIN,
+    ]);
   });
 
   it('excludes the backoffice entry when unset', () => {
     expect(buildAllowedOrigins('production', 'https://knowtis.app')).toEqual([
       'https://knowtis.app',
+      IOS_APP_ORIGIN,
     ]);
   });
 

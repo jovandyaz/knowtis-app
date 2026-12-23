@@ -10,16 +10,19 @@ JWT-based auth with refresh token rotation, email verification, and password res
 | Database | PostgreSQL 16, Drizzle ORM                                                                                   |
 | Frontend | React 19, TanStack Query, Zustand, react-hook-form, Zod                                                      |
 
-| Token                     | TTL        | Source                                  |
-| ------------------------- | ---------- | --------------------------------------- |
-| Access token (JWT)        | 15 minutes | env `JWT_EXPIRES_IN`                    |
-| Refresh token (JWT)       | 7 days     | env `JWT_REFRESH_EXPIRES_IN`            |
-| Email verification (link) | 24 hours   | constant (`@jovandyaz/auth`, hardcoded) |
-| Email verification (code) | 15 minutes | constant (`@jovandyaz/auth`, hardcoded) |
-| Password reset            | 1 hour     | constant (`@jovandyaz/auth`, hardcoded) |
-| Session                   | 7 days     | constant (`@jovandyaz/auth`, hardcoded) |
+| Token                      | TTL                                              | Source                                           |
+| -------------------------- | ------------------------------------------------ | ------------------------------------------------ |
+| Access token (JWT)         | 15 minutes                                       | env `JWT_EXPIRES_IN`                             |
+| Refresh token (JWT)        | 7 days                                           | env `JWT_REFRESH_EXPIRES_IN`                     |
+| Email verification (link)  | 24 hours                                         | constant (`@jovandyaz/auth`, hardcoded)          |
+| Email verification (code)  | 15 minutes                                       | constant (`@jovandyaz/auth`, hardcoded)          |
+| Password reset             | 1 hour                                           | constant (`@jovandyaz/auth`, hardcoded)          |
+| Session                    | 7 days                                           | constant (`@jovandyaz/auth`, hardcoded)          |
+| Native session (idle)      | 30 days, renewed by each refresh                 | constant (`@jovandyaz/auth`, hardcoded)          |
+| Native session (absolute)  | 90 days from the family's start; none for guests | constant (`@jovandyaz/auth`, hardcoded)          |
+| Native refresh token (JWT) | until its session expires                        | the session expiry, not `JWT_REFRESH_EXPIRES_IN` |
 
-> Only the JWT TTLs are env-configurable. The verification/reset/session windows are constants in [`packages/auth/src/lib/constants.ts`](../packages/auth/src/lib/constants.ts) (`VERIFICATION_TOKEN_EXPIRY_MS`, `VERIFICATION_CODE_EXPIRY_MS`, `RESET_TOKEN_EXPIRY_MS`, `SESSION_EXPIRY_MS`) — alongside the code's attempt cap (`VERIFICATION_CODE_MAX_ATTEMPTS`, 5) and resend cooldown (`VERIFICATION_RESEND_COOLDOWN_MS`, 60 seconds).
+> Only the JWT TTLs are env-configurable. The verification/reset/session windows are constants in [`packages/auth/src/lib/constants.ts`](../packages/auth/src/lib/constants.ts) (`VERIFICATION_TOKEN_EXPIRY_MS`, `VERIFICATION_CODE_EXPIRY_MS`, `RESET_TOKEN_EXPIRY_MS`, `SESSION_EXPIRY_MS`, `NATIVE_SESSION_IDLE_MS`, `NATIVE_SESSION_ABSOLUTE_MS`) — alongside the code's attempt cap (`VERIFICATION_CODE_MAX_ATTEMPTS`, 5) and resend cooldown (`VERIFICATION_RESEND_COOLDOWN_MS`, 60 seconds).
 
 ---
 
@@ -39,7 +42,8 @@ apps/api/src/modules/auth/
 ├── guards/                      # JsonContentTypeGuard (session routes)
 ├── infrastructure/              # Adapters: Drizzle repos, Bcrypt, JWT
 ├── tasks/                       # AuthCleanupTask (cron)
-└── utils/cookie.utils.ts        # Refresh-cookie names, domain, set/clear helpers
+├── utils/cookie.utils.ts        # Refresh-cookie names, domain, set/clear helpers
+└── utils/native-client.ts       # Native app detection: Knowtis-Client + exact Origin
 ```
 
 > Package APIs are documented in each package README: [`@jovandyaz/auth`](../packages/auth/README.md), [`@jovandyaz/auth-react`](../packages/auth-react/README.md), [`@jovandyaz/auth-nestjs`](../packages/auth-nestjs/README.md). How the app wires them is in [Packages](#packages) below.
@@ -76,13 +80,15 @@ Handlers depend on **port interfaces** (injected via NestJS DI with `Symbol` tok
 
 `POST /auth/login` → Passport `LocalStrategy` → verify credentials → generate tokens → create session → set refresh cookie → `200 { user, tokens: { accessToken } }`
 
-The wire `tokens` object carries **only `accessToken`** (`AuthSessionController.respondWithTokens`); the refresh token travels in the cookie. The shared `AuthResponse` type in `@jovandyaz/auth` still declares `tokens: AuthTokens` with a `refreshToken` field, so the type is wider than the response — consumers must not rely on `tokens.refreshToken` being present.
+For a web client the wire `tokens` object carries **only `accessToken`** (`AuthSessionController.respondWithTokens`); the refresh token travels in the cookie. A [native client](#native-clients) gets `refreshToken` too, and no cookie. The shared `AuthResponse` type in `@jovandyaz/auth` still declares `tokens: AuthTokens` with a `refreshToken` field, so the type is wider than the response — consumers must not rely on `tokens.refreshToken` being present.
 
 ### Token Refresh
 
 `POST /auth/refresh` → read refresh token from the HttpOnly cookie, falling back to `refreshToken` in the JSON body (`RefreshTokenDto`) → verify + hash → find session → check expiry → mark session rotated → issue new tokens **in the same family** → set new cookie → `200 { accessToken }`
 
 **Rotation & token-family theft detection:** Refresh tokens are grouped by a `familyId` (issued at login). Each refresh stamps the current session `rotatedAt` and issues a fresh token in the same family. Reusing an already-rotated (or missing) token **past a 30s grace window** (`REFRESH_TOKEN_GRACE_MS`) is treated as theft → only **that family** is revoked (`deleteByFamilyId`), never every session the user owns. The grace window lets concurrent tabs refresh simultaneously without a false-positive theft signal. Legacy tokens carrying no `familyId` (pre-rotation) are simply rejected; rotated sessions are pruned after the grace window.
+
+**Native session lifetime:** a session opened with `SessionContext.client: 'native'` signs `client: 'native'` and `familyIssuedAt` (epoch seconds when the family began) into both tokens, and rotation carries both forward unchanged. Each session then expires at the earlier of `now + NATIVE_SESSION_IDLE_MS` and the family start plus `NATIVE_SESSION_ABSOLUTE_MS` (`resolveSessionExpiry`); a guest (`isAnonymous`) gets only the idle window, because it has no credential to sign back in with and a capped guest would lose its identity and, once the guest cleanup runs, its notes. The refresh JWT `exp` matches that expiry, so a refresh after the absolute cap is refused by `verifyRefreshToken` with `INVALID_REFRESH_TOKEN` before any session is read. `RefreshTokensHandler` checks the cap again as defence in depth: a registered native token past it, or one carrying no `familyIssuedAt`, revokes the whole family (`deleteByFamilyId`) and fails with `SESSION_EXPIRED`. The family start lives only in the signed token, so there is no `sessions` column for it. Web sessions carry neither claim and keep `SESSION_EXPIRY_MS` and `JWT_REFRESH_EXPIRES_IN`.
 
 ### Logout
 
@@ -129,6 +135,25 @@ Passing `anonymousToken` in the body reuses the same identity instead of minting
 **Migration to a real account:** `login` and `register` accept optional `anonymousUserId` + `anonymousToken`. After authenticating, the anonymous token is verified as an identity proof (`verifyMigrationProof` — signature + claims + DB match, expiry ignored) and the anonymous user's data (notes, AI usage) is migrated via `DrizzleAnonymousDataMigrationRepository`. Migration failures are logged but never block login/registration.
 
 **Cleanup:** `AuthCleanupTask` (`@Cron`, daily 03:00) prunes stale anonymous users and expired email verification rows.
+
+### Native clients
+
+The Capacitor iOS app carries the refresh token itself instead of in the `rid` cookie. `resolveNativePlatform` (`utils/native-client.ts`) treats a request as native only when **both** hold: `Knowtis-Client` is exactly `ios` (no trimming or case folding) **and** `Origin` is exactly the iOS WebView origin, `NATIVE_ORIGINS.ios` (`capacitor://localhost`). Android is not accepted yet: `Knowtis-Client: android` from `https://localhost` gets the web flow like any other caller. Any page can send the header, but the browser sets `Origin` itself, so a web origin sending it (even a script injected into the web app) still gets the web flow: refresh cookie, no refresh token in the body, `SESSION_EXPIRY_MS` lifetime. Nothing in the request body takes part in the decision.
+
+A native request skips every cookie helper, so no native response carries `Set-Cookie`:
+
+| Route                                     | Native response                                    |
+| ----------------------------------------- | -------------------------------------------------- |
+| `POST /auth/login`, `POST /auth/register` | `{ user, tokens: { accessToken, refreshToken } }`  |
+| `POST /auth/anonymous`                    | `{ user, accessToken, refreshToken }`              |
+| `POST /auth/refresh`                      | `{ accessToken, refreshToken }`, the rotated pair  |
+| `POST /auth/logout`                       | `204`; the session named by the body token is gone |
+
+Native `refresh` and `logout` read only `refreshToken` from the JSON body and ignore any `rid` or `rid_bo` cookie; a native `refresh` without it is a `400`, a native `logout` without it is a no-op `204`. Login, register and anonymous open the session with `SessionContext.client: 'native'`, which gives it the [native lifetime](#token-refresh). A refresh keeps whatever lifetime the token's signed claims name, so the transport a refresh arrives on never changes it.
+
+Every native response the controller sends, refusals included, carries `Cache-Control: no-store` (`identifyNativeClient` sets it before any return or throw). A refusal from a guard or the validation pipe comes before the request is identified as native and goes without it; none of those carries a token.
+
+`buildAllowedOrigins` adds `NATIVE_ORIGINS.ios` to the CORS allowlist in every environment, which the Socket.IO adapter shares. `buildCorsOptions` sets no `allowedHeaders`, so a preflight reflects the requested headers and `Knowtis-Client` passes without its own entry.
 
 ---
 

@@ -23,7 +23,27 @@ import type {
 import type { JwtPayload, TokenService } from '../ports/token.service';
 import type { UserRepository } from '../ports/user.repository';
 import { TokenHasher } from '../services/token-hasher.service';
-import { createSessionWithTokens } from './shared/create-session';
+import {
+  createSessionWithTokens,
+  resolveSessionExpiry,
+} from './shared/create-session';
+
+function hasOutlivedAbsoluteLifetime(payload: JwtPayload): boolean {
+  if (payload.client !== 'native') {
+    return false;
+  }
+  if (payload.familyIssuedAt === undefined) {
+    return true;
+  }
+  const now = Date.now();
+  const expiresAt = resolveSessionExpiry({
+    client: payload.client,
+    isAnonymous: payload.isAnonymous === true,
+    familyIssuedAt: payload.familyIssuedAt,
+    now,
+  });
+  return expiresAt.getTime() <= now;
+}
 
 @Injectable()
 export class RefreshTokensHandler {
@@ -55,6 +75,11 @@ export class RefreshTokensHandler {
 
     if (!session) {
       return this.handleMissingSession(payload);
+    }
+
+    if (hasOutlivedAbsoluteLifetime(payload)) {
+      await this.sessionRepository.deleteByFamilyId(session.familyId);
+      return err(AuthErrors.sessionExpired());
     }
 
     if (session.expiresAt < new Date()) {
@@ -137,6 +162,8 @@ export class RefreshTokensHandler {
         userAgent: session.userAgent ?? undefined,
         ipAddress: session.ipAddress ?? undefined,
         ...(payload.isAnonymous && { isAnonymous: true }),
+        client: payload.client,
+        familyIssuedAt: payload.familyIssuedAt,
       }
     );
     if (tokensResult.isErr()) {

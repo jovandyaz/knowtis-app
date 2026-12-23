@@ -9,7 +9,7 @@ import {
   RefreshTokensHandler,
   RegisterUserHandler,
 } from '@jovandyaz/auth-nestjs';
-import type { RequestUser } from '@jovandyaz/auth/server';
+import type { RequestUser, SessionContext } from '@jovandyaz/auth/server';
 import {
   BadRequestException,
   Body,
@@ -48,6 +48,28 @@ import {
   setRefreshTokenCookie,
   type CookieConfig,
 } from './utils/cookie.utils';
+import {
+  NATIVE_CLIENT_HEADER,
+  resolveNativePlatform,
+} from './utils/native-client';
+
+const NATIVE_SESSION = { client: 'native' } as const satisfies Pick<
+  SessionContext,
+  'client'
+>;
+
+/** Marks a native response `no-store` before any return or throw, so its refusals stay out of caches too. */
+function identifyNativeClient(
+  res: Response,
+  origin: string | undefined,
+  clientHeader: string | undefined
+): boolean {
+  const isNative = resolveNativePlatform(origin, clientHeader) !== null;
+  if (isNative) {
+    res.setHeader('Cache-Control', 'no-store');
+  }
+  return isNative;
+}
 
 @ApiTags('Authentication')
 @ApiResponse({ status: 415, description: 'Content-Type is not JSON' })
@@ -95,8 +117,21 @@ export class AuthSessionController {
   async createAnonymousSession(
     @Body() dto: AnonymousSessionDto,
     @Res({ passthrough: true }) res: Response,
-    @Headers('origin') origin?: string
+    @Headers('origin') origin?: string,
+    @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
+    if (identifyNativeClient(res, origin, clientHeader)) {
+      const session = await this.anonymousAuthService.createAnonymousSession(
+        dto.anonymousToken,
+        NATIVE_SESSION
+      );
+      return {
+        user: session.user,
+        accessToken: session.accessToken,
+        refreshToken: session.refreshToken,
+      };
+    }
+
     const session = await this.anonymousAuthService.createAnonymousSession(
       dto.anonymousToken
     );
@@ -122,8 +157,10 @@ export class AuthSessionController {
     @Res({ passthrough: true }) res: Response,
     @Headers('user-agent') userAgent?: string,
     @Ip() ipAddress?: string,
-    @Headers('origin') origin?: string
+    @Headers('origin') origin?: string,
+    @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
+    const isNative = identifyNativeClient(res, origin, clientHeader);
     const result = await this.loginHandler.login(
       {
         id: user.id,
@@ -131,7 +168,7 @@ export class AuthSessionController {
         name: user.name,
         avatarUrl: user.avatarUrl ?? null,
       },
-      { userAgent, ipAddress }
+      { userAgent, ipAddress, ...(isNative && NATIVE_SESSION) }
     );
 
     const data = unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
@@ -150,7 +187,7 @@ export class AuthSessionController {
       }
     }
 
-    return this.respondWithTokens(res, data, origin);
+    return this.respondWithTokens(res, data, origin, isNative);
   }
 
   @ApiOperation({ summary: 'Register a new user account' })
@@ -164,11 +201,14 @@ export class AuthSessionController {
     @Res({ passthrough: true }) res: Response,
     @Headers('user-agent') userAgent?: string,
     @Ip() ipAddress?: string,
-    @Headers('origin') origin?: string
+    @Headers('origin') origin?: string,
+    @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
+    const isNative = identifyNativeClient(res, origin, clientHeader);
     const result = await this.registerHandler.execute(dto, {
       userAgent,
       ipAddress,
+      ...(isNative && NATIVE_SESSION),
     });
     const data = unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
 
@@ -187,7 +227,7 @@ export class AuthSessionController {
       }
     }
 
-    return this.respondWithTokens(res, data, origin);
+    return this.respondWithTokens(res, data, origin, isNative);
   }
 
   @ApiOperation({ summary: 'Refresh access token' })
@@ -201,8 +241,13 @@ export class AuthSessionController {
     @Req() req: Request,
     @Body() dto: RefreshTokenDto,
     @Res({ passthrough: true }) res: Response,
-    @Headers('origin') origin?: string
+    @Headers('origin') origin?: string,
+    @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
+    if (identifyNativeClient(res, origin, clientHeader)) {
+      return this.refreshNative(dto.refreshToken);
+    }
+
     const cookieConfig = this.cookieConfigFor(origin);
     const refreshToken = this.extractRefreshToken(req, dto, cookieConfig.name);
 
@@ -231,18 +276,41 @@ export class AuthSessionController {
     @Req() req: Request,
     @Body() body: RefreshTokenDto,
     @Res({ passthrough: true }) res: Response,
-    @Headers('origin') origin?: string
+    @Headers('origin') origin?: string,
+    @Headers(NATIVE_CLIENT_HEADER) clientHeader?: string
   ) {
+    if (identifyNativeClient(res, origin, clientHeader)) {
+      await this.revokeSession(body.refreshToken);
+      return;
+    }
+
     const cookieConfig = this.cookieConfigFor(origin);
     const refreshToken = this.extractRefreshToken(req, body, cookieConfig.name);
 
-    if (refreshToken) {
-      const result = await this.logoutHandler.execute(refreshToken);
-      unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
-    }
+    await this.revokeSession(refreshToken);
 
     clearLegacyHostOnlyCookie(res, cookieConfig);
     clearRefreshTokenCookie(res, cookieConfig);
+  }
+
+  private async refreshNative(refreshToken: string | undefined) {
+    if (!refreshToken) {
+      throw new BadRequestException('Refresh token is required');
+    }
+
+    const result = await this.refreshHandler.execute(refreshToken);
+    const data = unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
+
+    return { accessToken: data.accessToken, refreshToken: data.refreshToken };
+  }
+
+  private async revokeSession(refreshToken: string | undefined): Promise<void> {
+    if (!refreshToken) {
+      return;
+    }
+
+    const result = await this.logoutHandler.execute(refreshToken);
+    unwrapOrThrow(result, AUTH_ERROR_STATUS_MAP);
   }
 
   private extractRefreshToken(
@@ -281,8 +349,19 @@ export class AuthSessionController {
       user: unknown;
       tokens: { accessToken: string; refreshToken: string };
     },
-    origin: string | undefined
+    origin: string | undefined,
+    isNative: boolean
   ) {
+    if (isNative) {
+      return {
+        user: data.user,
+        tokens: {
+          accessToken: data.tokens.accessToken,
+          refreshToken: data.tokens.refreshToken,
+        },
+      };
+    }
+
     const cookieConfig = this.cookieConfigFor(origin);
     clearLegacyHostOnlyCookie(res, cookieConfig);
     setRefreshTokenCookie(res, data.tokens.refreshToken, cookieConfig);

@@ -1,4 +1,6 @@
 export const SESSION_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+export const NATIVE_SESSION_IDLE_MS = 30 * 24 * 60 * 60 * 1000;
+export const NATIVE_SESSION_ABSOLUTE_MS = 90 * 24 * 60 * 60 * 1000;
 
 /** Window after rotation where the previous refresh token is still accepted, so
  *  concurrent refreshes (multiple tabs) aren't flagged as theft. */
