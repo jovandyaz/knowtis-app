@@ -15,6 +15,10 @@ export const ArtifactErrorCodes = {
   INVALID_QUIZ_SCOPE: 'INVALID_QUIZ_SCOPE',
   INVALID_QUIZ_ANSWER: 'INVALID_QUIZ_ANSWER',
   INVALID_CARD_INDEX: 'INVALID_CARD_INDEX',
+  ARTIFACT_DRAFT_NOT_FOUND: 'ARTIFACT_DRAFT_NOT_FOUND',
+  ARTIFACT_VERSION_NOT_FOUND: 'ARTIFACT_VERSION_NOT_FOUND',
+  ARTIFACT_NOTE_NOT_FOUND: 'ARTIFACT_NOTE_NOT_FOUND',
+  HTML_ARTIFACT_REJECTED: 'HTML_ARTIFACT_REJECTED',
 } as const;
 
 export type ArtifactErrorCode =
@@ -89,5 +93,29 @@ export const ArtifactErrors = {
     createArtifactError(
       ArtifactErrorCodes.INVALID_CARD_INDEX,
       `Card ${cardIndex} is not part of this deck`
+    ),
+
+  draftNotFound: (toolCallId: string) =>
+    createArtifactError(
+      ArtifactErrorCodes.ARTIFACT_DRAFT_NOT_FOUND,
+      `Artifact draft not found: ${toolCallId}`
+    ),
+
+  versionNotFound: (version: number) =>
+    createArtifactError(
+      ArtifactErrorCodes.ARTIFACT_VERSION_NOT_FOUND,
+      `Artifact version not found: ${version}`
+    ),
+
+  noteNotFound: (noteId: string) =>
+    createArtifactError(
+      ArtifactErrorCodes.ARTIFACT_NOTE_NOT_FOUND,
+      `Note not found: ${noteId}`
+    ),
+
+  htmlRejected: (reason: string) =>
+    createArtifactError(
+      ArtifactErrorCodes.HTML_ARTIFACT_REJECTED,
+      `The HTML cannot be saved: ${reason}`
     ),
 } as const;

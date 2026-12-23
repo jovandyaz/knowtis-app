@@ -6,6 +6,7 @@ import { PaginatedAuditQueryDto } from '../../modules/admin/dto/paginated-audit-
 import { PaginatedUsersQueryDto } from '../../modules/admin/dto/paginated-users-query.dto';
 import { ListConversationsQueryDto } from '../../modules/agent/dto/list-conversations-query.dto';
 import { PaginatedCandidatesQueryDto } from '../../modules/ai/dto/paginated-candidates-query.dto';
+import { HtmlArtifactVersionsQueryDto } from '../../modules/artifacts/dto/artifacts.dto';
 import { MAX_LIMIT, MAX_PAGE } from './pagination.constants';
 
 const PAGINATED_QUERY_DTOS = [
@@ -13,6 +14,7 @@ const PAGINATED_QUERY_DTOS = [
   { route: 'GET /admin/audit', dto: PaginatedAuditQueryDto },
   { route: 'GET /admin/users', dto: PaginatedUsersQueryDto },
   { route: 'GET /ai/catalog/candidates', dto: PaginatedCandidatesQueryDto },
+  { route: 'GET /artifacts/:id/versions', dto: HtmlArtifactVersionsQueryDto },
 ];
 
 const EXPONENT_FORM = '1e21';

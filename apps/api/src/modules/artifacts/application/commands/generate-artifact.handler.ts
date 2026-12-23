@@ -7,7 +7,7 @@ import type { ZodType } from 'zod';
 import {
   AI_ACTION,
   type ArtifactContent,
-  type ArtifactType,
+  type GeneratedArtifactType,
 } from '@knowtis/shared-types';
 
 import type { AiExecutionContext } from '../../../ai/domain/execution-context/ai-execution-context';
@@ -36,10 +36,10 @@ interface GenerateArtifactInput {
   noteId: string;
   noteContent: string;
   noteTitle: string;
-  type: ArtifactType;
+  type: GeneratedArtifactType;
 }
 
-const ACTION_MAP: Record<ArtifactType, SupportedAIAction> = {
+const ACTION_MAP: Record<GeneratedArtifactType, SupportedAIAction> = {
   flashcard_deck: AI_ACTION.GENERATE_FLASHCARDS,
   quiz: AI_ACTION.GENERATE_QUIZ,
   summary: AI_ACTION.GENERATE_SUMMARY,
@@ -53,7 +53,7 @@ const SCHEMA_MAP = {
   mind_map: mindMapOutputSchema,
 } as const;
 
-const TITLE_PREFIX_MAP: Record<ArtifactType, string> = {
+const TITLE_PREFIX_MAP: Record<GeneratedArtifactType, string> = {
   flashcard_deck: 'Flashcards',
   quiz: 'Quiz',
   summary: 'Summary',

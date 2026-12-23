@@ -5,7 +5,7 @@ import { ArrowLeft } from 'lucide-react';
 
 import { useArtifacts } from '@knowtis/data-access-artifacts';
 import { Button } from '@knowtis/design-system';
-import type { Artifact } from '@knowtis/shared-types';
+import { ARTIFACT_TYPE, type Artifact } from '@knowtis/shared-types';
 
 import { ARTIFACT_ROW_ID_ATTRIBUTE } from './artifact-row';
 import { ArtifactGeneratorButton } from './ArtifactGenerator';
@@ -94,7 +94,7 @@ export function StudyToolsTab(props: StudyToolsTabProps) {
     </div>
   );
 
-  if (!selected) {
+  if (!selected || selected.type === ARTIFACT_TYPE.HTML) {
     return list;
   }
 

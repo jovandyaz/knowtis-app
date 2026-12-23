@@ -470,6 +470,20 @@
       "when": 1792314398749,
       "tag": "0066_memory_controls",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1797995078374,
+      "tag": "0067_html_artifact_type",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1797995102229,
+      "tag": "0068_artifact_versions",
+      "breakpoints": true
     }
   ]
 }

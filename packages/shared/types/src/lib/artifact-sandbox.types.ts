@@ -80,3 +80,13 @@ export type SandboxFrameMessage =
   | ((SandboxResizeMessage | SandboxErrorMessage | SandboxUncontainedMessage) &
       SandboxRenderReport)
   | SandboxNavigatedAwayMessage;
+
+/** The link types that name a resource hint, which no artifact may use: the sandbox strips them and the API refuses to store them. */
+export const RESOURCE_HINT_RELS: readonly string[] = [
+  'dns-prefetch',
+  'preconnect',
+  'prefetch',
+  'prerender',
+  'preload',
+  'modulepreload',
+];

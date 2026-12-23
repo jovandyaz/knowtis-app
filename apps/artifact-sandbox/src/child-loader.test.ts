@@ -16,13 +16,14 @@ import {
   vi,
 } from 'vitest';
 
+import { RESOURCE_HINT_RELS } from '@knowtis/shared-types';
+
 import {
   aliveMessage,
   childDocumentMessage,
   probeMessage,
   writtenMessage,
 } from './bridge-protocol';
-import { RESOURCE_HINT_RELS } from './containment-prelude';
 import {
   injectFrameRuntime,
   injectScriptlessCsp,

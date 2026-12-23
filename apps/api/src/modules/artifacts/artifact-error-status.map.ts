@@ -15,4 +15,8 @@ export const ARTIFACT_ERROR_STATUS_MAP: Record<string, HttpStatus> = {
   [ArtifactErrorCodes.INVALID_QUIZ_SCOPE]: HttpStatus.BAD_REQUEST,
   [ArtifactErrorCodes.INVALID_QUIZ_ANSWER]: HttpStatus.BAD_REQUEST,
   [ArtifactErrorCodes.INVALID_CARD_INDEX]: HttpStatus.BAD_REQUEST,
+  [ArtifactErrorCodes.ARTIFACT_DRAFT_NOT_FOUND]: HttpStatus.NOT_FOUND,
+  [ArtifactErrorCodes.ARTIFACT_VERSION_NOT_FOUND]: HttpStatus.NOT_FOUND,
+  [ArtifactErrorCodes.ARTIFACT_NOTE_NOT_FOUND]: HttpStatus.NOT_FOUND,
+  [ArtifactErrorCodes.HTML_ARTIFACT_REJECTED]: HttpStatus.UNPROCESSABLE_ENTITY,
 };
