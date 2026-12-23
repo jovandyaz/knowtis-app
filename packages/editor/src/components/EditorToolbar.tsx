@@ -345,7 +345,9 @@ function ToolbarBody({
       className={cn(
         'pointer-events-none z-10 w-full',
         'sticky top-0 mb-4',
-        'max-md:fixed max-md:bottom-3 max-md:left-0 max-md:right-0 max-md:top-auto max-md:mb-0 max-md:px-4 max-md:pb-[env(safe-area-inset-bottom)]'
+        'max-md:fixed max-md:left-0 max-md:right-0 max-md:top-auto max-md:mb-0 max-md:px-4',
+        'max-md:bottom-[calc(0.75rem+var(--app-keyboard-inset,0px))]',
+        'max-md:pb-[max(0px,calc(env(safe-area-inset-bottom)-var(--app-keyboard-inset,0px)))]'
       )}
     >
       <div

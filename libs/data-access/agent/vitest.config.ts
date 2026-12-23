@@ -16,6 +16,10 @@ export default defineConfig({
   },
   resolve: {
     alias: {
+      '@jovandyaz/auth': resolve(
+        __dirname,
+        '../../../packages/auth/src/index.ts'
+      ),
       '@knowtis/api-client': resolve(
         __dirname,
         '../../api-client/src/index.ts'

@@ -10,6 +10,7 @@ import {
 } from '@/hooks/useShareActionLock';
 import { useVerifyEmailGate } from '@/hooks/useVerifyEmailGate';
 import { TERMINAL_ACCESS_STATUSES } from '@/lib/access-status';
+import { shareableUrl } from '@/lib/shareable-url';
 import { useAuthUser } from '@jovandyaz/auth-react';
 import { Globe, Lock } from 'lucide-react';
 import { toast } from 'sonner';
@@ -164,9 +165,7 @@ function ShareDialogAccess({
       ? authority.data.shareToken
       : initialToken;
   const linkIsOpen = generalAccess === GENERAL_ACCESS.ANYONE_WITH_LINK;
-  const shareUrl = shareToken
-    ? `${window.location.origin}${sharedNotePath(shareToken)}`
-    : null;
+  const shareUrl = shareToken ? shareableUrl(sharedNotePath(shareToken)) : null;
   const denied =
     ApiClientError.isApiClientError(refreshError) &&
     TERMINAL_ACCESS_STATUSES.has(refreshError.status);

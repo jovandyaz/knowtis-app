@@ -1,5 +1,11 @@
-import { EMAIL_VERIFICATION_TOKEN_REPOSITORY } from '@jovandyaz/auth-nestjs';
-import type { EmailVerificationTokenRepository } from '@jovandyaz/auth-nestjs';
+import {
+  EMAIL_VERIFICATION_TOKEN_REPOSITORY,
+  SESSION_REPOSITORY,
+} from '@jovandyaz/auth-nestjs';
+import type {
+  EmailVerificationTokenRepository,
+  SessionRepository,
+} from '@jovandyaz/auth-nestjs';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 
@@ -14,7 +20,9 @@ export class AuthCleanupTask {
   constructor(
     private readonly anonymousUserRepository: DrizzleAnonymousUserRepository,
     @Inject(EMAIL_VERIFICATION_TOKEN_REPOSITORY)
-    private readonly verificationTokenRepository: EmailVerificationTokenRepository
+    private readonly verificationTokenRepository: EmailVerificationTokenRepository,
+    @Inject(SESSION_REPOSITORY)
+    private readonly sessionRepository: SessionRepository
   ) {}
 
   @Cron(CronExpression.EVERY_DAY_AT_3AM)
@@ -23,6 +31,7 @@ export class AuthCleanupTask {
 
     await this.pruneAbandonedAnonymousUsers(now);
     await this.pruneExpiredVerificationTokens(now);
+    await this.pruneExpiredSessions(now);
   }
 
   private async pruneAbandonedAnonymousUsers(now: Date): Promise<void> {
@@ -51,6 +60,14 @@ export class AuthCleanupTask {
         'Expired verification token cleanup failed',
         stackOf(error)
       );
+    }
+  }
+
+  private async pruneExpiredSessions(now: Date): Promise<void> {
+    try {
+      await this.sessionRepository.deleteExpired(now);
+    } catch (error) {
+      this.logger.error('Expired session cleanup failed', stackOf(error));
     }
   }
 }

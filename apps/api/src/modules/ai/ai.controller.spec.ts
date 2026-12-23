@@ -23,6 +23,7 @@ import {
 
 import { RolesGuard } from '../authorization/roles.guard';
 import { FeatureFlagGuard } from '../feature-flags/feature-flag.guard';
+import { applyBodyParsersExcludingOauth } from '../oauth/oidc-mount.middleware';
 import { AIController, MAX_VOICE_NOTE_BYTES } from './ai.controller';
 import { CompleteTextHandler } from './application/commands/complete-text.handler';
 import { VoiceNoteHandler } from './application/commands/voice-note.handler';
@@ -218,7 +219,8 @@ describe('POST /ai/voice-note', () => {
       .useValue({ canActivate: () => true })
       .compile();
 
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication({ bodyParser: false });
+    applyBodyParsersExcludingOauth(app);
     await app.listen(0);
     base = await app.getUrl();
   });

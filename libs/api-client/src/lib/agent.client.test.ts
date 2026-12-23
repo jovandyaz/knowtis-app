@@ -586,6 +586,28 @@ describe('AgentClient – auth/transport failure paths', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it('refuses to connect to a guessed origin outside development', () => {
+    vi.stubEnv('DEV', false);
+    vi.stubEnv('VITE_WS_URL', undefined);
+    vi.stubEnv('VITE_API_URL', undefined);
+    const unconfigured = new AgentClient();
+    unconfigured.setTokenProvider({
+      getAccessToken: () => 'token',
+      clearTokens: vi.fn(),
+    });
+
+    expect(() =>
+      unconfigured.sendMessage('hi', {
+        onChunk: vi.fn(),
+        onDone: vi.fn(),
+        onError: vi.fn(),
+        onTurnSettled: vi.fn(),
+      })
+    ).toThrow('VITE_WS_URL or VITE_API_URL must be set outside development');
+    expect(io).not.toHaveBeenCalled();
   });
 
   it('calls onError with AUTH_REQUIRED when no token and no refresh handler', async () => {

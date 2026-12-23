@@ -1,8 +1,7 @@
 import { useTranslation } from 'react-i18next';
 
-import { redirectToLoginWithReload } from '@/auth/redirect-to-login';
+import { useSignOut } from '@/auth/use-sign-out';
 import { useSettingsStore } from '@/stores/settings.store';
-import { useLogout } from '@jovandyaz/auth-react';
 import { LogOut } from 'lucide-react';
 
 import { Button } from '@knowtis/design-system';
@@ -11,16 +10,12 @@ import { SectionHeader } from '../SectionHeader';
 
 export function AccountSection() {
   const { t } = useTranslation('common');
-  const { mutate: logout } = useLogout();
+  const signOut = useSignOut();
   const close = useSettingsStore((s) => s.close);
 
   const handleLogout = () => {
-    logout(undefined, {
-      onSuccess: () => {
-        close();
-        redirectToLoginWithReload();
-      },
-    });
+    close();
+    signOut();
   };
 
   return (

@@ -129,6 +129,46 @@ describe('HttpClient', () => {
     });
   });
 
+  describe('default headers', () => {
+    function okResponse() {
+      return { ok: true, status: 200, json: () => Promise.resolve({}) };
+    }
+
+    function sentHeaders(): Record<string, string> {
+      const init = mockFetch.mock.calls[0]?.[1] as RequestInit;
+      return init.headers as Record<string, string>;
+    }
+
+    it('sends them with every request', async () => {
+      mockFetch.mockResolvedValue(okResponse());
+      client.setDefaultHeaders({ 'Knowtis-Client': 'ios' });
+
+      await client.post('/auth/refresh', {}, { skipAuth: true });
+
+      expect(sentHeaders()).toMatchObject({
+        'Content-Type': 'application/json',
+        'Knowtis-Client': 'ios',
+      });
+    });
+
+    it("lets a request's own headers override them", async () => {
+      mockFetch.mockResolvedValue(okResponse());
+      client.setDefaultHeaders({ 'Knowtis-Client': 'ios' });
+
+      await client.get('/test', { headers: { 'Knowtis-Client': 'other' } });
+
+      expect(sentHeaders()['Knowtis-Client']).toBe('other');
+    });
+
+    it('sends none until they are set', async () => {
+      mockFetch.mockResolvedValue(okResponse());
+
+      await client.get('/test');
+
+      expect(sentHeaders()).not.toHaveProperty('Knowtis-Client');
+    });
+  });
+
   describe('error handling', () => {
     it('should throw ApiClientError on non-ok response', async () => {
       mockFetch.mockResolvedValue(
@@ -170,6 +210,19 @@ describe('HttpClient', () => {
       expect(
         (await captureError(client.patch('/test', {}))).details
       ).toBeUndefined();
+    });
+
+    it('fails like an unanswered request when the body never finishes', async () => {
+      const stalled = new ReadableStream({
+        start: (body) =>
+          body.error(new DOMException('signal timed out', 'TimeoutError')),
+      });
+      mockFetch.mockResolvedValue(new Response(stalled, { status: 200 }));
+
+      const error = await captureError(client.post('/auth/refresh', {}));
+
+      expect(error).toBeInstanceOf(ApiClientError);
+      expect(error.status).toBe(0);
     });
 
     it('should handle 204 No Content', async () => {

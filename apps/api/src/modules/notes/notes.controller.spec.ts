@@ -28,6 +28,7 @@ import { MAX_IMAGE_BYTES, STORED_IMAGE_HOST } from '@knowtis/shared-util';
 import { createValidationPipe } from '../../config/validation-pipe';
 import { MCP_BODY_FIELDS_SCOPE_KEY } from '../mcp/decorators/require-mcp-scope.decorator';
 import { MCP_SCOPES } from '../mcp/mcp-token';
+import { applyBodyParsersExcludingOauth } from '../oauth/oidc-mount.middleware';
 import {
   CreateNoteHandler,
   DeleteNoteHandler,
@@ -181,7 +182,8 @@ async function startNotesApp(providers: Provider[]): Promise<INestApplication> {
     .useValue({ canActivate: () => true })
     .compile();
 
-  const app = moduleRef.createNestApplication();
+  const app = moduleRef.createNestApplication({ bodyParser: false });
+  applyBodyParsersExcludingOauth(app);
   app.useGlobalPipes(createValidationPipe());
   await app.listen(0);
   return app;
@@ -247,6 +249,39 @@ describe('NotesController route order', () => {
     expect(Object.keys(body)).toEqual([...SUPERTAGS]);
     expect(findOne).not.toHaveBeenCalled();
   });
+});
+
+describe('a urlencoded body on a route that accepts an empty one', () => {
+  const update = vi.fn().mockResolvedValue(ok(noteEntity));
+  const rotate = vi.fn().mockResolvedValue(ok(noteEntity));
+  let app: INestApplication;
+
+  beforeAll(async () => {
+    app = await startNotesApp([
+      { provide: UpdateNoteHandler, useValue: { execute: update } },
+      { provide: RotateShareLinkHandler, useValue: { execute: rotate } },
+    ]);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it.each([
+    ['PATCH', '', update],
+    ['POST', '/share-link/rotate', rotate],
+  ])(
+    'is refused by %s /notes/:id%s before the handler runs',
+    async (method, suffix, execute) => {
+      const response = await fetch(
+        `${await app.getUrl()}/notes/${noteEntity.id}${suffix}`,
+        { method, body: new URLSearchParams({ title: 'Renamed' }) }
+      );
+
+      expect(execute).not.toHaveBeenCalled();
+      expect(response.status).toBe(415);
+    }
+  );
 });
 
 describe('the anonymous note limit over HTTP', () => {

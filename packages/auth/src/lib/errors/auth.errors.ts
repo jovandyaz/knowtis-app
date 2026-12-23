@@ -93,10 +93,10 @@ export const AuthErrors = {
       'Invalid refresh token'
     ),
 
-  tokenReuseDetected: (userId: string) =>
+  tokenReuseDetected: () =>
     createAuthError(
       AuthErrorCodes.TOKEN_REUSE_DETECTED,
-      `Token reuse detected for user ${userId}. All sessions invalidated.`
+      'Token reuse detected. All sessions of this login were invalidated.'
     ),
 
   sessionNotFound: () =>

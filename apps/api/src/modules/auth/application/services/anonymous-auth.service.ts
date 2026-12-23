@@ -8,6 +8,7 @@ import {
   TokenHasher,
 } from '@jovandyaz/auth-nestjs';
 import type { SessionRepository, TokenService } from '@jovandyaz/auth-nestjs';
+import type { SessionContext } from '@jovandyaz/auth/server';
 import {
   Inject,
   Injectable,
@@ -63,7 +64,8 @@ export class AnonymousAuthService {
    * is reused instead of minting a new user.
    */
   async createAnonymousSession(
-    existingToken?: string
+    existingToken?: string,
+    context: Pick<SessionContext, 'client'> = {}
   ): Promise<AnonymousSession> {
     const existingUser = existingToken
       ? await this.resolveExistingAnonymousUser(existingToken)
@@ -76,7 +78,12 @@ export class AnonymousAuthService {
         sessionRepository: this.sessionRepository,
         tokenHasher: this.tokenHasher,
       },
-      { userId: user.id, email: user.email, isAnonymous: true }
+      {
+        userId: user.id,
+        email: user.email,
+        isAnonymous: true,
+        client: context.client,
+      }
     );
 
     if (tokensResult.isErr()) {

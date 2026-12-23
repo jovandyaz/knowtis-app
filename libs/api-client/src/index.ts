@@ -50,13 +50,25 @@ export type {
   AgentTurnSettledPayload,
 } from './lib/agent.client';
 
-export { deriveWsBaseUrl } from './lib/ws-url';
+export { resolveWsBaseUrl } from './lib/ws-url';
 
 export {
-  AUTH_REFRESH_LOCK,
+  markSessionOwnerChange,
   refreshSessionTokens,
-  withAuthRefreshLock,
+  replaceSession,
+  rotateSessionTokens,
+  withSameSessionOwner,
+  withSessionLock,
+  type ConfirmSessionOwner,
+  type RefreshTokenVault,
+  type SessionRequest,
 } from './lib/session-refresh';
+
+export {
+  isSignOutRequested,
+  requestSignOut,
+  settleSignOut,
+} from './lib/sign-out-request';
 
 export {
   classifyRefreshFailure,

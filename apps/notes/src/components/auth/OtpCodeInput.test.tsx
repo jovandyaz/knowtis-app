@@ -79,6 +79,13 @@ describe('OtpCodeInput', () => {
     );
   });
 
+  it('keeps its large size at md, past the design-system md:text-sm', () => {
+    render(<ControlledCode />);
+
+    expect(screen.getByLabelText(LABEL)).toHaveClass('md:text-2xl');
+    expect(screen.getByLabelText(LABEL).classList).not.toContain('md:text-sm');
+  });
+
   it('takes the browser out of the paste', async () => {
     render(<ControlledCode />);
 

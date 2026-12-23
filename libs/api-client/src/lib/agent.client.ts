@@ -22,7 +22,7 @@ import {
   type RefreshOutcome,
   type TokenRefreshPolicy,
 } from './token-refresh-policy';
-import { deriveWsBaseUrl } from './ws-url';
+import { resolveWsBaseUrl } from './ws-url';
 
 export interface AgentSource {
   id: string;
@@ -613,17 +613,7 @@ export class AgentClient {
   }
 
   private getWsUrl(): string {
-    if (this.wsUrl) {
-      return this.wsUrl;
-    }
-
-    const apiUrl = import.meta.env?.['VITE_API_URL'];
-    const baseUrl =
-      import.meta.env?.['VITE_WS_URL'] ||
-      (apiUrl && deriveWsBaseUrl(apiUrl)) ||
-      'http://localhost:3333';
-
-    return `${baseUrl}/agent`;
+    return this.wsUrl || `${resolveWsBaseUrl()}/agent`;
   }
 
   private ensureSocket(): void {

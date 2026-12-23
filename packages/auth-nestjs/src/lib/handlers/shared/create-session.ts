@@ -1,17 +1,34 @@
 import { randomUUID } from 'node:crypto';
 
-import { SESSION_EXPIRY_MS, UserId } from '@jovandyaz/auth/server';
-import type { AuthDomainError, AuthTokens } from '@jovandyaz/auth/server';
+import {
+  NATIVE_SESSION_ABSOLUTE_MS,
+  NATIVE_SESSION_IDLE_MS,
+  SESSION_EXPIRY_MS,
+  UserId,
+} from '@jovandyaz/auth/server';
+import type {
+  AuthDomainError,
+  AuthTokens,
+  SessionClient,
+} from '@jovandyaz/auth/server';
 import { err, ok, type Result } from 'neverthrow';
 
-import type { SessionRepository } from '../../ports/session.repository';
+import type {
+  CreateSessionData,
+  SessionRepository,
+} from '../../ports/session.repository';
 import type { TokenService } from '../../ports/token.service';
 import { TokenHasher } from '../../services/token-hasher.service';
 
-interface CreateSessionDeps {
+const MS_PER_SECOND = 1000;
+
+interface SignSessionDeps {
   tokenService: TokenService;
-  sessionRepository: SessionRepository;
   tokenHasher: TokenHasher;
+}
+
+interface CreateSessionDeps extends SignSessionDeps {
+  sessionRepository: SessionRepository;
 }
 
 interface CreateSessionParams {
@@ -21,18 +38,64 @@ interface CreateSessionParams {
   ipAddress?: string | undefined;
   isAnonymous?: boolean | undefined;
   familyId?: string | undefined;
+  client?: SessionClient | undefined;
+  familyIssuedAt?: number | undefined;
 }
 
-export async function createSessionWithTokens(
-  deps: CreateSessionDeps,
+interface SignedSession {
+  readonly tokens: AuthTokens;
+  readonly session: CreateSessionData;
+}
+
+export function resolveSessionExpiry(params: {
+  client: SessionClient;
+  isAnonymous: boolean;
+  familyIssuedAt: number;
+  now: number;
+}): Date {
+  if (params.client === 'web') {
+    return new Date(params.now + SESSION_EXPIRY_MS);
+  }
+  const idleExpiry = params.now + NATIVE_SESSION_IDLE_MS;
+  if (params.isAnonymous) {
+    return new Date(idleExpiry);
+  }
+  return new Date(
+    Math.min(
+      idleExpiry,
+      params.familyIssuedAt * MS_PER_SECOND + NATIVE_SESSION_ABSOLUTE_MS
+    )
+  );
+}
+
+export async function signSession(
+  deps: SignSessionDeps,
   params: CreateSessionParams
-): Promise<Result<AuthTokens, AuthDomainError>> {
+): Promise<Result<SignedSession, AuthDomainError>> {
+  const now = Date.now();
   const familyId = params.familyId ?? randomUUID();
+  const client = params.client ?? 'web';
+  const familyIssuedAt =
+    params.familyIssuedAt ?? Math.floor(now / MS_PER_SECOND);
+  const expiresAt = resolveSessionExpiry({
+    client,
+    isAnonymous: params.isAnonymous === true,
+    familyIssuedAt,
+    now,
+  });
 
   const tokensResult = await deps.tokenService.generateTokens(
     UserId.fromTrusted(params.userId),
     params.email,
-    { familyId, ...(params.isAnonymous && { isAnonymous: true }) }
+    {
+      familyId,
+      ...(params.isAnonymous && { isAnonymous: true }),
+      ...(client === 'native' && {
+        client,
+        familyIssuedAt,
+        refreshExpiresAt: expiresAt,
+      }),
+    }
   );
   if (tokensResult.isErr()) {
     return err(tokensResult.error);
@@ -40,17 +103,32 @@ export async function createSessionWithTokens(
 
   const tokens = tokensResult.value;
 
-  const sessionResult = await deps.sessionRepository.create({
-    userId: params.userId,
-    familyId,
-    refreshTokenHash: deps.tokenHasher.hash(tokens.refreshToken),
-    userAgent: params.userAgent,
-    ipAddress: params.ipAddress,
-    expiresAt: new Date(Date.now() + SESSION_EXPIRY_MS),
+  return ok({
+    tokens,
+    session: {
+      userId: params.userId,
+      familyId,
+      refreshTokenHash: deps.tokenHasher.hash(tokens.refreshToken),
+      userAgent: params.userAgent,
+      ipAddress: params.ipAddress,
+      expiresAt,
+    },
   });
-  if (sessionResult.isErr()) {
-    return err(sessionResult.error);
+}
+
+export async function createSessionWithTokens(
+  deps: CreateSessionDeps,
+  params: CreateSessionParams
+): Promise<Result<AuthTokens, AuthDomainError>> {
+  const signed = await signSession(deps, params);
+  if (signed.isErr()) {
+    return err(signed.error);
   }
 
-  return ok(tokens);
+  const stored = await deps.sessionRepository.create(signed.value.session);
+  if (stored.isErr()) {
+    return err(stored.error);
+  }
+
+  return ok(signed.value.tokens);
 }

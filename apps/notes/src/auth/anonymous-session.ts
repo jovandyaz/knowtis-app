@@ -7,206 +7,164 @@ import {
 import {
   classifyRefreshFailure,
   httpClient,
-  refreshSessionTokens,
-  withAuthRefreshLock,
-  type RefreshFailure,
+  replaceSession,
+  rotateSessionTokens,
+  withSessionLock,
+  type RefreshTokenVault,
+  type SessionRequest,
 } from '@knowtis/api-client';
-import { safeLocalStorage } from '@knowtis/shared-util';
 
-import { ANON_STORAGE_KEY, AUTH_STORAGE_KEY } from './constants';
+import {
+  clearAnonymousSession,
+  guestProfile,
+  persistAnonymousMarker,
+  readStoredMarker,
+} from './anonymous-identity';
+import { AUTH_STORAGE_KEY } from './constants';
 import { SessionExpiredError } from './init-auth';
-
-interface StoredAnonymousMarker {
-  userId: string;
-  expiresAt: number;
-  legacyAccessToken?: string;
-}
+import { adoptPersistedUser, followTokenOwner } from './session-owner';
 
 export interface AnonymousSessionResponse {
   user: { id: string; name: string; isAnonymous: boolean };
   accessToken: string;
+  refreshToken?: string;
 }
 
-type RestoreOutcome = 'restored' | RefreshFailure;
-
-const ANON_MARKER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+let inflightBoot: Promise<void> | null = null;
 
 function wasPreviouslyRegistered(): boolean {
   const snapshot = readPersistedAuth(AUTH_STORAGE_KEY);
   return snapshot?.user != null && snapshot.user.isAnonymous !== true;
 }
 
-function setAnonymousUser(
-  authStore: AuthStoreInstance,
-  userId: string,
-  name = ''
-): void {
-  authStore.getState().setUser({
-    id: userId,
-    email: '',
-    name,
-    avatarUrl: null,
-    isAnonymous: true,
-  });
+/** An account without an access token is left to `runInitAuth`; a guest with one
+ *  needs no refresh, though every navigation asks for the session again. */
+function hasSession(
+  tokenStorage: TokenStorage,
+  authStore: AuthStoreInstance
+): boolean {
+  const { isAuthenticated, user } = authStore.getState();
+  return isAuthenticated && (!user?.isAnonymous || tokenStorage.hasTokens());
 }
 
 /** Single source of truth for creating a fresh anonymous session via the server.
+ *  Takes no session lock, so every caller holds it.
  *  Only a non-sensitive continuity marker is persisted — the access token stays
- *  in memory and the refresh token lives in the HttpOnly cookie. */
+ *  in memory and the refresh token lives in the HttpOnly cookie, or in the
+ *  vault when the native app gets it in the body. */
 export async function createAnonymousSession(
   tokenStorage: TokenStorage,
   authStore: AuthStoreInstance,
+  request: SessionRequest,
+  refreshTokenVault?: RefreshTokenVault,
   legacyToken?: string
 ): Promise<AnonymousSessionResponse> {
   const response = await httpClient.post<AnonymousSessionResponse>(
     '/auth/anonymous',
     legacyToken ? { anonymousToken: legacyToken } : {},
-    { skipAuth: true }
+    request
   );
-  tokenStorage.setAccessToken(response.accessToken);
-  setAnonymousUser(authStore, response.user.id, response.user.name);
-  persistAnonymousMarker(response.user.id);
+  await replaceSession(response, tokenStorage, refreshTokenVault);
+  const { id, name } = response.user;
+  authStore.getState().setUser(guestProfile(id, name));
+  persistAnonymousMarker(id);
   return response;
 }
 
-/** Restores or creates an anonymous session; throws SessionExpiredError if the
- *  persisted snapshot was a registered user (avoids silent demotion). */
+/** Restores the stored session or creates an anonymous one. The restored one is
+ *  registered when a native app finds an account's token in its vault. Throws
+ *  SessionExpiredError if the persisted snapshot was a registered user (avoids
+ *  silent demotion). */
 export async function initAnonymousSession(
   tokenStorage: TokenStorage,
-  authStore: AuthStoreInstance
+  authStore: AuthStoreInstance,
+  refreshTokenVault?: RefreshTokenVault
 ): Promise<void> {
-  const { isAuthenticated, user } = authStore.getState();
-
-  if (isAuthenticated && !user?.isAnonymous) {
+  if (hasSession(tokenStorage, authStore)) {
     return;
   }
-
-  const stored = readStoredMarker();
-  if (stored) {
-    const legacyToken = stored.legacyAccessToken;
-    const outcome = legacyToken
-      ? await withAuthRefreshLock(() =>
-          migrateLegacySession(legacyToken, tokenStorage, authStore)
-        )
-      : await restoreSessionViaRefresh(stored, tokenStorage, authStore);
-    if (outcome === 'restored') {
+  inflightBoot ??= withSessionLock(async (request) => {
+    if (hasSession(tokenStorage, authStore)) {
       return;
     }
-    if (outcome === 'unavailable') {
+    await adoptPersistedUser(authStore);
+    const isRestored = await restoreStoredSession(
+      tokenStorage,
+      authStore,
+      request,
+      refreshTokenVault
+    );
+    if (isRestored) {
+      return;
+    }
+    clearAnonymousSession();
+    if (wasPreviouslyRegistered()) {
+      throw new SessionExpiredError();
+    }
+    await createAnonymousSession(
+      tokenStorage,
+      authStore,
+      request,
+      refreshTokenVault
+    );
+  })
+    .catch((error: unknown) => {
+      if (error instanceof SessionExpiredError) {
+        throw error;
+      }
+      console.warn('[AnonymousSession] No session opened:', error);
       authStore.getState().setLoading(false);
-      return;
-    }
-    safeLocalStorage.removeItem(ANON_STORAGE_KEY);
-  }
-
-  const latest = authStore.getState();
-  if (latest.isAuthenticated && !latest.user?.isAnonymous) {
-    return;
-  }
-
-  if (wasPreviouslyRegistered()) {
-    throw new SessionExpiredError();
-  }
-
-  try {
-    await createAnonymousSession(tokenStorage, authStore);
-  } catch (error) {
-    console.warn('[AnonymousSession] Failed to create session:', error);
-    authStore.getState().setLoading(false);
-  }
+    })
+    .finally(() => {
+      inflightBoot = null;
+    });
+  return inflightBoot;
 }
 
-async function migrateLegacySession(
-  legacyToken: string,
+/** Resolves false when there is nothing to restore or the API refuses it. A new
+ *  guest replaces the credential for good, so the stored one is tried first
+ *  whenever a user is known, and on native also without one: iOS can clear web
+ *  storage while the Keychain keeps the token. */
+async function restoreStoredSession(
   tokenStorage: TokenStorage,
-  authStore: AuthStoreInstance
-): Promise<RestoreOutcome> {
-  try {
-    await createAnonymousSession(tokenStorage, authStore, legacyToken);
-    return 'restored';
-  } catch (error) {
-    console.warn('[AnonymousSession] Legacy session migration failed:', error);
-    return classifyRefreshFailure(error);
+  authStore: AuthStoreInstance,
+  request: SessionRequest,
+  refreshTokenVault: RefreshTokenVault | undefined
+): Promise<boolean> {
+  const marker = readStoredMarker();
+  const isUserKnown = marker !== null || authStore.getState().user !== null;
+  if (!isUserKnown && !refreshTokenVault) {
+    return false;
   }
-}
-
-async function restoreSessionViaRefresh(
-  marker: StoredAnonymousMarker,
-  tokenStorage: TokenStorage,
-  authStore: AuthStoreInstance
-): Promise<RestoreOutcome> {
   try {
-    await refreshSessionTokens(httpClient, tokenStorage);
-    if (!authStore.getState().isAuthenticated) {
-      setAnonymousUser(authStore, marker.userId);
+    if (marker?.legacyAccessToken) {
+      await createAnonymousSession(
+        tokenStorage,
+        authStore,
+        request,
+        refreshTokenVault,
+        marker.legacyAccessToken
+      );
+    } else {
+      await rotateSessionTokens(
+        httpClient,
+        tokenStorage,
+        request,
+        refreshTokenVault,
+        followTokenOwner({
+          httpClient,
+          tokenStorage,
+          authStore,
+          refreshTokenVault,
+        })
+      );
     }
-    persistAnonymousMarker(marker.userId);
-    return 'restored';
+    return true;
   } catch (error) {
-    console.warn('[AnonymousSession] Session refresh failed:', error);
-    return classifyRefreshFailure(error);
-  }
-}
-
-export function persistAnonymousMarker(userId: string): void {
-  safeLocalStorage.setItem(
-    ANON_STORAGE_KEY,
-    JSON.stringify({ userId, expiresAt: Date.now() + ANON_MARKER_TTL_MS })
-  );
-}
-
-function readStoredMarker(): StoredAnonymousMarker | null {
-  const stored = safeLocalStorage.getItem(ANON_STORAGE_KEY);
-  if (!stored) {
-    return null;
-  }
-  let parsed: Partial<StoredAnonymousMarker> & { accessToken?: unknown };
-  try {
-    parsed = JSON.parse(stored) as Partial<StoredAnonymousMarker> & {
-      accessToken?: unknown;
-    };
-  } catch (error) {
-    console.warn('[AnonymousSession] Failed to parse stored session', error);
-    safeLocalStorage.removeItem(ANON_STORAGE_KEY);
-    return null;
-  }
-  if (
-    typeof parsed.userId !== 'string' ||
-    typeof parsed.expiresAt !== 'number' ||
-    parsed.expiresAt < Date.now()
-  ) {
-    safeLocalStorage.removeItem(ANON_STORAGE_KEY);
-    return null;
-  }
-  return {
-    userId: parsed.userId,
-    expiresAt: parsed.expiresAt,
-    ...(typeof parsed.accessToken === 'string' &&
-      parsed.accessToken && { legacyAccessToken: parsed.accessToken }),
-  };
-}
-
-export function getAnonymousUserId(): string | null {
-  const stored = safeLocalStorage.getItem(ANON_STORAGE_KEY);
-  if (!stored) {
-    return null;
-  }
-  try {
-    const parsed = JSON.parse(stored) as Partial<StoredAnonymousMarker>;
-    if (
-      typeof parsed.userId !== 'string' ||
-      typeof parsed.expiresAt !== 'number' ||
-      parsed.expiresAt < Date.now()
-    ) {
-      return null;
+    if (classifyRefreshFailure(error) === 'unavailable') {
+      throw error;
     }
-    return parsed.userId;
-  } catch (error) {
-    console.warn('[AnonymousSession] Failed to parse stored session', error);
-    return null;
+    console.warn('[AnonymousSession] Stored session refused:', error);
+    return false;
   }
-}
-
-export function clearAnonymousSession(): void {
-  safeLocalStorage.removeItem(ANON_STORAGE_KEY);
 }

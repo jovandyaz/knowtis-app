@@ -188,6 +188,38 @@ describe('EditorToolbar folding', () => {
     );
   });
 
+  it('rides above the keyboard inset while it is the fixed mobile toolbar', () => {
+    mount(TOOLBAR_FOLD_WIDTHS.early);
+
+    const toolbar = getToolbar().parentElement;
+    expect(toolbar).toHaveClass(
+      'max-md:bottom-[calc(0.75rem+var(--app-keyboard-inset,0px))]'
+    );
+    expect(toolbar).not.toHaveClass('max-md:bottom-3');
+  });
+
+  it('gives the home indicator padding back to a keyboard that covers it', () => {
+    mount(TOOLBAR_FOLD_WIDTHS.early);
+
+    const toolbar = getToolbar().parentElement;
+    expect(toolbar).toHaveClass(
+      'max-md:pb-[max(0px,calc(env(safe-area-inset-bottom)-var(--app-keyboard-inset,0px)))]'
+    );
+    expect(toolbar).not.toHaveClass('max-md:pb-[env(safe-area-inset-bottom)]');
+  });
+
+  it('keeps the keyboard inset off the sticky desktop toolbar', () => {
+    mount(TOOLBAR_FOLD_WIDTHS.early);
+
+    const insetClasses = Array.from(
+      getToolbar().parentElement?.classList ?? []
+    ).filter((name) => name.includes('--app-keyboard-inset'));
+    expect(insetClasses).toHaveLength(2);
+    for (const name of insetClasses) {
+      expect(name.startsWith('max-md:')).toBe(true);
+    }
+  });
+
   it('shows every tool in the row when the container fits the full row', () => {
     mount(TOOLBAR_FOLD_WIDTHS.early);
 

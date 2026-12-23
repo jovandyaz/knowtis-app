@@ -40,6 +40,7 @@ export default defineConfig([
     'tmp',
     '.nx',
     'node_modules',
+    'apps/notes-mobile/ios',
   ]),
   // Nx module boundaries - enforces dependency constraints
   {
@@ -130,6 +131,25 @@ export default defineConfig([
       '@typescript-eslint/consistent-type-definitions': ['error', 'interface'],
       '@typescript-eslint/no-import-type-side-effects': 'error',
       '@typescript-eslint/no-non-null-assertion': 'warn',
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'date-fns',
+              message:
+                "The barrel loads every function: import each from its subpath, e.g. `import { format } from 'date-fns/format'`.",
+              allowTypeImports: true,
+            },
+            {
+              name: 'date-fns/locale',
+              message:
+                "The barrel loads every locale: import each from its subpath, e.g. `import { es } from 'date-fns/locale/es'`.",
+              allowTypeImports: true,
+            },
+          ],
+        },
+      ],
 
       // General code quality
       'no-console': ['warn', { allow: ['warn', 'error'] }],

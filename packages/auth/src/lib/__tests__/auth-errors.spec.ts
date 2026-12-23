@@ -25,10 +25,12 @@ describe('AuthErrors', () => {
     expect(error.code).toBe(AuthErrorCodes.INVALID_CREDENTIALS);
   });
 
-  it('tokenReuseDetected should include userId in message', () => {
-    const error = AuthErrors.tokenReuseDetected('user-123');
-    expect(error.code).toBe(AuthErrorCodes.TOKEN_REUSE_DETECTED);
-    expect(error.message).toContain('user-123');
+  it('tokenReuseDetected names what was invalidated and no user', () => {
+    expect(AuthErrors.tokenReuseDetected()).toEqual({
+      code: AuthErrorCodes.TOKEN_REUSE_DETECTED,
+      message:
+        'Token reuse detected. All sessions of this login were invalidated.',
+    });
   });
 
   it('internalError should propagate custom message', () => {

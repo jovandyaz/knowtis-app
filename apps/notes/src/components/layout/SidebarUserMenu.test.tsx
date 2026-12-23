@@ -1,7 +1,18 @@
+import type { ReactElement } from 'react';
+
 import { useNavigate } from '@tanstack/react-router';
 
+import { AUTH_STORAGE_KEY } from '@/auth/constants';
+import { redirectToLoginWithReload } from '@/auth/redirect-to-login';
+import { reloadApp } from '@/auth/reload-app';
 import i18n from '@/lib/i18n';
 import { useSettingsStore } from '@/stores/settings.store';
+import {
+  createAuthApiMock,
+  createAuthWrapper,
+  HARNESS_PROFILE,
+} from '@/test/auth-harness';
+import { useAuthUser } from '@jovandyaz/auth-react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,18 +22,30 @@ import { SidebarUserMenu } from './SidebarUserMenu';
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: vi.fn(() => vi.fn()),
 }));
-vi.mock('@jovandyaz/auth-react', () => ({
-  useLogout: () => ({ mutate: vi.fn() }),
+vi.mock('@/auth/redirect-to-login', () => ({
+  redirectToLoginWithReload: vi.fn(),
 }));
+vi.mock('@/auth/reload-app', () => ({ reloadApp: vi.fn() }));
+
+function renderMenu(menu: ReactElement, api = createAuthApiMock()) {
+  function SignedInOnly() {
+    return useAuthUser() ? menu : null;
+  }
+  return render(<SignedInOnly />, {
+    wrapper: createAuthWrapper(api, { user: HARNESS_PROFILE }),
+  });
+}
 
 beforeEach(async () => {
+  vi.clearAllMocks();
+  localStorage.clear();
   await i18n.changeLanguage('en');
   useSettingsStore.setState({ isOpen: false });
 });
 
 describe('SidebarUserMenu', () => {
   it('names the account once and keeps its trigger focusable and touch-sized', async () => {
-    render(<SidebarUserMenu username="Ada Lovelace" />);
+    renderMenu(<SidebarUserMenu username="Ada Lovelace" />);
     const trigger = screen.getByRole('button', {
       name: 'Account: Ada Lovelace',
     });
@@ -46,7 +69,7 @@ describe('SidebarUserMenu', () => {
 
   it('localizes the contextual account name in Spanish', async () => {
     await i18n.changeLanguage('es');
-    render(<SidebarUserMenu username="Ada" />);
+    renderMenu(<SidebarUserMenu username="Ada" />);
     expect(
       screen.getByRole('button', { name: 'Cuenta: Ada' })
     ).toBeInTheDocument();
@@ -55,7 +78,7 @@ describe('SidebarUserMenu', () => {
   it('preserves the guest sign-in action', async () => {
     const navigate = vi.fn();
     vi.mocked(useNavigate).mockReturnValue(navigate);
-    render(<SidebarUserMenu username="" isAnonymous />);
+    renderMenu(<SidebarUserMenu username="" isAnonymous />);
     await userEvent.click(
       screen.getByRole('button', { name: 'Account: Guest' })
     );
@@ -64,5 +87,36 @@ describe('SidebarUserMenu', () => {
       to: '/login',
       search: { redirect: undefined },
     });
+  });
+
+  it('reloads into login after a logout that removed the menu', async () => {
+    const api = createAuthApiMock({
+      logout: vi.fn().mockResolvedValue(undefined),
+    });
+    renderMenu(<SidebarUserMenu username="Ada" />, api);
+    await userEvent.click(screen.getByRole('button', { name: 'Account: Ada' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Log out' }));
+
+    await vi.waitFor(() =>
+      expect(redirectToLoginWithReload).toHaveBeenCalledOnce()
+    );
+    expect(api.logout).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: 'Account: Ada' })).toBeNull();
+  });
+
+  it('opens as the account another tab signed in instead of logging it out', async () => {
+    const stored = JSON.stringify({
+      state: { user: { id: 'user-2' }, isAuthenticated: true },
+    });
+    localStorage.setItem(AUTH_STORAGE_KEY, stored);
+    const api = createAuthApiMock();
+    renderMenu(<SidebarUserMenu username="Ada" />, api);
+    await userEvent.click(screen.getByRole('button', { name: 'Account: Ada' }));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Log out' }));
+
+    expect(reloadApp).toHaveBeenCalledOnce();
+    expect(api.logout).not.toHaveBeenCalled();
+    expect(redirectToLoginWithReload).not.toHaveBeenCalled();
+    expect(localStorage.getItem(AUTH_STORAGE_KEY)).toBe(stored);
   });
 });

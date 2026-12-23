@@ -13,15 +13,15 @@ describe('redirectToLoginWithReload', () => {
     vi.restoreAllMocks();
   });
 
-  it('hard-navigates to the login route to clear in-memory session state', () => {
-    const assign = vi.fn();
+  it('replaces the page with the login route, so Back cannot restore its session', () => {
+    const replace = vi.fn();
     Object.defineProperty(window, 'location', {
       configurable: true,
-      value: { assign },
+      value: { replace },
     });
 
     redirectToLoginWithReload();
 
-    expect(assign).toHaveBeenCalledWith('/login');
+    expect(replace).toHaveBeenCalledWith('/login');
   });
 });

@@ -49,11 +49,16 @@ export {
 export type { EmailVerificationSource } from './lib/events/auth.events';
 
 // Session types
-export type { SessionContext } from './lib/session/session.types';
+export type {
+  SessionClient,
+  SessionContext,
+} from './lib/session/session.types';
 
 // Constants
 export {
   SESSION_EXPIRY_MS,
+  NATIVE_SESSION_IDLE_MS,
+  NATIVE_SESSION_ABSOLUTE_MS,
   REFRESH_TOKEN_GRACE_MS,
   VERIFICATION_TOKEN_EXPIRY_MS,
   VERIFICATION_CODE_LENGTH,

@@ -1,4 +1,7 @@
-import { format, formatDistanceToNow, isToday, isYesterday } from 'date-fns';
+import { format } from 'date-fns/format';
+import { formatDistanceToNow } from 'date-fns/formatDistanceToNow';
+import { isToday } from 'date-fns/isToday';
+import { isYesterday } from 'date-fns/isYesterday';
 
 /**
  * Type for date values that can come from various sources

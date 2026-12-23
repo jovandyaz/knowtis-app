@@ -74,7 +74,7 @@ export function McpConnectCard() {
               value={mcpUrl}
               readOnly
               onFocus={(event) => event.currentTarget.select()}
-              className="font-mono text-sm"
+              className="font-mono text-base md:text-sm"
             />
             <Button
               type="button"

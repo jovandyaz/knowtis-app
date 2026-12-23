@@ -12,22 +12,7 @@ import type {
   RecordUsageInput,
 } from '../../domain/ports/ai-usage.repository';
 
-export function bucketToUtcIso(bucket: string | Date): string {
-  if (bucket instanceof Date) {
-    // postgres.js parses a `timestamp without time zone` value using the
-    // local wall clock, so reassemble the Date's local components as UTC to
-    // recover the truncated bucket instant regardless of the server's TZ.
-    return new Date(
-      Date.UTC(
-        bucket.getFullYear(),
-        bucket.getMonth(),
-        bucket.getDate(),
-        bucket.getHours(),
-        bucket.getMinutes(),
-        bucket.getSeconds()
-      )
-    ).toISOString();
-  }
+export function bucketToUtcIso(bucket: string): string {
   return new Date(`${bucket.replace(' ', 'T')}Z`).toISOString();
 }
 
