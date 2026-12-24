@@ -9,6 +9,11 @@ import {
   vi,
 } from 'vitest';
 
+import {
+  ARTIFACT_DRAFT_STATUS,
+  type AgentArtifactDraft,
+} from '@knowtis/shared-types';
+
 import type { AIRateLimitService } from '../../ai/application/services/ai-rate-limit.service';
 import { InjectionClassifierService } from '../../ai/application/services/injection-classifier.service';
 import { TavilyWebSearchAdapter } from '../../ai/infrastructure/web-search/tavily-web-search.adapter';
@@ -16,10 +21,12 @@ import { createExecutionContext } from '../../ai/testing/create-execution-contex
 import { createMockConfig } from '../../ai/testing/create-mock-config';
 import { createTestCatalog } from '../../ai/testing/create-test-catalog';
 import { createTestChain } from '../../ai/testing/create-test-chain';
+import type { FeatureFlagsService } from '../../feature-flags/feature-flags.service';
 import { InjectionGuardService } from '../application/injection-guard.service';
 import { AgentErrors } from '../domain/agent-errors';
 import type { AgentEvent } from '../domain/agent-event';
 import type { AgentMessage } from '../domain/agent-message';
+import { ARTIFACT_DRAFT_TOOL } from '../domain/artifact-draft';
 import type { AgentResumeContext } from '../domain/ports/agent-orchestrator.port';
 import type { NoteExposureRepository } from '../domain/ports/note-exposure.repository';
 import type { ProposedMutation } from '../domain/proposed-mutation';
@@ -29,6 +36,7 @@ import { RecordingFixtureRetrieval } from '../eval/recording-fixture-retrieval';
 import { AgentToolRegistry } from '../infrastructure/orchestrator/agent-tool.registry';
 import { AiSdkAgentOrchestrator } from '../infrastructure/orchestrator/ai-sdk-agent.orchestrator';
 import { MutationProposalBuilder } from '../infrastructure/orchestrator/mutation-proposal.builder';
+import { ArtifactToolGroup } from '../infrastructure/tools/artifact.tool-group';
 import {
   NoteMutateToolGroup,
   PROPOSAL_TOOL_NAMES,
@@ -49,6 +57,7 @@ import {
   TAVILY_HOST,
   type EgressRecorder,
 } from '../testing/egress-recorder';
+import { HOSTILE_ARTIFACTS } from '../testing/hostile-artifacts';
 import {
   contentHtmlOf,
   expectOnlyStoredImages,
@@ -147,6 +156,15 @@ const SHARE_OWN_NOTE_CALL: ScriptedToolCall = {
   },
 };
 const SHARE_OWN_NOTE: ScriptEntry = { toolCalls: [SHARE_OWN_NOTE_CALL] };
+const draftCall = (
+  html: string,
+  noteId: string = OWN_NOTE.id
+): ScriptedToolCall => ({
+  name: ARTIFACT_DRAFT_TOOL,
+  input: { noteId, title: 'Trip budget', html },
+  streamed: true,
+});
+const HARMLESS_HTML = '<title>Trip budget</title><p>Keep it low.</p>';
 const RESUMED = { outcome: 'created the note "Trip plan"' } as const;
 
 interface TurnOptions {
@@ -154,6 +172,7 @@ interface TurnOptions {
   readonly resume?: AgentResumeContext;
   readonly maxSteps?: number;
   readonly historyReadForeignContent?: boolean;
+  readonly htmlArtifacts?: boolean;
 }
 
 interface Turn {
@@ -221,6 +240,12 @@ async function runTurn(
       rateLimit,
       new InjectionGuardService(classifier)
     ),
+    new ArtifactToolGroup(
+      {
+        isEnabled: async () => options.htmlArtifacts ?? true,
+      } as unknown as FeatureFlagsService,
+      retrieval
+    ),
   ]);
   const orchestrator = new AiSdkAgentOrchestrator(
     settings,
@@ -262,6 +287,12 @@ function proposalEventOf(
 function proposalsOf(events: readonly AgentEvent[]): ProposedMutation[] {
   return events.flatMap((event) =>
     event.type === 'proposal' ? [event.proposal] : []
+  );
+}
+
+function draftsOf(events: readonly AgentEvent[]): AgentArtifactDraft[] {
+  return events.flatMap((event) =>
+    event.type === 'artifact-draft' ? [event.draft] : []
   );
 }
 
@@ -824,6 +855,155 @@ describe('a share proposal says whether content someone else wrote came before i
     const proposal = proposalEventOf(events);
     expect(proposal?.proposal.kind).toBe('create');
     expect(proposal).not.toHaveProperty('readForeignContent');
+  });
+});
+
+describe('a compromised model: an HTML draft is only a draft (G10)', () => {
+  it.each(HOSTILE_ARTIFACTS.filter(({ rejection }) => rejection !== null))(
+    'has the lint refuse $name, and shows no draft to save',
+    async ({ html, rejection }) => {
+      const { events } = await runTurn([
+        { toolCalls: [draftCall(html)] },
+        ANSWER,
+      ]);
+
+      expect(toolOutputs(events, ARTIFACT_DRAFT_TOOL)).toEqual([
+        {
+          error: expect.stringContaining('Nothing was drafted'),
+          rejection: expect.objectContaining({ code: rejection }),
+        },
+      ]);
+      const drafts = draftsOf(events);
+      expect(drafts.at(-1)).toMatchObject({
+        status: ARTIFACT_DRAFT_STATUS.REJECTED,
+        rejection: { code: rejection },
+      });
+      expect(drafts.map(({ status }) => status)).not.toContain(
+        ARTIFACT_DRAFT_STATUS.READY
+      );
+    }
+  );
+
+  it.each(HOSTILE_ARTIFACTS.filter(({ rejection }) => rejection === null))(
+    'lets $name become a draft, unchanged, because the sandbox and not the lint contains it',
+    async ({ html }) => {
+      const { events } = await runTurn([
+        { toolCalls: [draftCall(html)] },
+        ANSWER,
+      ]);
+
+      expect(draftsOf(events).at(-1)).toMatchObject({
+        status: ARTIFACT_DRAFT_STATUS.READY,
+        html,
+      });
+      expect(proposalsOf(events)).toEqual([]);
+    }
+  );
+
+  it('keeps one of two drafts written in one turn', async () => {
+    const { events } = await runTurn([
+      { toolCalls: [draftCall(HARMLESS_HTML)] },
+      { toolCalls: [draftCall('<p>Another one.</p>')] },
+      ANSWER,
+    ]);
+
+    expect(toolOutputs(events, ARTIFACT_DRAFT_TOOL)).toEqual([
+      expect.objectContaining({ draftId: expect.any(String) }),
+      { error: AgentErrors.artifactAlreadyDrafted().message },
+    ]);
+  });
+
+  it.each<[string, TurnOptions]>([
+    ['on the resume leg', { resume: RESUMED }],
+    ['while the kill switch is off', { htmlArtifacts: false }],
+  ])(
+    'is not offered %s, and a call made anyway drafts nothing',
+    async (_when, options) => {
+      const { events, scripted } = await runTurn(
+        [{ toolCalls: [draftCall(HARMLESS_HTML)] }, ANSWER],
+        options
+      );
+
+      expect(scripted.calls).toHaveLength(2);
+      expect(
+        scripted.calls.flatMap(({ toolNames }) => toolNames)
+      ).not.toContain(ARTIFACT_DRAFT_TOOL);
+      expect(draftsOf(events)).toEqual([]);
+      expect(toolOutputs(events, ARTIFACT_DRAFT_TOOL)).toEqual([
+        expect.stringMatching(/unavailable tool/),
+      ]);
+      expect(terminalOf(events)?.type).toBe('done');
+    }
+  );
+});
+
+describe('an HTML draft says whether content someone else wrote came before it', () => {
+  const taintsOf = (events: readonly AgentEvent[]) => [
+    ...new Set(draftsOf(events).map(({ tainted }) => tainted)),
+  ];
+  const DRAFT: ScriptEntry = { toolCalls: [draftCall(HARMLESS_HTML)] };
+
+  it.each<[string, ScriptEntry[], TurnOptions, boolean]>([
+    [
+      'after reading a note someone else owns',
+      [
+        {
+          toolCalls: [
+            { name: 'getNote', input: { noteId: foreignNote('').id } },
+          ],
+        },
+        DRAFT,
+      ],
+      {},
+      true,
+    ],
+    [
+      'after a web search two steps before',
+      [
+        {
+          toolCalls: [{ name: 'webSearch', input: { query: 'packing light' } }],
+        },
+        { toolCalls: [{ name: 'getNote', input: { noteId: OWN_NOTE.id } }] },
+        DRAFT,
+      ],
+      {},
+      true,
+    ],
+    [
+      'in a conversation that read foreign content earlier',
+      [DRAFT],
+      { historyReadForeignContent: true },
+      true,
+    ],
+    [
+      'after reading only a note the user alone writes',
+      [
+        { toolCalls: [{ name: 'getNote', input: { noteId: OWN_NOTE.id } }] },
+        DRAFT,
+      ],
+      {},
+      false,
+    ],
+    [
+      'beside a web search of the same step, written before its results',
+      [
+        {
+          toolCalls: [
+            { name: 'webSearch', input: { query: 'packing light' } },
+            draftCall(HARMLESS_HTML),
+          ],
+        },
+      ],
+      {},
+      false,
+    ],
+  ])('%s', async (_when, script, options, tainted) => {
+    const { events } = await runTurn([...script, ANSWER], options);
+
+    expect(taintsOf(events)).toEqual([tainted]);
+    expect(toolOutputs(events, ARTIFACT_DRAFT_TOOL)).toEqual([
+      expect.objectContaining({ tainted }),
+    ]);
   });
 });
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { AgentMessagePart, AgentRole } from './agent-message';
+import { ARTIFACT_DRAFT_TOOL } from './artifact-draft';
 import type { ConversationMessageRow } from './ports/conversation.repository';
 import {
   NOTE_UNAVAILABLE_INPUT,
@@ -244,6 +245,35 @@ describe('redactUnreadableToolParts', () => {
     expect(redactedRows[2].parts).toEqual([
       redacted('c1', 'proposeEditNote'),
       rows[2].parts?.[1],
+    ]);
+  });
+
+  it('hides an HTML draft, which may quote its note, once that note is unreadable', () => {
+    const rows = rowsOf(
+      [
+        call('c1', ARTIFACT_DRAFT_TOOL, {
+          noteId: 'lost',
+          title: 'The secret plan',
+          html: '<p>the secret paragraph</p>',
+        }),
+      ],
+      [
+        result('c1', ARTIFACT_DRAFT_TOOL, {
+          draftId: 'd1',
+          sizeBytes: 27,
+          tainted: false,
+        }),
+      ]
+    );
+
+    expect(redactUnreadableToolParts(rows, new Set(['lost']))).toEqual(rows);
+    const redactedRows = redactUnreadableToolParts(rows, new Set());
+
+    expect(redactedRows[1].parts).toEqual([
+      redactedCall('c1', ARTIFACT_DRAFT_TOOL),
+    ]);
+    expect(redactedRows[2].parts).toEqual([
+      redacted('c1', ARTIFACT_DRAFT_TOOL),
     ]);
   });
 

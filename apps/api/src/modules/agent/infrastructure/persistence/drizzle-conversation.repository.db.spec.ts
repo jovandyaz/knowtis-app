@@ -331,6 +331,123 @@ describe.runIf(DB_AVAILABLE)('DrizzleConversationRepository', () => {
     expect(await extractedAt()).not.toBeNull();
   });
 
+  it('stores a turn whose text holds what Postgres refuses, without it', async () => {
+    const { id } = await repo.create({
+      id: randomUUID(),
+      userId: USER,
+      title: 't',
+    });
+
+    const stored = await repo.appendTurn({
+      conversationId: id,
+      turnId: randomUUID(),
+      messages: [
+        { role: 'user', content: 'chart\0 it \uD83D' },
+        {
+          role: 'assistant',
+          content: '',
+          parts: [
+            { type: 'text', text: 'on\0 it' },
+            {
+              type: 'tool-call',
+              toolCallId: 'c\0' + '1',
+              toolName: 'searchNotes',
+              input: { ['que\0ry']: ['a\uDE80', { deep: 'b\0' }] },
+            },
+          ],
+        },
+        {
+          role: 'tool',
+          content: '',
+          parts: [
+            {
+              type: 'tool-result',
+              toolCallId: 'c1',
+              toolName: 'searchNotes',
+              output: { error: 'no\0thing' },
+              outputType: 'json',
+            },
+          ],
+        },
+        {
+          role: 'assistant',
+          content: 'done\0',
+          sources: [{ id: 'n\0' + '1', title: 'Tri\0p \uD83D' }],
+          stopReason: 'completed',
+          model: 'test\0/model',
+        },
+      ],
+    });
+
+    expect(stored).toBe(true);
+    const rows = await db
+      .select({
+        content: conversationMessages.content,
+        parts: conversationMessages.parts,
+        sources: conversationMessages.sources,
+        model: conversationMessages.model,
+      })
+      .from(conversationMessages)
+      .where(eq(conversationMessages.conversationId, id))
+      .orderBy(conversationMessages.seq);
+    expect(rows).toMatchObject([
+      { content: 'chart it \uFFFD' },
+      {
+        parts: {
+          parts: [
+            { text: 'on it' },
+            {
+              toolCallId: 'c1',
+              input: { query: ['a\uFFFD', { deep: 'b' }] },
+            },
+          ],
+        },
+      },
+      { parts: { parts: [{ output: { error: 'nothing' } }] } },
+      {
+        content: 'done',
+        sources: [{ id: 'n1', title: 'Trip \uFFFD' }],
+        model: 'test/model',
+      },
+    ]);
+  });
+
+  it('stores clean text byte for byte', async () => {
+    const text =
+      'año 🚀 👩\u200D🚀 e\u0301 \uFFFD \u0001\t\r\n "\\u0000" </script>';
+    const { id } = await repo.create({
+      id: randomUUID(),
+      userId: USER,
+      title: 't',
+    });
+
+    await repo.appendTurn({
+      conversationId: id,
+      turnId: randomUUID(),
+      messages: [
+        { role: 'user', content: text },
+        {
+          role: 'assistant',
+          content: '',
+          parts: [
+            {
+              type: 'tool-call',
+              toolCallId: 'c1',
+              toolName: 'searchNotes',
+              input: { [text]: text },
+            },
+          ],
+        },
+      ],
+    });
+
+    const [user, call] = await repo.loadMessages(id, USER, 40);
+    expect(Buffer.from(user.content)).toEqual(Buffer.from(text));
+    expect(call.parts).toEqual([
+      expect.objectContaining({ input: { [text]: text } }),
+    ]);
+  });
+
   it('persists tool activity and turn metadata and loads them back oldest→newest', async () => {
     const noteId = await ownNote('GTD');
     const { id } = await repo.create({
@@ -864,6 +981,14 @@ describe.runIf(DB_AVAILABLE)('DrizzleConversationRepository', () => {
     const LISTER = '00000000-0000-4000-8000-0000000004b1';
     const STRANGER = '00000000-0000-4000-8000-0000000004b2';
 
+    const titleOf = async (id: string) => {
+      const [row] = await db
+        .select({ title: conversations.title })
+        .from(conversations)
+        .where(eq(conversations.id, id));
+      return row?.title;
+    };
+
     const noteOf = async (
       ownerId: string,
       title: string,
@@ -1390,17 +1515,25 @@ describe.runIf(DB_AVAILABLE)('DrizzleConversationRepository', () => {
       });
     });
 
+    it('stores a title without the NUL Postgres refuses, on creation and on rename', async () => {
+      const { id } = await repo.create({
+        id: randomUUID(),
+        userId: LISTER,
+        title: 'Trip\u0000 budget',
+      });
+      expect(await titleOf(id)).toBe('Trip budget');
+
+      expect(await repo.rename(id, LISTER, 'Trip\u0000 costs')).toBe(true);
+      expect(await titleOf(id)).toBe('Trip costs');
+    });
+
     it('renames only the owner conversation', async () => {
       const id = await withTurn(LISTER, { title: 'Before' });
 
       expect(await repo.rename(id, STRANGER, 'Hijacked')).toBe(false);
       expect(await repo.rename(id, LISTER, 'After')).toBe(true);
 
-      const [row] = await db
-        .select({ title: conversations.title })
-        .from(conversations)
-        .where(eq(conversations.id, id));
-      expect(row?.title).toBe('After');
+      expect(await titleOf(id)).toBe('After');
     });
 
     it('keeps the list order and updatedAt when a conversation is renamed', async () => {

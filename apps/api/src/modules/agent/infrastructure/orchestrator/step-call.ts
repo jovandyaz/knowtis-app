@@ -1,5 +1,6 @@
 import { isOverloadedError } from '@jovandyaz/llm-router';
 import {
+  InvalidToolInputError,
   isStepCount,
   streamText,
   ToolChoiceViolationError,
@@ -9,6 +10,8 @@ import {
   type TelemetryOptions,
   type ToolSet,
 } from 'ai';
+
+import type { AgentArtifactDraft } from '@knowtis/shared-types';
 
 import {
   databaseDiagnostics,
@@ -36,8 +39,10 @@ import type {
   AgentSource,
   AgentTurnUsage,
 } from '../../domain/agent-event';
+import { ARTIFACT_DRAFT_TOOL } from '../../domain/artifact-draft';
 import type { AgentRunInput } from '../../domain/ports/agent-orchestrator.port';
 import { ToolExecutionError } from '../tools/tool-execution.error';
+import { ArtifactDraftStream } from './artifact-draft-stream';
 import type { StepLogger } from './step-logger';
 import {
   createHealth,
@@ -51,6 +56,11 @@ import { bestEffortUsage, type StepUsageAccumulator } from './turn-usage';
 
 const AGENT_TEMPERATURE = 0.7;
 const TOOL_ERROR_LOG_MAX_CHARS = 300;
+// Logged instead of the SDK's message, because that one quotes the whole input.
+const INVALID_TOOL_INPUT = {
+  code: 'INVALID_INPUT',
+  error: 'The tool did not accept its input',
+} as const;
 const AGENT_RUN_FAILED = 'Agent run failed';
 const FINISH_REASON_OTHER = 'other';
 const FAILED_FINISH_REASONS = new Set<string | null>(['error', 'interrupted']);
@@ -164,6 +174,8 @@ export interface StepCallParams {
   readonly cache: boolean;
   readonly tools: ToolSet;
   readonly toolChoice?: 'none';
+  /** Whether the model had read content someone other than the user may have written before this call. */
+  readonly readForeignContent: boolean;
   /** Ends the call as `leaked` once its text turns into raw tool-call markup, streaming only the text and thinking before it. */
   readonly failOnToolMarkup: boolean;
   readonly telemetry: TelemetryOptions;
@@ -220,13 +232,35 @@ export type StepCallResult =
     });
 
 /**
- * Runs one streamText attempt: yields `thinking`/`chunk` and returns a
- * `StepCallResult` via `yield*`. Never logs health. A `leaked` call is read to
- * its end, so its usage and upstream are known, but nothing after the markup
- * is streamed.
+ * Runs one streamText attempt: yields `thinking`/`chunk`/`artifact-draft` and
+ * returns a `StepCallResult` via `yield*`. Never logs health. A `leaked` call
+ * is read to its end, so its usage and upstream are known, but nothing after
+ * the markup is streamed. However the attempt ends, every HTML draft it began
+ * gets its last state before this returns.
  */
 export async function* runStepCall(
   params: StepCallParams
+): AsyncGenerator<AgentEvent, StepCallResult> {
+  if (!(ARTIFACT_DRAFT_TOOL in params.tools)) {
+    return yield* streamStepCall(params);
+  }
+  const drafts = new ArtifactDraftStream(params.readForeignContent);
+  const result = yield* streamStepCall(params, drafts);
+  const settled = await drafts.settle({
+    completed: result.kind === STEP_CALL_KIND.COMPLETED,
+    finishReason: result.health.finishReason,
+  });
+  yield* settled.map(draftEvent);
+  return result;
+}
+
+function draftEvent(draft: AgentArtifactDraft): AgentEvent {
+  return { type: 'artifact-draft', draft };
+}
+
+async function* streamStepCall(
+  params: StepCallParams,
+  drafts?: ArtifactDraftStream
 ): AsyncGenerator<AgentEvent, StepCallResult> {
   const { logger, input, model, turn } = params;
   const { userId } = input.execution.subject;
@@ -238,7 +272,7 @@ export async function* runStepCall(
 
   let streamError: unknown;
   let rawFinishReason: string | undefined;
-  const invalidToolCalls = new Set<string>();
+  const invalidToolCalls = new Map<string, unknown>();
   let toolChoiceViolation: ToolChoiceViolationError | undefined;
   let result;
   let firstPartReceived = false;
@@ -349,6 +383,10 @@ export async function* runStepCall(
       if (upstream !== null) {
         health.upstream = upstream;
       }
+      const draft = await drafts?.follow(part);
+      if (draft) {
+        yield draftEvent(draft);
+      }
       switch (part.type) {
         case 'reasoning-delta':
           if (part.text && !leaked) {
@@ -374,7 +412,7 @@ export async function* runStepCall(
         case 'tool-call':
           health.toolCalls += 1;
           if (part.invalid) {
-            invalidToolCalls.add(part.toolCallId);
+            invalidToolCalls.set(part.toolCallId, part.error);
           }
           break;
         case 'tool-result':
@@ -392,7 +430,11 @@ export async function* runStepCall(
             userId,
             model,
             toolName: part.toolName,
-            ...describeToolError(part.error),
+            ...(InvalidToolInputError.isInstance(
+              invalidToolCalls.get(part.toolCallId)
+            )
+              ? INVALID_TOOL_INPUT
+              : describeToolError(part.error)),
           });
           break;
         case 'finish':

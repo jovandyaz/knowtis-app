@@ -48,6 +48,7 @@ export class HtmlArtifactsController {
   ) {}
 
   @ApiOperation({ summary: 'Save a copilot draft as a new HTML artifact' })
+  @RequireFeatureFlag(FEATURE_FLAG_KEYS.HTML_ARTIFACTS)
   @Post('notes/:noteId/artifacts/html')
   async create(
     @Param('noteId', ParseUUIDPipe) noteId: string,
@@ -58,12 +59,13 @@ export class HtmlArtifactsController {
       userId: user.id,
       noteId,
       conversationId: dto.conversationId,
-      toolCallId: dto.toolCallId,
+      draftId: dto.draftId,
     });
     return unwrapOrThrow(result, ARTIFACT_ERROR_STATUS_MAP);
   }
 
   @ApiOperation({ summary: 'Save a copilot draft as a new version' })
+  @RequireFeatureFlag(FEATURE_FLAG_KEYS.HTML_ARTIFACTS)
   @Post('artifacts/:id/versions')
   async addVersion(
     @Param('id', ParseUUIDPipe) id: string,
@@ -74,7 +76,7 @@ export class HtmlArtifactsController {
       userId: user.id,
       artifactId: id,
       conversationId: dto.conversationId,
-      toolCallId: dto.toolCallId,
+      draftId: dto.draftId,
     });
     return unwrapOrThrow(result, ARTIFACT_ERROR_STATUS_MAP);
   }

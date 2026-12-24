@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { failedQuery } from '../../../../test-support/database-errors';
-import { createExecutionContext } from '../../../ai/testing/create-execution-context';
 import { AgentErrors } from '../../domain/agent-errors';
 import type {
   NoteExposureRepository,
@@ -15,22 +14,10 @@ import type {
   ShareProposedMutation,
   UpdateProposedMutation,
 } from '../../domain/proposed-mutation';
+import { createToolContext } from '../../testing/create-tool-context';
 import { MutationProposalBuilder } from '../orchestrator/mutation-proposal.builder';
-import { ProposalCollector } from '../orchestrator/proposal-collector';
-import { WebFetchAllowlist } from '../orchestrator/web-fetch-allowlist';
-import { WebSourceCollector } from '../orchestrator/web-source.collector';
 import type { AgentToolContext } from './agent-tool';
 import { NoteMutateToolGroup } from './note-mutate.tool-group';
-
-function ctx(): AgentToolContext {
-  return {
-    phase: 'full',
-    execution: createExecutionContext({ userId: 'u1' }),
-    proposals: new ProposalCollector(),
-    webSources: new WebSourceCollector(),
-    webFetchAllowlist: new WebFetchAllowlist(),
-  };
-}
 
 function run(
   group: NoteMutateToolGroup,
@@ -88,10 +75,15 @@ describe('NoteMutateToolGroup', () => {
     const builder = {
       buildCreate: vi.fn().mockResolvedValue(ok(proposal)),
     } as unknown as MutationProposalBuilder;
-    const out = await run(group(builder), ctx(), 'proposeCreateNote', {
-      title: 'Plan',
-      contentMarkdown: '# Plan',
-    });
+    const out = await run(
+      group(builder),
+      createToolContext(),
+      'proposeCreateNote',
+      {
+        title: 'Plan',
+        contentMarkdown: '# Plan',
+      }
+    );
     expect(out).toEqual({
       ok: true,
       proposalId: 'p1',
@@ -106,7 +98,7 @@ describe('NoteMutateToolGroup', () => {
     const builder = {
       buildCreate: vi.fn().mockResolvedValue(ok(proposal)),
     } as unknown as MutationProposalBuilder;
-    const c = ctx();
+    const c = createToolContext();
     await run(group(builder), c, 'proposeCreateNote', {
       title: 'Plan',
       contentMarkdown: '# Plan',
@@ -131,7 +123,7 @@ describe('NoteMutateToolGroup', () => {
         .mockResolvedValueOnce(ok(second)),
     } as unknown as MutationProposalBuilder;
     const g = group(builder);
-    const c = ctx();
+    const c = createToolContext();
 
     const first = await run(g, c, 'proposeCreateNote', {
       title: 'Plan',
@@ -166,7 +158,7 @@ describe('NoteMutateToolGroup', () => {
       buildShare: vi.fn().mockResolvedValue(ok(shared)),
     } as unknown as MutationProposalBuilder;
     const g = group(builder);
-    const c = ctx();
+    const c = createToolContext();
 
     const results = (await Promise.all([
       run(g, c, 'proposeShareNote', {
@@ -196,7 +188,7 @@ describe('NoteMutateToolGroup', () => {
         .fn()
         .mockResolvedValue(err(AgentErrors.invalidProposal('bad title'))),
     } as unknown as MutationProposalBuilder;
-    const c = ctx();
+    const c = createToolContext();
     const out = (await run(group(builder), c, 'proposeCreateNote', {
       title: 'x',
       contentMarkdown: 'y',
@@ -216,7 +208,7 @@ describe('NoteMutateToolGroup', () => {
     const builder = {
       buildUpdate: vi.fn().mockResolvedValue(ok(updateProposal)),
     } as unknown as MutationProposalBuilder;
-    const c = ctx();
+    const c = createToolContext();
     const out = await run(group(builder), c, 'proposeUpdateNote', {
       noteId: 'n1',
       title: 'New title',
@@ -240,7 +232,7 @@ describe('NoteMutateToolGroup', () => {
         .fn()
         .mockResolvedValue(err(AgentErrors.invalidProposal('note not found'))),
     } as unknown as MutationProposalBuilder;
-    const c = ctx();
+    const c = createToolContext();
     const out = (await run(group(builder), c, 'proposeShareNote', {
       noteId: 'n1',
       targetEmail: 'a@b.com',
@@ -261,7 +253,7 @@ describe('NoteMutateToolGroup', () => {
     const builder = {
       buildShare: vi.fn().mockResolvedValue(ok(shareProposal)),
     } as unknown as MutationProposalBuilder;
-    const c = ctx();
+    const c = createToolContext();
     expect(
       await run(group(builder), c, 'proposeShareNote', {
         noteId: 'n1',
@@ -304,7 +296,7 @@ describe('NoteMutateToolGroup write access', () => {
 
     const out = await run(
       group(builder, exposure),
-      ctx(),
+      createToolContext(),
       'proposeShareNote',
       input
     );
@@ -320,7 +312,7 @@ describe('NoteMutateToolGroup write access', () => {
 
     const out = await run(
       group(builder, exposureOf()),
-      ctx(),
+      createToolContext(),
       'proposeShareNote',
       input
     );
@@ -339,7 +331,7 @@ describe('NoteMutateToolGroup write access', () => {
       findExposures: vi.fn(),
       findWriteAccess: vi.fn().mockRejectedValue(new Error('pool exhausted')),
     };
-    const c = ctx();
+    const c = createToolContext();
 
     const out = await run(
       group(builder, exposure),
@@ -381,7 +373,7 @@ describe('NoteMutateToolGroup when the note store fails', () => {
       const builder = {
         [method]: vi.fn().mockRejectedValue(upstream),
       } as unknown as MutationProposalBuilder;
-      const c = ctx();
+      const c = createToolContext();
 
       const thrown = await run(group(builder), c, tool, input).catch(
         (e: unknown) => e
@@ -409,7 +401,7 @@ const editProposal: UpdateProposedMutation = {
 };
 
 function editSchema(g: NoteMutateToolGroup): z.ZodType {
-  const { inputSchema } = g.build(ctx()).proposeEditNote;
+  const { inputSchema } = g.build(createToolContext()).proposeEditNote;
   if (!(inputSchema instanceof z.ZodType)) {
     throw new Error('expected a zod input schema');
   }
@@ -423,7 +415,7 @@ describe('NoteMutateToolGroup.proposeEditNote', () => {
     const builder = {
       buildEdit: vi.fn().mockResolvedValue(ok(editProposal)),
     } as unknown as MutationProposalBuilder;
-    const c = ctx();
+    const c = createToolContext();
 
     const out = await run(group(builder), c, 'proposeEditNote', {
       noteId: NOTE_ID,
@@ -451,7 +443,7 @@ describe('NoteMutateToolGroup.proposeEditNote', () => {
         .fn()
         .mockResolvedValue(err(AgentErrors.editTextNotFound(1, 'milk'))),
     } as unknown as MutationProposalBuilder;
-    const c = ctx();
+    const c = createToolContext();
 
     const out = (await run(group(builder), c, 'proposeEditNote', {
       noteId: NOTE_ID,
@@ -506,12 +498,14 @@ describe('NoteMutateToolGroup.proposeEditNote', () => {
   it('is offered only in the phase that can propose mutations at all', () => {
     const g = group({} as MutationProposalBuilder);
 
-    expect(g.build(ctx()).proposeEditNote).toBeDefined();
+    expect(g.build(createToolContext()).proposeEditNote).toBeDefined();
     expect(g.availableIn('readonly')).toBe(false);
   });
 
   it('steers the model here instead of a whole-body rewrite', () => {
-    const tools = group({} as MutationProposalBuilder).build(ctx());
+    const tools = group({} as MutationProposalBuilder).build(
+      createToolContext()
+    );
 
     expect(tools.proposeEditNote.description).toContain(
       'Prefer this over proposeUpdateNote'
@@ -572,7 +566,7 @@ describe('NoteMutateToolGroup markdown length', () => {
       const builder = {
         [method]: vi.fn(),
       } as unknown as MutationProposalBuilder;
-      const c = ctx();
+      const c = createToolContext();
 
       const out = (await run(group(builder), c, tool, input)) as {
         error: string;
@@ -590,7 +584,7 @@ describe('NoteMutateToolGroup markdown length', () => {
     const builder = {
       buildEdit: vi.fn(),
     } as unknown as MutationProposalBuilder;
-    const c = ctx();
+    const c = createToolContext();
 
     const out = (await run(group(builder), c, 'proposeEditNote', {
       noteId: NOTE_ID,
@@ -610,7 +604,7 @@ describe('NoteMutateToolGroup markdown length', () => {
     const builder = {
       buildEdit: vi.fn(),
     } as unknown as MutationProposalBuilder;
-    const c = ctx();
+    const c = createToolContext();
 
     const out = (await run(group(builder), c, 'proposeEditNote', {
       noteId: NOTE_ID,
@@ -625,7 +619,7 @@ describe('NoteMutateToolGroup markdown length', () => {
     const builder = {
       buildEdit: vi.fn().mockResolvedValue(ok(editProposal)),
     } as unknown as MutationProposalBuilder;
-    const c = ctx();
+    const c = createToolContext();
 
     await run(group(builder), c, 'proposeEditNote', {
       noteId: NOTE_ID,
@@ -637,7 +631,9 @@ describe('NoteMutateToolGroup markdown length', () => {
   });
 
   it('tells the model to escape a semicolon and a # inside a mermaid diagram', () => {
-    const tools = group({} as MutationProposalBuilder).build(ctx());
+    const tools = group({} as MutationProposalBuilder).build(
+      createToolContext()
+    );
     const edit = editSchema(group({} as MutationProposalBuilder));
 
     expect(JSON.stringify(z.toJSONSchema(edit))).toContain('#59;');

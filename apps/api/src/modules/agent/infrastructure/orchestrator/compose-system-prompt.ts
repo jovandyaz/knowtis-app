@@ -1,15 +1,25 @@
+import type { ToolSet } from 'ai';
+
 import { MEMORY_MAX_CHARS } from '@knowtis/shared-types';
 
 import type { AgentSource } from '../../domain/agent-event';
+import { ARTIFACT_DRAFT_TOOL } from '../../domain/artifact-draft';
 import { toPromptLiteral } from '../../domain/prompt-literal';
-import { AGENT_SYSTEM_PROMPT } from './agent-system-prompt';
+import {
+  AGENT_SYSTEM_PROMPT,
+  ARTIFACT_DRAFT_PROMPT,
+} from './agent-system-prompt';
 
 export function composeSystemPrompt(
   noteId?: string,
   knownNotes?: readonly AgentSource[],
-  userMemories?: readonly string[]
+  userMemories?: readonly string[],
+  offeredTools: ToolSet = {}
 ): string {
   let prompt = AGENT_SYSTEM_PROMPT;
+  if (ARTIFACT_DRAFT_TOOL in offeredTools) {
+    prompt += `\n${ARTIFACT_DRAFT_PROMPT}`;
+  }
   if (noteId) {
     prompt += `\n\nThe user is currently viewing the note with id ${toPromptLiteral(noteId)}. When they refer to "this note", "the current note", "esta nota", or similar without naming one, call getNote with that id directly instead of searching.`;
   }

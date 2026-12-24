@@ -12,7 +12,7 @@ export interface DraftReader {
   findDraft(
     userId: string,
     conversationId: string,
-    toolCallId: string
+    draftId: string
   ): Promise<HtmlDraft | null>;
 }
 

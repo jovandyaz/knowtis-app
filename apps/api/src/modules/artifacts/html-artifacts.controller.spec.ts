@@ -12,6 +12,8 @@ import {
   vi,
 } from 'vitest';
 
+import { FEATURE_FLAG_KEYS } from '@knowtis/shared-types';
+
 import { createValidationPipe } from '../../config/validation-pipe';
 import { FeatureFlagsService } from '../feature-flags/feature-flags.service';
 import { SaveHtmlArtifactHandler } from './application/commands/save-html-artifact.handler';
@@ -25,7 +27,7 @@ const NOTE_ID = '11111111-1111-4111-8111-111111111511';
 const ARTIFACT_ID = '11111111-1111-4111-8111-111111111512';
 const DRAFT = {
   conversationId: '11111111-1111-4111-8111-111111111513',
-  toolCallId: 'call-1',
+  draftId: '11111111-1111-4111-8111-111111111514',
 };
 const SAVED = { artifactId: ARTIFACT_ID, version: 1 };
 
@@ -99,22 +101,23 @@ describe('HtmlArtifactsController over HTTP', () => {
     ]);
   });
 
-  it.each([{ html: '<p>forged</p>' }, { tainted: false }, { model: 'x' }])(
-    'refuses a body that tries to set %o',
-    async (forged) => {
-      const response = await request(
-        'POST',
-        `/notes/${NOTE_ID}/artifacts/html`,
-        { ...DRAFT, ...forged }
-      );
+  it.each([
+    { html: '<p>forged</p>' },
+    { tainted: false },
+    { model: 'x' },
+    { toolCallId: 'call-1' },
+  ])('refuses a body that tries to set %o', async (forged) => {
+    const response = await request('POST', `/notes/${NOTE_ID}/artifacts/html`, {
+      ...DRAFT,
+      ...forged,
+    });
 
-      expect(response.status).toBe(400);
-      expect(save.execute).not.toHaveBeenCalled();
-    }
-  );
+    expect(response.status).toBe(400);
+    expect(save.execute).not.toHaveBeenCalled();
+  });
 
   it.each([
-    [ArtifactErrors.draftNotFound('call-1'), 404],
+    [ArtifactErrors.draftNotFound(DRAFT.draftId), 404],
     [ArtifactErrors.noteNotFound(NOTE_ID), 404],
     [ArtifactErrors.htmlRejected('too big'), 422],
   ])('maps %o to %i', async (error, status) => {
@@ -174,5 +177,47 @@ describe('HtmlArtifactsController over HTTP', () => {
 
     expect(response.status).toBe(403);
     expect(versions.list).not.toHaveBeenCalled();
+  });
+
+  it('stops saving, but not reading or switching, while HTML artifacts are switched off', async () => {
+    flags.isEnabled.mockImplementation(
+      async (flag: string) => flag !== FEATURE_FLAG_KEYS.HTML_ARTIFACTS
+    );
+    versions.execute.mockResolvedValue(ok({}));
+    versions.list.mockResolvedValue(ok({}));
+    setCurrent.execute.mockResolvedValue(ok({}));
+
+    const statuses = async (calls: [string, string, unknown?][]) =>
+      Promise.all(calls.map(async (call) => (await request(...call)).status));
+
+    expect(
+      await statuses([
+        ['POST', `/notes/${NOTE_ID}/artifacts/html`, DRAFT],
+        ['POST', `/artifacts/${ARTIFACT_ID}/versions`, DRAFT],
+      ])
+    ).toEqual([403, 403]);
+    expect(save.execute).not.toHaveBeenCalled();
+    expect(
+      await statuses([
+        ['GET', `/artifacts/${ARTIFACT_ID}/versions`],
+        ['GET', `/artifacts/${ARTIFACT_ID}/versions/1`],
+        ['PATCH', `/artifacts/${ARTIFACT_ID}`, { currentVersion: 1 }],
+      ])
+    ).toEqual([200, 200, 200]);
+  });
+
+  it('stops saving while AI is switched off, whatever the HTML artifacts flag says', async () => {
+    flags.isEnabled.mockImplementation(
+      async (flag: string) => flag !== FEATURE_FLAG_KEYS.AI_ENABLED
+    );
+
+    const response = await request(
+      'POST',
+      `/notes/${NOTE_ID}/artifacts/html`,
+      DRAFT
+    );
+
+    expect(response.status).toBe(403);
+    expect(save.execute).not.toHaveBeenCalled();
   });
 });

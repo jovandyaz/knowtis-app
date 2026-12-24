@@ -8,22 +8,14 @@ import type { WebSearchPort } from '../../../ai/domain/ports/web-search.port';
 import { createExecutionContext } from '../../../ai/testing/create-execution-context';
 import { InjectionGuardService } from '../../application/injection-guard.service';
 import { ALWAYS_SAFE_CLASSIFIER } from '../../testing/compromised-defaults';
-import { ProposalCollector } from '../orchestrator/proposal-collector';
-import { WebFetchAllowlist } from '../orchestrator/web-fetch-allowlist';
-import { WebSourceCollector } from '../orchestrator/web-source.collector';
+import { createToolContext } from '../../testing/create-tool-context';
 import type { AgentToolContext } from './agent-tool';
 import { MAX_WEB_FETCH_CHARS, WebToolGroup } from './web.tool-group';
 
 function ctx(
   execution: AiExecutionContext = createExecutionContext({ userId: 'u1' })
 ): AgentToolContext {
-  return {
-    phase: 'full',
-    execution,
-    proposals: new ProposalCollector(),
-    webSources: new WebSourceCollector(),
-    webFetchAllowlist: new WebFetchAllowlist(),
-  };
+  return createToolContext({ execution });
 }
 
 function makeRateLimit(): AIRateLimitService {

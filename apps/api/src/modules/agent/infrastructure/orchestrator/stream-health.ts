@@ -28,6 +28,8 @@ export function createHealth(): StreamHealth {
   };
 }
 
+export const FINISH_REASON_LENGTH = 'length';
+
 export const STREAM_MARKER_PART_TYPES = new Set<string>(['start', 'abort']);
 
 export const AGENT_TURN_OUTCOME = {

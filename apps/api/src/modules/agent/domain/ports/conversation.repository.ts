@@ -146,6 +146,7 @@ export interface ConversationRepository {
    * Single transaction: locks the conversation row first, so rows get their sequence numbers in commit order, then
    * appends every row of the turn and bumps `conversations.updatedAt`.
    * A turn whose user row is already stored is left as it is, so a replayed turn is never stored twice.
+   * Text is stored without NUL and with each unpaired surrogate replaced, so neither makes the store refuse the turn.
    * Resolves whether rows were stored: `false` for an empty turn or a replay.
    */
   appendTurn(input: AppendTurnInput): Promise<boolean>;

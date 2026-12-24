@@ -5,12 +5,9 @@ import {
   IsArray,
   IsIn,
   IsInt,
-  IsNotEmpty,
   IsOptional,
-  IsString,
   IsUUID,
   Max,
-  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -90,7 +87,6 @@ export class SubmitQuizDto {
   answers!: QuizAnswerDto[];
 }
 
-const TOOL_CALL_ID_MAX_LENGTH = 256;
 const POSTGRES_INTEGER_MAX = 2_147_483_647;
 
 export class SaveHtmlArtifactDto {
@@ -98,14 +94,9 @@ export class SaveHtmlArtifactDto {
   @IsUUID()
   conversationId!: string;
 
-  @ApiProperty({
-    description: 'Tool call that wrote the draft',
-    maxLength: TOOL_CALL_ID_MAX_LENGTH,
-  })
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(TOOL_CALL_ID_MAX_LENGTH)
-  toolCallId!: string;
+  @ApiProperty({ description: 'Draft to save', format: 'uuid' })
+  @IsUUID()
+  draftId!: string;
 }
 
 export class HtmlArtifactVersionParamsDto {

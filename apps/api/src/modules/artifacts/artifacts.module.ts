@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 
+import { AgentModule } from '../agent/agent.module';
 import { AIModule } from '../ai/ai.module';
 import { NotesModule } from '../notes';
 import { DeleteArtifactHandler } from './application/commands/delete-artifact.handler';
@@ -26,7 +27,6 @@ import {
   FLASHCARD_PROGRESS_REPOSITORY,
   QUIZ_ATTEMPT_REPOSITORY,
 } from './domain/ports/artifact.repository';
-import { DRAFT_READER, type DraftReader } from './domain/ports/draft-reader';
 import { HTML_ARTIFACT_REPOSITORY } from './domain/ports/html-artifact.repository';
 import { FlashcardStudyController } from './flashcard-study.controller';
 import { HtmlArtifactsController } from './html-artifacts.controller';
@@ -37,11 +37,8 @@ import { DrizzleQuizAttemptRepository } from './infrastructure/persistence/drizz
 import { QuizController } from './quiz.controller';
 import { SharedNoteArtifactsController } from './shared-note-artifacts.controller';
 
-// The agent has no draft tool yet, so no conversation holds a draft and every save answers 404.
-const NO_DRAFTS: DraftReader = { findDraft: () => Promise.resolve(null) };
-
 @Module({
-  imports: [AIModule, NotesModule],
+  imports: [AIModule, NotesModule, AgentModule],
   controllers: [
     ArtifactsController,
     FlashcardStudyController,
@@ -71,7 +68,6 @@ const NO_DRAFTS: DraftReader = { findDraft: () => Promise.resolve(null) };
       provide: HTML_ARTIFACT_REPOSITORY,
       useClass: DrizzleHtmlArtifactRepository,
     },
-    { provide: DRAFT_READER, useValue: NO_DRAFTS },
     AIGenerationPipeline,
     NoteContentGuard,
     GenerateArtifactHandler,

@@ -13,24 +13,9 @@ import {
 import {
   HTML_ARTIFACT_MAX_BYTES,
   RESOURCE_HINT_RELS,
+  type HtmlArtifactRejection,
+  type HtmlArtifactRejectionCode,
 } from '@knowtis/shared-types';
-
-export const HTML_ARTIFACT_REJECTION_CODES = [
-  'too_large',
-  'unparseable',
-  'external_url',
-  'meta_refresh',
-  'base_tag',
-  'resource_hint',
-  'webrtc',
-] as const;
-export type HtmlArtifactRejectionCode =
-  (typeof HTML_ARTIFACT_REJECTION_CODES)[number];
-
-export interface HtmlArtifactRejection {
-  code: HtmlArtifactRejectionCode;
-  detail: string;
-}
 
 export interface HtmlArtifactMeasure {
   sizeBytes: number;

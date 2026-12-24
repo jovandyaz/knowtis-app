@@ -5,12 +5,10 @@ import { describe, expect, it } from 'vitest';
 import {
   HTML_ARTIFACT_MAX_BYTES,
   RESOURCE_HINT_RELS,
+  type HtmlArtifactRejection,
 } from '@knowtis/shared-types';
 
-import {
-  validateHtmlArtifact,
-  type HtmlArtifactRejection,
-} from './html-artifact.validator';
+import { validateHtmlArtifact } from './html-artifact.validator';
 
 const HOSTILE_INPUT_BUDGET_MS = 400;
 

@@ -21,6 +21,7 @@ import {
   FEATURE_FLAG_KEYS,
   MODEL_ID_MAX_LENGTH,
   REASONING_EFFORTS,
+  type AgentArtifactDraftPayload,
   type AgentQuotaPayload,
   type AiQuota,
 } from '@knowtis/shared-types';
@@ -397,6 +398,11 @@ export class AgentGateway
           (markSettled, markDiscarded) => {
             const callbacks: RunAgentTurnCallbacks = {
               ...this.baseCallbacks(client, controller, turnId),
+              onArtifactDraft: (draft) =>
+                client.emit('agent:artifact-draft', {
+                  turnId,
+                  ...draft,
+                } satisfies AgentArtifactDraftPayload),
               onProposal: (event) => {
                 this.endedLegs.add(controller);
                 onProposal(event);

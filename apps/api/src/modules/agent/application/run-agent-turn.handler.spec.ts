@@ -16,7 +16,9 @@ import {
   AGENT_TURN_NOT_CONTINUABLE_CODE,
   AI_MODEL_UNAVAILABLE_CODE,
   AI_QUOTA_EXHAUSTED_CODE,
+  ARTIFACT_DRAFT_STATUS,
   CONTINUABLE_STOP_REASONS,
+  type AgentArtifactDraft,
   type AgentStopReason,
   type AiQuota,
   type ByokProvider,
@@ -514,6 +516,123 @@ describe('RunAgentTurnHandler', () => {
         model: 'anthropic:claude-sonnet-4-20250514',
       },
     ]);
+  });
+
+  describe('with an HTML draft', () => {
+    const DRAFTS = [
+      {
+        status: ARTIFACT_DRAFT_STATUS.STREAMING,
+        toolCallId: 'c1',
+        title: 'Orbit',
+        html: '<p>',
+        tainted: false,
+      },
+      {
+        status: ARTIFACT_DRAFT_STATUS.INCOMPLETE,
+        toolCallId: 'c1',
+        title: 'Orbit',
+        html: '<p>Or',
+        tainted: false,
+      },
+    ] satisfies AgentArtifactDraft[];
+    const USAGE = {
+      inputTokens: 10,
+      outputTokens: 5,
+      model: 'anthropic:claude-sonnet-4-20250514',
+    };
+
+    function draftingTurn(ending: AgentEvent[]) {
+      const { rateLimit, config, pendingStore } = makeDeps({});
+      const conversations = makeConversations();
+      const handler = new RunAgentTurnHandler(
+        orchestratorYielding([
+          ...DRAFTS.map(
+            (draft): AgentEvent => ({ type: 'artifact-draft', draft })
+          ),
+          ...ending,
+        ]),
+        rateLimit,
+        config,
+        pendingStore,
+        createTestCatalog(),
+        conversations,
+        makeMemory(),
+        makeEmbed(),
+        makeModelPreference(),
+        makeByok(),
+        makeGuard(),
+        makeAIConfig(),
+        makeTurnEffort(),
+        makeTierResolver(),
+        createMessageQuotaStub(),
+        makeEvents()
+      );
+      const callbacks = {
+        onChunk: vi.fn(),
+        onDone: vi.fn(),
+        onError: vi.fn(),
+        onProposal: vi.fn(),
+      };
+      const run = (onArtifactDraft?: (draft: AgentArtifactDraft) => void) =>
+        handler.execute(
+          { userId: USER, turnId: TURN_ID, message: { content: 'hi' } },
+          { ...callbacks, ...(onArtifactDraft && { onArtifactDraft }) }
+        );
+      return { run, callbacks, conversations };
+    }
+
+    const DONE: AgentEvent[] = [
+      { type: 'chunk', text: 'answer' },
+      {
+        type: 'done',
+        usage: USAGE,
+        sources: [],
+        webSources: [],
+        stopReason: 'completed',
+      },
+    ];
+
+    it('forwards every state in order and keeps them out of the transcript', async () => {
+      const { run, callbacks, conversations } = draftingTurn(DONE);
+      const onArtifactDraft = vi.fn();
+
+      await run(onArtifactDraft);
+
+      expect(onArtifactDraft.mock.calls).toEqual(
+        DRAFTS.map((draft) => [draft])
+      );
+      expect(callbacks.onChunk).toHaveBeenCalledExactlyOnceWith('answer');
+      const appended = vi.mocked(conversations.appendTurn).mock.calls[0][0];
+      expect(appended.messages.map(({ content }) => content)).toEqual([
+        'hi',
+        'answer',
+      ]);
+    });
+
+    it.each<[string, AgentEvent[], 'onDone' | 'onError']>([
+      ['finishes', DONE, 'onDone'],
+      [
+        'fails',
+        [
+          {
+            type: 'error',
+            error: { code: 'AI_TIMEOUT', message: 'stalled' },
+            usage: USAGE,
+          },
+        ],
+        'onError',
+      ],
+      ['ends without a word', [], 'onError'],
+    ])(
+      'settles once when nobody listens for drafts and the turn %s',
+      async (_what, ending, settled) => {
+        const { run, callbacks } = draftingTurn(ending);
+
+        await run();
+
+        expect(callbacks[settled]).toHaveBeenCalledOnce();
+      }
+    );
   });
 
   it('reserves the estimated model cost with the token reservation', async () => {
@@ -8836,6 +8955,28 @@ describe('RunAgentTurnHandler continuing a capped turn', () => {
     );
     expect(ctx.quota.consume).not.toHaveBeenCalled();
     expect(ctx.orchestrator.run).not.toHaveBeenCalled();
+  });
+
+  it('forwards the HTML drafts of a continuation', async () => {
+    const draft = {
+      status: ARTIFACT_DRAFT_STATUS.STREAMING,
+      toolCallId: 'c1',
+      title: 'Orbit',
+      html: '<p>',
+      tainted: false,
+    } satisfies AgentArtifactDraft;
+    const ctx = setup({
+      events: [{ type: 'artifact-draft', draft }, ...doneWith('completed')],
+    });
+    const onArtifactDraft = vi.fn();
+
+    await ctx.handler.continueTurn(request, {
+      ...ctx.callbacks,
+      onArtifactDraft,
+    });
+
+    expect(onArtifactDraft).toHaveBeenCalledExactlyOnceWith(draft);
+    expect(ctx.callbacks.onDone).toHaveBeenCalledOnce();
   });
 
   it('draws a message for the continuation under its own turn id', async () => {

@@ -26,13 +26,12 @@ import { honoursToolChoiceNone } from '../../../ai/infrastructure/providers/tool
 import type { TraceIdentityAttrs } from '../../../ai/infrastructure/providers/trace-identity';
 import { turnProviderOptions } from '../../../ai/infrastructure/providers/turn-provider-options';
 import type { AgentEvent, AgentSource } from '../../domain/agent-event';
-import type { AgentMessage } from '../../domain/agent-message';
-import { readsForeignContent } from '../../domain/memory-taint';
 import type { AgentRunInput } from '../../domain/ports/agent-orchestrator.port';
 import {
   SYNTHESIS_REQUEST,
   SYNTHESIS_REQUEST_TOKENS,
 } from '../../domain/synthesis-request';
+import type { ForeignContentTracker } from './foreign-content-tracker';
 import { fromResponseMessages } from './message-mapper';
 import { ProposalCollector } from './proposal-collector';
 import {
@@ -56,6 +55,7 @@ import type { StepLogger } from './step-logger';
 import {
   AGENT_TURN_OUTCOME,
   emitTurnHealth,
+  FINISH_REASON_LENGTH,
   type StreamHealth,
 } from './stream-health';
 import { toToolFreeTranscript } from './tool-free-transcript';
@@ -73,7 +73,6 @@ import { WebSourceCollector } from './web-source.collector';
 
 const MAX_STEP_ATTEMPTS = 2;
 
-const FINISH_REASON_LENGTH = 'length';
 const FINISH_REASON_TOOL_CALLS = 'tool-calls';
 const FINISH_REASON_CONTENT_FILTER = 'content-filter';
 
@@ -205,6 +204,7 @@ export interface AgentStepLoopParams {
   readonly spend: TurnSpend;
   readonly sources: Map<string, AgentSource>;
   readonly proposals: ProposalCollector;
+  readonly foreignContent: ForeignContentTracker;
   readonly webSources: WebSourceCollector;
 }
 
@@ -246,7 +246,6 @@ export async function* runAgentStepLoop(
   const failoverCandidates = [...params.stepFailoverCandidates];
 
   let history: ModelMessage[] = [...params.initialMessages];
-  const readBeforeThisStep: AgentMessage[] = [...input.messages];
   const turn: TurnState = {
     progressed: false,
     textDeltas: 0,
@@ -388,6 +387,7 @@ export async function* runAgentStepLoop(
         cache: !withoutTools,
         tools: withoutTools ? {} : params.tools,
         ...(toolFree ? { toolChoice: 'none' as const } : {}),
+        readForeignContent: params.foreignContent.readForeignContent,
         failOnToolMarkup: toolFree,
         telemetry: params.telemetry,
         traceIdentity: params.traceIdentity,
@@ -655,15 +655,13 @@ export async function* runAgentStepLoop(
               type: 'proposal',
               proposal: captured,
               ...(captured.kind === 'share' && {
-                readForeignContent:
-                  input.historyReadForeignContent === true ||
-                  readsForeignContent(readBeforeThisStep),
+                readForeignContent: params.foreignContent.readForeignContent,
               }),
               usage: turnUsageEvent(turnUsage, currentModel),
             };
             return;
           }
-          readBeforeThisStep.push(...stepRows);
+          params.foreignContent.recordStep(stepRows);
           const wantsMoreTools =
             result.finishReason === FINISH_REASON_TOOL_CALLS;
           const stepNumber = completedSteps + 1;

@@ -56,13 +56,14 @@ describe('html artifact DTOs', () => {
   });
 
   it.each([
-    ['a'.repeat(256), 0],
-    ['a'.repeat(257), 1],
+    [ID, 0],
+    ['tool_0', 1],
     ['', 1],
-  ])('bounds the tool call id', async (toolCallId, errors) => {
+    [undefined, 1],
+  ])('answers draft id %j with %i errors', async (draftId, errors) => {
     const dto = plainToInstance(SaveHtmlArtifactDto, {
       conversationId: ID,
-      toolCallId,
+      draftId,
     });
     expect(await validate(dto)).toHaveLength(errors);
   });
