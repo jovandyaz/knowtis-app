@@ -20,10 +20,13 @@ const STEP_USAGE = {
   outputTokens: { total: 10, text: 10, reasoning: 0 },
 };
 const STRUCTURED_TOKENS = 1;
+const INPUT_DELTA_CHARS = 64;
 
 export interface ScriptedToolCall {
   readonly name: string;
   readonly input: unknown;
+  /** Streams the input in pieces before the call, as most providers do. */
+  readonly streamed?: boolean;
 }
 
 /** One model call: the text it streams, then the tool calls it makes, in order. */
@@ -102,6 +105,36 @@ function callOf(options: CallOptions): ScriptedCall {
   };
 }
 
+function toolCallParts(
+  { name, input, streamed }: ScriptedToolCall,
+  toolCallId: string
+): StreamPart[] {
+  const json = JSON.stringify(input);
+  const call: StreamPart = {
+    type: 'tool-call',
+    toolCallId,
+    toolName: name,
+    input: json,
+  };
+  if (!streamed) {
+    return [call];
+  }
+  const pieces = Math.ceil(json.length / INPUT_DELTA_CHARS);
+  return [
+    { type: 'tool-input-start', id: toolCallId, toolName: name },
+    ...Array.from(
+      { length: pieces },
+      (_, i): StreamPart => ({
+        type: 'tool-input-delta',
+        id: toolCallId,
+        delta: json.slice(i * INPUT_DELTA_CHARS, (i + 1) * INPUT_DELTA_CHARS),
+      })
+    ),
+    { type: 'tool-input-end', id: toolCallId },
+    call,
+  ];
+}
+
 function partsOf(step: ScriptedStep, callIndex: number): StreamPart[] {
   const toolCalls = step.toolCalls ?? [];
   const answer: StreamPart[] = step.text
@@ -115,13 +148,8 @@ function partsOf(step: ScriptedStep, callIndex: number): StreamPart[] {
   return [
     { type: 'stream-start', warnings: [] },
     ...answer,
-    ...toolCalls.map(
-      (call, i): StreamPart => ({
-        type: 'tool-call',
-        toolCallId: `call-${callIndex + 1}-${i + 1}`,
-        toolName: call.name,
-        input: JSON.stringify(call.input),
-      })
+    ...toolCalls.flatMap((call, i) =>
+      toolCallParts(call, `call-${callIndex + 1}-${i + 1}`)
     ),
     {
       type: 'finish',

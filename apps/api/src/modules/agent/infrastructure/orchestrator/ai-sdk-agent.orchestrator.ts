@@ -16,7 +16,9 @@ import { toPromptLiteral } from '../../domain/prompt-literal';
 import type { AgentToolContext } from '../tools/agent-tool';
 import { runAgentStepLoop } from './agent-step-loop';
 import { AgentToolRegistry } from './agent-tool.registry';
+import { ArtifactDraftCollector } from './artifact-draft-collector';
 import { composeSystemPrompt } from './compose-system-prompt';
+import { ForeignContentTracker } from './foreign-content-tracker';
 import { toModelMessages } from './message-mapper';
 import { ProposalCollector } from './proposal-collector';
 import {
@@ -90,7 +92,8 @@ export class AiSdkAgentOrchestrator implements AgentOrchestrator {
       chunks: (turn) => turn,
       isAborted: () => abortSignal.aborted,
       isFailureChunk: (event) => event.type === 'error',
-      isEphemeralChunk: (event) => event.type === 'thinking',
+      isEphemeralChunk: (event) =>
+        event.type === 'thinking' || event.type === 'artifact-draft',
     });
   }
 
@@ -111,6 +114,7 @@ export class AiSdkAgentOrchestrator implements AgentOrchestrator {
     const turnStartedAt = Date.now();
     const sources = new Map<string, AgentSource>();
     const proposals = new ProposalCollector();
+    const foreignContent = new ForeignContentTracker(input);
     const webSources = new WebSourceCollector();
     const webFetchAllowlist = new WebFetchAllowlist();
     webFetchAllowlist.seedFromMessages(input.messages);
@@ -118,6 +122,8 @@ export class AiSdkAgentOrchestrator implements AgentOrchestrator {
       phase: input.resume ? 'readonly' : 'full',
       execution: input.execution,
       proposals,
+      artifactDrafts: new ArtifactDraftCollector(),
+      foreignContent,
       webSources,
       webFetchAllowlist,
     };
@@ -126,11 +132,12 @@ export class AiSdkAgentOrchestrator implements AgentOrchestrator {
     let instructions: string;
     let initialMessages: ModelMessage[];
     try {
-      tools = this.toolRegistry.resolve(toolContext);
-      instructions = this.buildSystemPrompt(
+      tools = await this.toolRegistry.resolve(toolContext);
+      instructions = composeSystemPrompt(
         input.noteId,
         input.knownNotes,
-        input.userMemories
+        input.userMemories,
+        tools
       );
       if (input.resume) {
         instructions += RESUME_SYSTEM_NOTE;
@@ -199,15 +206,8 @@ export class AiSdkAgentOrchestrator implements AgentOrchestrator {
       spend: options.spend,
       sources,
       proposals,
+      foreignContent,
       webSources,
     });
-  }
-
-  private buildSystemPrompt(
-    noteId?: string,
-    knownNotes?: readonly AgentSource[],
-    userMemories?: readonly string[]
-  ): string {
-    return composeSystemPrompt(noteId, knownNotes, userMemories);
   }
 }

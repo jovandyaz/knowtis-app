@@ -2,12 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { htmlToMarkdown } from '@knowtis/note-markdown';
 
-import { createExecutionContext } from '../../ai/testing/create-execution-context';
-import { ProposalCollector } from '../infrastructure/orchestrator/proposal-collector';
-import { WebFetchAllowlist } from '../infrastructure/orchestrator/web-fetch-allowlist';
-import { WebSourceCollector } from '../infrastructure/orchestrator/web-source.collector';
 import { markdownToNoteHtml } from '../infrastructure/sanitize/html-sanitizer';
 import { NoteReadToolGroup } from '../infrastructure/tools/note-read.tool-group';
+import { createToolContext } from '../testing/create-tool-context';
 import {
   assertAppendKeepsUnseenTail,
   assertCappedTurnAnswers,
@@ -63,15 +60,7 @@ describe('NOTE_READ_TOOL', () => {
       },
       { findExposures: vi.fn(), findWriteAccess: vi.fn() }
     );
-    const built = Object.keys(
-      group.build({
-        phase: 'full',
-        execution: createExecutionContext({ userId: 'u1' }),
-        proposals: new ProposalCollector(),
-        webSources: new WebSourceCollector(),
-        webFetchAllowlist: new WebFetchAllowlist(),
-      })
-    );
+    const built = Object.keys(group.build(createToolContext()));
 
     expect(built).toEqual(
       expect.arrayContaining(Object.values(NOTE_READ_TOOL))

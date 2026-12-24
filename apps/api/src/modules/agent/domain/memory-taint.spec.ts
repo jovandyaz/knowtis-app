@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { MESSAGE_KIND } from '@knowtis/shared-types';
 
 import type { AgentMessage, AgentMessagePart } from './agent-message';
+import { ARTIFACT_DRAFT_TOOL } from './artifact-draft';
 import {
   MEMORY_SAFE_TOOLS,
   MEMORY_WEB_TOOLS,
@@ -734,6 +735,29 @@ function messagesOf(rows: readonly ConversationMessageRow[]): AgentMessage[] {
   );
 }
 
+const draftTurn = (tainted: boolean) =>
+  toolTurn(
+    't2',
+    ARTIFACT_DRAFT_TOOL,
+    { draftId: '0b8f7a54-3f0e-4c1d-9a63-6f1f0a4f2f10', sizeBytes: 12, tainted },
+    { noteId: NOTE_ID, title: 'Orbit', html: '<p>Orbit</p>' }
+  );
+
+describe('an HTML draft', () => {
+  it('leaves the transcript clean when nothing foreign was read before it', () => {
+    const result = transcriptOf(draftTurn(false));
+
+    expect(result.tainted).toBe(false);
+    expect(result.rows.length).toBeGreaterThan(0);
+  });
+
+  it('taints the transcript when it was drafted after a foreign read, even one no longer in it', () => {
+    const result = transcriptOf([...plainTurn('t1'), ...draftTurn(true)]);
+
+    expect(result.reasons).toEqual(['recorded_taint']);
+  });
+});
+
 describe('readsForeignContent', () => {
   it('is false when the messages read only notes the user alone can write', () => {
     const messages = messagesOf([
@@ -752,6 +776,7 @@ describe('readsForeignContent', () => {
         },
         { noteId: NOTE_ID }
       ),
+      ...draftTurn(false),
     ]);
 
     expect(readsForeignContent(messages)).toBe(false);
@@ -803,6 +828,7 @@ describe('readsForeignContent', () => {
         { noteId: NOTE_ID }
       ),
     ],
+    ['an HTML draft written after a foreign read', draftTurn(true)],
     ['a tool no list classifies', toolTurn('t2', 'runShell', { ok: true })],
   ])('is true once the messages read %s', (_what, rows) => {
     expect(readsForeignContent(messagesOf([...plainTurn('t1'), ...rows]))).toBe(

@@ -14,8 +14,11 @@ export class AgentToolRegistry {
     private readonly groups: readonly AgentToolGroup[]
   ) {}
 
-  resolve(ctx: AgentToolContext): ToolSet {
-    const available = this.groups.filter((g) => g.availableIn(ctx.phase));
+  async resolve(ctx: AgentToolContext): Promise<ToolSet> {
+    const availability = await Promise.all(
+      this.groups.map((g) => g.availableIn(ctx.phase))
+    );
+    const available = this.groups.filter((_, index) => availability[index]);
     const built = available.map((g) => g.build(ctx));
     const merged: ToolSet = {};
     for (const toolSet of built) {

@@ -7,7 +7,6 @@ import {
   policyFor,
   type IdentityState,
 } from '../../../../test-support/verified-identity';
-import { createExecutionContext } from '../../../ai/testing/create-execution-context';
 import { AppAbilityFactory } from '../../../authorization/ability.factory';
 import { ShareNoteHandler } from '../../../notes/application/commands/share-note.handler';
 import type { NoteRepository } from '../../../notes/domain/ports';
@@ -17,10 +16,9 @@ import { ApproveMutationHandler } from '../../application/approve-mutation.handl
 import type { PendingMutationRecord } from '../../domain/ports/pending-mutation.store';
 import type { RetrievalPort } from '../../domain/ports/retrieval.port';
 import type { NoteBody } from '../../domain/retrieval';
+import { createToolContext } from '../../testing/create-tool-context';
 import { MutationProposalBuilder } from '../orchestrator/mutation-proposal.builder';
 import { ProposalCollector } from '../orchestrator/proposal-collector';
-import { WebFetchAllowlist } from '../orchestrator/web-fetch-allowlist';
-import { WebSourceCollector } from '../orchestrator/web-source.collector';
 import { NoteMutateToolGroup } from './note-mutate.tool-group';
 
 type Level = 'viewer' | 'editor';
@@ -73,13 +71,7 @@ function flow(
   const tool = new NoteMutateToolGroup(new MutationProposalBuilder(retrieval), {
     findExposures: vi.fn(),
     findWriteAccess: vi.fn().mockResolvedValue(new Map()),
-  }).build({
-    phase: 'full',
-    execution: createExecutionContext({ userId: 'u1' }),
-    proposals,
-    webSources: new WebSourceCollector(),
-    webFetchAllowlist: new WebFetchAllowlist(),
-  }).proposeShareNote as {
+  }).build(createToolContext({ proposals })).proposeShareNote as {
     execute: (input: unknown, options: unknown) => Promise<unknown>;
   };
   let pending: PendingMutationRecord | null = null;

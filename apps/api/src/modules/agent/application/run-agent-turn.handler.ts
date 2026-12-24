@@ -16,6 +16,7 @@ import {
   deriveConversationTitle,
   isContinuableStop,
   MESSAGE_KIND,
+  type AgentArtifactDraft,
   type AgentStopReason,
   type AiQuota,
   type ModelResolution,
@@ -179,6 +180,8 @@ type TurnInput = Omit<
 export interface RunAgentTurnCallbacks {
   readonly onChunk: (text: string) => void;
   readonly onThinking?: (text: string) => void;
+  /** Fires with each state of an HTML draft the model writes, always before the turn's own end. */
+  readonly onArtifactDraft?: (draft: AgentArtifactDraft) => void;
   readonly onDone: (usage: {
     inputTokens: number;
     outputTokens: number;
@@ -852,6 +855,7 @@ export class RunAgentTurnHandler {
       | 'onDone'
       | 'onError'
       | 'onThinking'
+      | 'onArtifactDraft'
       | 'onModelStart'
       | 'onQuota'
       | 'onTurnDiscarded'
@@ -1021,6 +1025,9 @@ export class RunAgentTurnHandler {
         switch (event.type) {
           case 'thinking':
             callbacks.onThinking?.(event.text);
+            break;
+          case 'artifact-draft':
+            callbacks.onArtifactDraft?.(event.draft);
             break;
           case 'chunk':
             settlement.addText(event.text);

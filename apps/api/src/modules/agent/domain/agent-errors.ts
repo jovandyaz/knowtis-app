@@ -6,6 +6,7 @@ import {
   AGENT_TURN_NOT_CONTINUABLE_CODE,
   ANONYMOUS_LIMITS,
   ANONYMOUS_NOTE_LIMIT_CODE,
+  type HtmlArtifactRejection,
 } from '@knowtis/shared-types';
 
 import type { NoteContentStatus } from './retrieval';
@@ -51,6 +52,16 @@ export const AgentErrors = {
     make(
       'AGENT_PROPOSAL_ALREADY_PENDING',
       'Nothing was proposed: this reply already proposed a change, and only one change at a time can wait for the user. Tell the user what else you would change; they can ask for it once they decide on the pending one.'
+    ),
+  artifactAlreadyDrafted: () =>
+    make(
+      'AGENT_ARTIFACT_ALREADY_DRAFTED',
+      'Nothing was drafted: this reply already drafted an HTML artifact, and one reply drafts only one. Tell the user what else you would draft; they can ask for it next.'
+    ),
+  artifactRejected: ({ code, detail }: HtmlArtifactRejection) =>
+    make(
+      'AGENT_ARTIFACT_REJECTED',
+      `Nothing was drafted: the HTML was rejected (${code}): ${detail}. Fix that and call the tool again with the whole document.`
     ),
   permissionDenied: () =>
     make('AGENT_PERMISSION_DENIED', 'You cannot perform this action'),

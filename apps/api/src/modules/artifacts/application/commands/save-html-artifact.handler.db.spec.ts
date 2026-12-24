@@ -48,30 +48,30 @@ describe.runIf(DB_AVAILABLE)('saving html artifacts', () => {
   let versions: GetHtmlArtifactVersionHandler;
   let shared: GetSharedNoteArtifactsHandler;
 
-  const draft = (toolCallId: string, overrides: Partial<HtmlDraft> = {}) => {
-    drafts.set(toolCallId, {
+  const draft = (draftId: string, overrides: Partial<HtmlDraft> = {}) => {
+    drafts.set(draftId, {
       noteId: f.ids.note,
       title: 'Chart',
-      html: pageOf(toolCallId),
+      html: pageOf(draftId),
       tainted: false,
       model: MODEL,
       turnId: TURN_ID,
       ...overrides,
     });
-    return toolCallId;
+    return draftId;
   };
 
-  const create = (toolCallId: string, userId = f.ids.owner) =>
-    save.execute({ userId, noteId: f.ids.note, conversationId, toolCallId });
+  const create = (draftId: string, userId = f.ids.owner) =>
+    save.execute({ userId, noteId: f.ids.note, conversationId, draftId });
 
   const addVersion = (
     artifactId: string,
-    toolCallId: string,
+    draftId: string,
     userId = f.ids.owner
-  ) => save.execute({ userId, artifactId, conversationId, toolCallId });
+  ) => save.execute({ userId, artifactId, conversationId, draftId });
 
-  const createArtifact = async (toolCallId = 'first', userId = f.ids.owner) =>
-    (await create(draft(toolCallId), userId))._unsafeUnwrap().artifactId;
+  const createArtifact = async (draftId = 'first', userId = f.ids.owner) =>
+    (await create(draft(draftId), userId))._unsafeUnwrap().artifactId;
 
   const currentVersionOf = async (artifactId: string) => {
     const [row] = await f.db
@@ -94,10 +94,10 @@ describe.runIf(DB_AVAILABLE)('saving html artifacts', () => {
       .values({ id: conversationId, userId: f.ids.owner });
 
     const reader: DraftReader = {
-      findDraft: (userId, conversation, toolCallId) =>
+      findDraft: (userId, conversation, draftId) =>
         Promise.resolve(
           conversation === conversationId && draftReaders.includes(userId)
-            ? (drafts.get(toolCallId) ?? null)
+            ? (drafts.get(draftId) ?? null)
             : null
         ),
     };
@@ -303,6 +303,23 @@ describe.runIf(DB_AVAILABLE)('saving html artifacts', () => {
         ArtifactErrorCodes.ARTIFACT_DRAFT_NOT_FOUND
       );
     }
+  });
+
+  it('saves a draft for its note however the caller spells the note id', async () => {
+    const saved = await save.execute({
+      userId: f.ids.owner,
+      noteId: f.ids.note.toUpperCase(),
+      conversationId,
+      draftId: draft('first'),
+    });
+
+    const { artifactId, version } = saved._unsafeUnwrap();
+    expect(version).toBe(1);
+    const [artifact] = await f.db
+      .select({ sourceNoteId: artifacts.sourceNoteId })
+      .from(artifacts)
+      .where(eq(artifacts.id, artifactId));
+    expect(artifact?.sourceNoteId).toBe(f.ids.note);
   });
 
   it('looks the draft up as the user who saves', async () => {

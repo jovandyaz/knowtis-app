@@ -1,4 +1,7 @@
-import type { AgentStopReason } from '@knowtis/shared-types';
+import type {
+  AgentArtifactDraft,
+  AgentStopReason,
+} from '@knowtis/shared-types';
 
 import type { AIDomainError } from '../../ai/domain/errors/ai.errors';
 import type { AgentMessage } from './agent-message';
@@ -31,6 +34,7 @@ export interface AgentCommitResult {
 export type AgentEvent =
   | { readonly type: 'thinking'; readonly text: string }
   | { readonly type: 'chunk'; readonly text: string }
+  | { readonly type: 'artifact-draft'; readonly draft: AgentArtifactDraft }
   | { readonly type: 'step'; readonly messages: readonly AgentMessage[] }
   | {
       readonly type: 'done';

@@ -60,6 +60,7 @@ export async function drainEvents(
   for await (const event of events) {
     switch (event.type) {
       case 'thinking':
+      case 'artifact-draft':
         break;
       case 'chunk':
         text += event.text;

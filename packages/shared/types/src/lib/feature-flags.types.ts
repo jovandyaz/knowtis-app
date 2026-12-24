@@ -1,5 +1,6 @@
 export const FEATURE_FLAG_KEYS = {
   AI_ENABLED: 'ai_enabled',
+  HTML_ARTIFACTS: 'html_artifacts',
 } as const;
 
 export type FeatureFlagKey =

@@ -1,16 +1,9 @@
 import type { ToolSet } from 'ai';
 import { describe, expect, it } from 'vitest';
 
-import { createExecutionContext } from '../../../ai/testing/create-execution-context';
-import type {
-  AgentToolContext,
-  AgentToolGroup,
-  AgentToolPhase,
-} from '../tools/agent-tool';
+import { createToolContext } from '../../testing/create-tool-context';
+import type { AgentToolGroup, AgentToolPhase } from '../tools/agent-tool';
 import { AgentToolRegistry } from './agent-tool.registry';
-import { ProposalCollector } from './proposal-collector';
-import { WebFetchAllowlist } from './web-fetch-allowlist';
-import { WebSourceCollector } from './web-source.collector';
 
 const fakeTool = (n: string) => ({ [n]: { description: n } }) as ToolSet;
 
@@ -25,39 +18,44 @@ function group(
   };
 }
 
-function ctx(phase: AgentToolPhase): AgentToolContext {
-  return {
-    phase,
-    execution: createExecutionContext({ userId: 'u1' }),
-    proposals: new ProposalCollector(),
-    webSources: new WebSourceCollector(),
-    webFetchAllowlist: new WebFetchAllowlist(),
-  };
-}
+const ctx = (phase: AgentToolPhase) => createToolContext({ phase });
 
 describe('AgentToolRegistry', () => {
-  it('should exclude groups not available in the phase', () => {
+  it('should exclude groups not available in the phase', async () => {
     const registry = new AgentToolRegistry([
       group('read', { phases: ['full', 'readonly'] }),
       group('mutate', { phases: ['full'] }),
     ]);
-    const tools = registry.resolve(ctx('readonly'));
+    const tools = await registry.resolve(ctx('readonly'));
     expect(Object.keys(tools)).toEqual(['read']);
   });
 
-  it('should include a group available in the phase', () => {
+  it('should include a group available in the phase', async () => {
     const registry = new AgentToolRegistry([
       group('web', { phases: ['full'] }),
     ]);
-    expect(Object.keys(registry.resolve(ctx('full')))).toEqual(['web']);
+    expect(Object.keys(await registry.resolve(ctx('full')))).toEqual(['web']);
   });
 
-  it('should throw when two groups expose the same tool name', () => {
+  it('should wait for a group that answers its availability later, keeping the registration order', async () => {
+    const registry = new AgentToolRegistry([
+      { ...group('off', { phases: [] }), availableIn: async () => false },
+      { ...group('late', { phases: [] }), availableIn: async () => true },
+      group('web', { phases: ['full'] }),
+    ]);
+
+    expect(Object.keys(await registry.resolve(ctx('full')))).toEqual([
+      'late',
+      'web',
+    ]);
+  });
+
+  it('should throw when two groups expose the same tool name', async () => {
     const registry = new AgentToolRegistry([
       group('groupA', { phases: ['full'], toolName: 'shared' }),
       group('groupB', { phases: ['full'], toolName: 'shared' }),
     ]);
-    expect(() => registry.resolve(ctx('full'))).toThrow(
+    await expect(registry.resolve(ctx('full'))).rejects.toThrow(
       /Duplicate agent tool name: shared/
     );
   });

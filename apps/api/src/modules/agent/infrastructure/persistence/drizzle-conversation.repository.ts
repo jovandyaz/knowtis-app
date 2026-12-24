@@ -12,7 +12,6 @@ import {
   sql,
   type SQL,
 } from 'drizzle-orm';
-import { z } from 'zod';
 
 import {
   MEMORY_ENABLED_BY_DEFAULT,
@@ -31,11 +30,11 @@ import {
   users,
   type Database,
 } from '../../../../database';
+import { toStorableText } from '../../../../database/storable-text';
 import { readableNoteCondition } from '../../../notes/infrastructure/persistence/readable-note.condition';
 import type { AgentSource } from '../../domain/agent-event';
 import {
   AGENT_MESSAGE_PARTS_VERSION,
-  TOOL_OUTPUT_TYPE,
   type AgentMessagePart,
   type PersistedParts,
 } from '../../domain/agent-message';
@@ -58,29 +57,8 @@ import {
   redactUnreadableToolParts,
 } from '../../domain/tool-result-notes';
 import { alignTranscriptWindow } from '../../domain/transcript-window';
+import { persistedPartsSchema } from './persisted-parts.schema';
 import { isUuidText, UUID_TEXT_PATTERN } from './uuid-text';
-
-const agentMessagePartSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('text'), text: z.string() }),
-  z.object({
-    type: z.literal('tool-call'),
-    toolCallId: z.string(),
-    toolName: z.string(),
-    input: z.unknown(),
-  }),
-  z.object({
-    type: z.literal('tool-result'),
-    toolCallId: z.string(),
-    toolName: z.string(),
-    output: z.unknown(),
-    outputType: z.enum(TOOL_OUTPUT_TYPE),
-  }),
-]);
-
-const persistedPartsSchema = z.object({
-  v: z.literal(AGENT_MESSAGE_PARTS_VERSION),
-  parts: z.array(agentMessagePartSchema),
-});
 
 const HAS_MESSAGES = sql`EXISTS (SELECT 1 FROM ${conversationMessages} WHERE ${conversationMessages.conversationId} = ${conversations.id})`;
 
@@ -187,7 +165,7 @@ export class DrizzleConversationRepository implements ConversationRepository {
         noteId: input.noteId
           ? this.readableNoteId(input.noteId, input.userId)
           : null,
-        title: input.title,
+        title: toStorableText(input.title),
       })
       .returning({ id: conversations.id });
     return { id: row.id };
@@ -387,23 +365,25 @@ export class DrizzleConversationRepository implements ConversationRepository {
     if (input.messages.length === 0) {
       return false;
     }
-    const values = input.messages.map((m) => ({
-      conversationId: input.conversationId,
-      turnId: input.turnId,
-      role: m.role,
-      content: m.content,
-      sources: m.sources ? Array.from(m.sources) : null,
-      parts: m.parts
-        ? ({
-            v: AGENT_MESSAGE_PARTS_VERSION,
-            parts: m.parts,
-          } satisfies PersistedParts)
-        : null,
-      stopReason: m.stopReason ?? null,
-      kind: m.kind ?? null,
-      model: m.model ?? null,
-      usedMemoryIds: m.usedMemoryIds?.length ? [...m.usedMemoryIds] : null,
-    }));
+    const values = toStorableText(
+      input.messages.map((m) => ({
+        conversationId: input.conversationId,
+        turnId: input.turnId,
+        role: m.role,
+        content: m.content,
+        sources: m.sources ? Array.from(m.sources) : null,
+        parts: m.parts
+          ? ({
+              v: AGENT_MESSAGE_PARTS_VERSION,
+              parts: m.parts,
+            } satisfies PersistedParts)
+          : null,
+        stopReason: m.stopReason ?? null,
+        kind: m.kind ?? null,
+        model: m.model ?? null,
+        usedMemoryIds: m.usedMemoryIds?.length ? [...m.usedMemoryIds] : null,
+      }))
+    );
     const [first, ...rest] = values;
     const claimsTurn = first.role === 'user';
     return this.db.transaction(async (tx) => {
@@ -765,7 +745,7 @@ export class DrizzleConversationRepository implements ConversationRepository {
     // the list and make findExtractable re-mine the conversation's memories.
     const renamed = await this.db
       .update(conversations)
-      .set({ title })
+      .set({ title: toStorableText(title) })
       .where(
         and(
           eq(conversations.id, conversationId),

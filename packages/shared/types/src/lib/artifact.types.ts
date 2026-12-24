@@ -22,6 +22,64 @@ export const GENERATED_ARTIFACT_TYPES = ARTIFACT_TYPES.filter(
 export const HTML_ARTIFACT_MAX_BYTES = 24_576;
 export const HTML_ARTIFACT_MAX_VERSIONS = 20;
 
+export const HTML_ARTIFACT_REJECTION_CODES = [
+  'too_large',
+  'unparseable',
+  'external_url',
+  'meta_refresh',
+  'base_tag',
+  'resource_hint',
+  'webrtc',
+] as const;
+export type HtmlArtifactRejectionCode =
+  (typeof HTML_ARTIFACT_REJECTION_CODES)[number];
+
+export interface HtmlArtifactRejection {
+  code: HtmlArtifactRejectionCode;
+  detail: string;
+}
+
+export const ARTIFACT_DRAFT_STATUS = {
+  STREAMING: 'streaming',
+  READY: 'ready',
+  REJECTED: 'rejected',
+  INCOMPLETE: 'incomplete',
+} as const;
+
+/** An HTML draft as the copilot writes it: any number of `streaming` states, then exactly one of the others. */
+export type AgentArtifactDraft = {
+  toolCallId: string;
+  title: string | null;
+  /** Everything written so far, so a missed state never corrupts the next. */
+  html: string;
+  /** The model had read content someone other than the user may have written before it drafted. */
+  tainted: boolean;
+} & (
+  | {
+      status:
+        | typeof ARTIFACT_DRAFT_STATUS.STREAMING
+        | typeof ARTIFACT_DRAFT_STATUS.INCOMPLETE;
+    }
+  | {
+      status: typeof ARTIFACT_DRAFT_STATUS.READY;
+      /** What saving the draft names, with the note it was written for. */
+      draftId: string;
+      noteId: string;
+      sizeBytes: number;
+    }
+  | {
+      status: typeof ARTIFACT_DRAFT_STATUS.REJECTED;
+      message: string;
+      /** Present when the HTML itself was refused. */
+      rejection?: HtmlArtifactRejection;
+    }
+);
+
+/** The `agent:artifact-draft` socket event. */
+export type AgentArtifactDraftPayload = AgentArtifactDraft & {
+  turnId: string;
+};
+
 export const FLASHCARD_DIFFICULTIES = ['easy', 'medium', 'hard'] as const;
 export type FlashcardDifficulty = (typeof FLASHCARD_DIFFICULTIES)[number];
 

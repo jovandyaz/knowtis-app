@@ -7,7 +7,11 @@ import { err, ok } from 'neverthrow';
 import { v5 as uuidv5 } from 'uuid';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { AGENT_STOP_REASON } from '@knowtis/shared-types';
+import {
+  AGENT_STOP_REASON,
+  ARTIFACT_DRAFT_STATUS,
+  type AgentArtifactDraft,
+} from '@knowtis/shared-types';
 
 import type { EnvConfig } from '../../config/env.config';
 import type { TierResolver } from '../ai/application/services/tier-resolver.service';
@@ -1659,6 +1663,13 @@ describe('AgentGateway', () => {
         cb.onModelStart?.();
         cb.onConversation?.(CONVERSATION);
         cb.onThinking?.('hmm');
+        cb.onArtifactDraft?.({
+          status: ARTIFACT_DRAFT_STATUS.STREAMING,
+          toolCallId: 'tool_0',
+          title: 'Orbit',
+          html: '<p>',
+          tainted: true,
+        });
         cb.onChunk('Hi');
         cb.onProposal({ proposal, memories: [] });
         cb.onDone(doneUsage);
@@ -1674,6 +1685,7 @@ describe('AgentGateway', () => {
       expect(events).toEqual([
         'agent:conversation',
         'agent:thinking',
+        'agent:artifact-draft',
         'agent:chunk',
         'agent:proposal',
         'agent:done',
@@ -1682,6 +1694,32 @@ describe('AgentGateway', () => {
       for (const [, payload] of client.emit.mock.calls) {
         expect(payload).toMatchObject({ turnId: TURN });
       }
+    });
+
+    it('sends an HTML draft as its own event, whole, with the turn it belongs to', async () => {
+      const draft = {
+        status: ARTIFACT_DRAFT_STATUS.READY,
+        toolCallId: 'tool_0',
+        title: 'Orbit',
+        html: '<p>Orbit</p>',
+        tainted: false,
+        draftId: '0b8f7a54-3f0e-4c1d-9a63-6f1f0a4f2f10',
+        noteId: '88888888-8888-4888-8888-888888888888',
+        sizeBytes: 12,
+      } satisfies AgentArtifactDraft;
+      const execute = vi.fn<Execute>(async (_input, cb) => {
+        cb.onModelStart?.();
+        cb.onArtifactDraft?.(draft);
+      });
+      const gateway = makeGateway({ handler: { execute } as never });
+      const client = makeClient('u1');
+
+      await gateway.handleMessage(client as never, turn());
+
+      expect(client.emit).toHaveBeenCalledWith('agent:artifact-draft', {
+        turnId: TURN,
+        ...draft,
+      });
     });
 
     it('sends with a proposal the memories the prompt of its leg received', async () => {

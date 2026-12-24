@@ -5,16 +5,16 @@ import { describe, expect, it } from 'vitest';
 import { MEMORY_MAX_CHARS } from '@knowtis/shared-types';
 
 import { validateEnv } from '../../../../config/env.config';
-import { createExecutionContext } from '../../../ai/testing/create-execution-context';
+import type { FeatureFlagsService } from '../../../feature-flags/feature-flags.service';
+import { ARTIFACT_DRAFT_TOOL } from '../../domain/artifact-draft';
 import { AGENT_PROMPT_OVERHEAD_TOKENS } from '../../domain/first-call-budget';
+import { createToolContext } from '../../testing/create-tool-context';
+import { ArtifactToolGroup } from '../tools/artifact.tool-group';
 import { NoteMutateToolGroup } from '../tools/note-mutate.tool-group';
 import { NoteReadToolGroup } from '../tools/note-read.tool-group';
 import { WebToolGroup } from '../tools/web.tool-group';
 import { AgentToolRegistry } from './agent-tool.registry';
 import { composeSystemPrompt } from './compose-system-prompt';
-import { ProposalCollector } from './proposal-collector';
-import { WebFetchAllowlist } from './web-fetch-allowlist';
-import { WebSourceCollector } from './web-source.collector';
 
 const NOTE_ID = '8f14e45f-ceea-4671-9f1b-8f0c1c2d3e4f';
 const MEMORY =
@@ -30,7 +30,7 @@ const SHIPPED_ENV = validateEnv({
 });
 
 async function composedOverheadTokens(): Promise<number> {
-  const tools = new AgentToolRegistry([
+  const tools = await new AgentToolRegistry([
     new NoteReadToolGroup({} as never, {} as never),
     new NoteMutateToolGroup({} as never, {} as never),
     new WebToolGroup(
@@ -38,13 +38,12 @@ async function composedOverheadTokens(): Promise<number> {
       {} as never,
       {} as never
     ),
-  ]).resolve({
-    phase: 'full',
-    execution: createExecutionContext(),
-    proposals: new ProposalCollector(),
-    webSources: new WebSourceCollector(),
-    webFetchAllowlist: new WebFetchAllowlist(),
-  });
+    new ArtifactToolGroup(
+      { isEnabled: async () => true } as unknown as FeatureFlagsService,
+      {} as never
+    ),
+  ]).resolve(createToolContext());
+  expect(tools).toHaveProperty(ARTIFACT_DRAFT_TOOL);
   const definitions = await Promise.all(
     Object.entries(tools).map(async ([name, definition]) =>
       JSON.stringify({
@@ -58,7 +57,7 @@ async function composedOverheadTokens(): Promise<number> {
     { length: SHIPPED_ENV.AI_MEMORY_RETRIEVAL_K },
     () => MEMORY
   );
-  const systemPrompt = composeSystemPrompt(NOTE_ID, [], memories);
+  const systemPrompt = composeSystemPrompt(NOTE_ID, [], memories, tools);
   return definitions.reduce(
     (total, definition) => total + estimateTokenCount(definition),
     estimateTokenCount(systemPrompt)

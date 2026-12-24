@@ -95,10 +95,10 @@ export const ArtifactErrors = {
       `Card ${cardIndex} is not part of this deck`
     ),
 
-  draftNotFound: (toolCallId: string) =>
+  draftNotFound: (draftId: string) =>
     createArtifactError(
       ArtifactErrorCodes.ARTIFACT_DRAFT_NOT_FOUND,
-      `Artifact draft not found: ${toolCallId}`
+      `Artifact draft not found: ${draftId}`
     ),
 
   versionNotFound: (version: number) =>

@@ -28,7 +28,7 @@ import { loadOwnedArtifact } from '../services/load-owned-artifact';
 export type SaveHtmlArtifactInput = {
   userId: string;
   conversationId: string;
-  toolCallId: string;
+  draftId: string;
 } & ({ noteId: string } | { artifactId: string });
 
 @Injectable()
@@ -47,26 +47,29 @@ export class SaveHtmlArtifactHandler {
   async execute(
     input: SaveHtmlArtifactInput
   ): Promise<Result<SavedHtmlArtifact, ArtifactDomainError>> {
-    const { userId, conversationId, toolCallId } = input;
+    const { userId, conversationId, draftId } = input;
 
     const target = await this.resolveNoteId(input);
     if (target.isErr()) {
       return err(target.error);
     }
-    const noteId = target.value;
 
-    const note = await this.getNoteHandler.execute({ noteId, userId });
+    const note = await this.getNoteHandler.execute({
+      noteId: target.value,
+      userId,
+    });
     if (note.isErr()) {
-      return err(ArtifactErrors.noteNotFound(noteId));
+      return err(ArtifactErrors.noteNotFound(target.value));
     }
+    const noteId = note.value.id;
 
     const draft = await this.draftReader.findDraft(
       userId,
       conversationId,
-      toolCallId
+      draftId
     );
     if (!draft || draft.noteId !== noteId) {
-      return err(ArtifactErrors.draftNotFound(toolCallId));
+      return err(ArtifactErrors.draftNotFound(draftId));
     }
 
     const measure = validateHtmlArtifact(draft.html);

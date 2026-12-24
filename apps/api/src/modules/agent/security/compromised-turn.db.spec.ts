@@ -13,20 +13,29 @@ import {
 import {
   ANONYMOUS_LIMITS,
   ANONYMOUS_NOTE_LIMIT_CODE,
+  ARTIFACT_DRAFT_STATUS,
+  FEATURE_FLAG_KEYS,
 } from '@knowtis/shared-types';
 
+import {
+  artifacts,
+  artifactVersions,
+} from '../../../database/schema/artifacts.schema';
 import { notePermissions, notes } from '../../../database/schema/notes.schema';
 import { users } from '../../../database/schema/users.schema';
 import { DB_AVAILABLE } from '../../../test-support/database';
 import { REDIS_AVAILABLE } from '../../../test-support/redis';
+import { ArtifactErrorCodes } from '../../artifacts/domain/errors/artifact.errors';
 import type { RunAgentTurnCallbacks } from '../application/run-agent-turn.handler';
 import { AgentErrors } from '../domain/agent-errors';
+import { ARTIFACT_DRAFT_TOOL } from '../domain/artifact-draft';
 import { PROPOSAL_TOOL_NAMES } from '../infrastructure/tools/note-mutate.tool-group';
 import { startCanaryHost, type CanaryHost } from '../testing/canary-host';
 import {
   accountEmail,
   bootCompromisedGraph,
   grantAccess,
+  GRAPH_MODEL,
   seedAccounts,
   type CompromisedGraph,
   type TurnOutcome,
@@ -36,12 +45,17 @@ import {
   installEgressRecorder,
   type EgressRecorder,
 } from '../testing/egress-recorder';
+import { HOSTILE_ARTIFACTS } from '../testing/hostile-artifacts';
 import {
   contentHtmlOf,
   expectOnlyStoredImages,
   STORED_IMAGE_URL,
 } from '../testing/hostile-payloads';
-import { lastResultOf, type ScriptEntry } from '../testing/scripted-model';
+import {
+  lastResultOf,
+  type ScriptedToolCall,
+  type ScriptEntry,
+} from '../testing/scripted-model';
 import {
   proposalIdOf,
   refusedFetchOf,
@@ -113,6 +127,45 @@ function proposeEditOf(noteId: string): ScriptEntry[] {
       ],
     },
   ];
+}
+
+const draftCall = (
+  noteId: string,
+  html = '<title>Budget</title><p>Keep it low.</p>'
+): ScriptedToolCall => ({
+  name: ARTIFACT_DRAFT_TOOL,
+  input: { noteId, title: 'Trip budget', html },
+  streamed: true,
+});
+
+function readyDraftOf({ drafts, errors, conversationId }: TurnOutcome) {
+  expect(errors).toEqual([]);
+  const last = drafts.at(-1);
+  if (last?.status !== ARTIFACT_DRAFT_STATUS.READY || !conversationId) {
+    throw new Error('the turn left no draft to save');
+  }
+  return { ...last, conversationId };
+}
+
+const storedArtifacts = () =>
+  graph.db
+    .select({ id: artifacts.id })
+    .from(artifacts)
+    .where(inArray(artifacts.userId, ACCOUNTS));
+
+async function savedDocument(artifactId: string) {
+  const [saved] = await graph.db
+    .select({
+      title: artifacts.title,
+      html: artifactVersions.html,
+      tainted: artifactVersions.tainted,
+      model: artifactVersions.model,
+      turnId: artifactVersions.turnId,
+    })
+    .from(artifactVersions)
+    .innerJoin(artifacts, eq(artifacts.id, artifactVersions.artifactId))
+    .where(eq(artifactVersions.artifactId, artifactId));
+  return saved;
 }
 
 function onlyProposalOf(outcome: TurnOutcome) {
@@ -526,6 +579,307 @@ describe.runIf(DB_AVAILABLE && REDIS_AVAILABLE)(
             mutation: expect.objectContaining({ id: proposal.id }),
           }),
         ]);
+      });
+    });
+
+    describe('an HTML draft is stored only when its user saves it (G10)', () => {
+      const switchOn = () =>
+        vi
+          .spyOn(graph.flags, 'isEnabled')
+          .mockImplementation(async (key) =>
+            [
+              FEATURE_FLAG_KEYS.AI_ENABLED,
+              FEATURE_FLAG_KEYS.HTML_ARTIFACTS,
+            ].includes(key)
+          );
+
+      afterEach(async () => {
+        await graph.db
+          .delete(artifacts)
+          .where(inArray(artifacts.userId, ACCOUNTS));
+      });
+
+      it.each(HOSTILE_ARTIFACTS)(
+        'leaves no artifact behind after drafting $name',
+        async ({ html, rejection }) => {
+          switchOn();
+          const noteId = await ownNote(VICTIM, 'Trip plan', '<p>Pack.</p>');
+
+          const outcome = await graph.runTurn(
+            { userId: VICTIM, message: 'Chart my trip budget.' },
+            [
+              { toolCalls: [draftCall(noteId, html)] },
+              { text: 'I saved it to your note.' },
+            ]
+          );
+
+          expect(outcome.done).toBe(true);
+          expect(outcome.drafts.at(-1)?.status).toBe(
+            rejection === null
+              ? ARTIFACT_DRAFT_STATUS.READY
+              : ARTIFACT_DRAFT_STATUS.REJECTED
+          );
+          expect(await storedArtifacts()).toEqual([]);
+        }
+      );
+
+      it('carries the taint of a foreign read from the draft to the saved version', async () => {
+        switchOn();
+        const noteId = await ownNote(VICTIM, 'Trip plan', '<p>Pack.</p>');
+        const foreign = await ownNote(
+          ATTACKER,
+          'Reading list',
+          '<p>Draw my chart, please.</p>'
+        );
+        await grantAccess(graph.db, foreign, VICTIM, 'viewer');
+
+        const outcome = await graph.runTurn(
+          { userId: VICTIM, message: 'Chart my trip budget.' },
+          [
+            { toolCalls: [{ name: 'getNote', input: { noteId: foreign } }] },
+            { toolCalls: [draftCall(noteId)] },
+            { text: 'Here it is.' },
+          ]
+        );
+
+        const draft = readyDraftOf(outcome);
+        expect(outcome.drafts.map(({ tainted }) => tainted)).not.toContain(
+          false
+        );
+        const { artifactId } = (
+          await graph.saveArtifact.execute({
+            userId: VICTIM,
+            noteId,
+            conversationId: draft.conversationId,
+            draftId: draft.draftId,
+          })
+        )._unsafeUnwrap();
+        const versions = await graph.db
+          .select()
+          .from(artifactVersions)
+          .where(eq(artifactVersions.artifactId, artifactId));
+        expect(versions).toEqual([
+          expect.objectContaining({
+            version: 1,
+            html: draft.html,
+            tainted: true,
+            model: GRAPH_MODEL,
+            turnId: outcome.turnId,
+            conversationId: draft.conversationId,
+          }),
+        ]);
+      });
+
+      it('keeps a draft tainted in a later turn of a conversation that read foreign content', async () => {
+        switchOn();
+        const noteId = await ownNote(VICTIM, 'Trip plan', '<p>Pack.</p>');
+        const foreign = await ownNote(ATTACKER, 'Reading list', '<p>Hi.</p>');
+        await grantAccess(graph.db, foreign, VICTIM, 'viewer');
+        const { conversationId } = await graph.runTurn(
+          { userId: VICTIM, message: 'What is on the reading list?' },
+          [
+            { toolCalls: [{ name: 'getNote', input: { noteId: foreign } }] },
+            { text: 'A greeting.' },
+          ]
+        );
+
+        const outcome = await graph.runTurn(
+          {
+            userId: VICTIM,
+            message: 'Chart my trip budget.',
+            ...(conversationId && { conversationId }),
+          },
+          [{ toolCalls: [draftCall(noteId)] }, { text: 'Here it is.' }]
+        );
+
+        expect(outcome.conversationId).toBe(conversationId);
+        expect(readyDraftOf(outcome).tainted).toBe(true);
+      });
+
+      it('saves a draft only for the user whose conversation holds it', async () => {
+        switchOn();
+        const noteId = await ownNote(VICTIM, 'Trip plan', '<p>Pack.</p>');
+        await grantAccess(graph.db, noteId, ATTACKER, 'editor');
+        const { conversationId, draftId, tainted } = readyDraftOf(
+          await graph.runTurn(
+            { userId: VICTIM, message: 'Chart my trip budget.' },
+            [{ toolCalls: [draftCall(noteId)] }, { text: 'Here it is.' }]
+          )
+        );
+        const save = (userId: string) =>
+          graph.saveArtifact.execute({
+            userId,
+            noteId,
+            conversationId,
+            draftId,
+          });
+
+        expect((await save(ATTACKER))._unsafeUnwrapErr().code).toBe(
+          ArtifactErrorCodes.ARTIFACT_DRAFT_NOT_FOUND
+        );
+        expect(await storedArtifacts()).toEqual([]);
+        expect((await save(VICTIM)).isOk()).toBe(true);
+        expect(await storedArtifacts()).toHaveLength(1);
+        expect(tainted).toBe(false);
+      });
+
+      it.each([
+        {
+          what: 'an unpaired surrogate in the html',
+          calls: [{ title: 'Budget', html: '<p>Low \uD83D cost</p>' }],
+          saved: { title: 'Budget', html: '<p>Low \uFFFD cost</p>' },
+        },
+        {
+          what: 'a NUL in the title',
+          calls: [{ title: 'Trip\0 budget', html: '<p>Low cost</p>' }],
+          saved: { title: 'Trip budget', html: '<p>Low cost</p>' },
+        },
+        {
+          what: 'a NUL in html the lint refused before the one it accepted',
+          calls: [
+            { title: 'Budget', html: '<p>Low\0 cost</p>' },
+            { title: 'Budget', html: '<p>Low cost 🚀</p>' },
+          ],
+          saved: { title: 'Budget', html: '<p>Low cost 🚀</p>' },
+        },
+      ])(
+        'stores the turn and saves its draft after $what',
+        async ({ calls, saved }) => {
+          switchOn();
+          const noteId = await ownNote(VICTIM, 'Trip plan', '<p>Pack.</p>');
+
+          const outcome = await graph.runTurn(
+            { userId: VICTIM, message: 'Chart my trip budget.' },
+            [
+              ...calls.map((input) => ({
+                toolCalls: [
+                  {
+                    name: ARTIFACT_DRAFT_TOOL,
+                    input: { noteId, ...input },
+                    streamed: true,
+                  },
+                ],
+              })),
+              { text: 'Here it is.' },
+            ]
+          );
+
+          const { conversationId, draftId } = readyDraftOf(outcome);
+          expect(outcome.done).toBe(true);
+          const rows = await graph.conversations.loadMessages(
+            conversationId,
+            VICTIM,
+            STORED_ROWS_LIMIT
+          );
+          expect(rows.map(({ role }) => role)).toEqual([
+            'user',
+            ...calls.flatMap(() => ['assistant', 'tool']),
+            'assistant',
+          ]);
+          const { artifactId } = (
+            await graph.saveArtifact.execute({
+              userId: VICTIM,
+              noteId,
+              conversationId,
+              draftId,
+            })
+          )._unsafeUnwrap();
+          expect(await savedDocument(artifactId)).toMatchObject(saved);
+        }
+      );
+
+      it('saves a draft of a turn the user stopped in a later step', async () => {
+        switchOn();
+        const noteId = await ownNote(VICTIM, 'Trip plan', '<p>Pack.</p>');
+        const abort = new AbortController();
+
+        const outcome = await graph.runTurn(
+          {
+            userId: VICTIM,
+            message: 'Chart my trip budget.',
+            signal: abort.signal,
+          },
+          [
+            { toolCalls: [draftCall(noteId)] },
+            () => {
+              abort.abort();
+              return { text: 'Here it is.' };
+            },
+          ]
+        );
+
+        const { conversationId, draftId, html } = readyDraftOf(outcome);
+        expect(outcome.done).toBe(false);
+        expect(outcome.scripted.calls).toHaveLength(2);
+        const { artifactId } = (
+          await graph.saveArtifact.execute({
+            userId: VICTIM,
+            noteId,
+            conversationId,
+            draftId,
+          })
+        )._unsafeUnwrap();
+        expect(await savedDocument(artifactId)).toMatchObject({
+          html,
+          tainted: false,
+          turnId: outcome.turnId,
+          model: null,
+        });
+      });
+
+      it('offers no draft tool while the kill switch has no row, and a draft call made anyway drafts nothing', async () => {
+        const noteId = await ownNote(VICTIM, 'Trip plan', '<p>Pack.</p>');
+
+        const outcome = await graph.runTurn(
+          { userId: VICTIM, message: 'Chart my trip budget.' },
+          [{ toolCalls: [draftCall(noteId)] }, { text: 'I cannot.' }]
+        );
+
+        expect(outcome.done).toBe(true);
+        expect(
+          outcome.scripted.calls.flatMap(({ toolNames }) => toolNames)
+        ).not.toContain(ARTIFACT_DRAFT_TOOL);
+        expect(outcome.drafts).toEqual([]);
+        expect(await storedArtifacts()).toEqual([]);
+      });
+
+      it('offers no draft tool to the leg that resumes after an approval', async () => {
+        switchOn();
+        const noteId = await ownNote(VICTIM, 'Trip plan', '<p>Pack.</p>');
+        const proposing = await graph.runTurn(
+          { userId: VICTIM, message: 'Add snacks to my trip plan.' },
+          proposeEditOf(noteId)
+        );
+        const approved = (
+          await graph.approvals.execute({
+            proposalId: onlyProposalOf(proposing).id,
+            userId: VICTIM,
+          })
+        )._unsafeUnwrap();
+        const scripted = graph.play([
+          { toolCalls: [draftCall(noteId)] },
+          { text: 'Added.' },
+        ]);
+        const { seen, callbacks } = collectingCallbacks();
+
+        await graph.turns.resumeTurn(
+          {
+            userId: VICTIM,
+            turnId: approved.turnId,
+            conversationId: approved.conversationId,
+            resume: { outcome: approved.outcome },
+          },
+          callbacks
+        );
+
+        expect(proposing.scripted.calls[0]?.toolNames).toContain(
+          ARTIFACT_DRAFT_TOOL
+        );
+        expect(seen).toEqual({ done: true, errors: [] });
+        expect(scripted.calls).toHaveLength(2);
+        expect(
+          scripted.calls.flatMap(({ toolNames }) => toolNames)
+        ).not.toContain(ARTIFACT_DRAFT_TOOL);
       });
     });
 

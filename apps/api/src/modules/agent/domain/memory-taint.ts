@@ -1,4 +1,5 @@
 import type { AgentMessagePart, AgentRole } from './agent-message';
+import { ARTIFACT_DRAFT_TOOL } from './artifact-draft';
 import { isContinueMarker } from './continue-marker';
 import type {
   ConversationMessageRow,
@@ -42,7 +43,7 @@ const LEGACY_ROW = 'legacy_row' satisfies MemoryTaintReason;
 const HISTORY_TRUNCATED = 'history_truncated' satisfies MemoryTaintReason;
 const RECORDED_TAINT = 'recorded_taint' satisfies MemoryTaintReason;
 
-/** Tools whose results hold nothing but notes and proposals, so a note they name taints only through its exposure or the ownership a result reports. */
+/** Tools whose results hold nothing but notes, proposals and drafts, so a note they name taints only through its exposure or the ownership a result reports, and a draft only through the taint it recorded. */
 export const MEMORY_SAFE_TOOLS = [
   'searchNotes',
   'getNote',
@@ -52,6 +53,7 @@ export const MEMORY_SAFE_TOOLS = [
   'proposeEditNote',
   'proposeUpdateNote',
   'proposeShareNote',
+  ARTIFACT_DRAFT_TOOL,
 ] as const;
 
 /** Tools whose results hold web content. */
@@ -129,6 +131,10 @@ export function isWithheldRead(entry: unknown): boolean {
   );
 }
 
+function isTaintedDraft(output: unknown): boolean {
+  return hasProperty(output, 'tainted') && output.tainted === true;
+}
+
 function isUnavailableOutput(output: unknown): boolean {
   return (
     hasProperty(output, 'error') &&
@@ -148,6 +154,9 @@ function resultTaints(output: unknown): MemoryTaintReason[] {
   }
   const notes = noteCandidates(output);
   const found: MemoryTaintReason[] = [];
+  if (isTaintedDraft(output)) {
+    found.push(RECORDED_TAINT);
+  }
   if (notes.some(isForeignNote)) {
     found.push(FOREIGN_NOTE);
   }
@@ -184,7 +193,7 @@ interface TranscriptEntry {
 /**
  * Whether a tool call or result in `messages` may carry words someone other than the user wrote: web
  * content, a note that is someone else's, that someone else can edit, or that was withheld or became
- * unavailable, or a tool outside {@link MEMORY_SAFE_TOOLS} and {@link MEMORY_WEB_TOOLS}. These are the
+ * unavailable, an HTML draft written after any of those, or a tool outside {@link MEMORY_SAFE_TOOLS} and {@link MEMORY_WEB_TOOLS}. These are the
  * per-part rules of {@link memoryTranscript}, judged from what each result reported when it was read.
  */
 export function readsForeignContent(
@@ -262,12 +271,11 @@ function initialTaint(options: MemoryTranscriptOptions): {
 }
 
 /**
- * The text a memory extractor may read from `rows` (oldest first). A turn that used a tool outside
- * {@link MEMORY_SAFE_TOOLS}, named a note listed in `noteExposures` or that a result reports as someone
- * else's or as editable by someone else, read one it could not have read whole, or that predates per-turn
- * tool records taints the conversation, and so does a taint an earlier run recorded:
- * from that turn on only user rows are kept, since any later assistant reply may repeat what the
- * tainted turn read. Rows before `textFromIndex` still taint but give no text.
+ * The text a memory extractor may read from `rows` (oldest first). These taint the conversation: a tool outside
+ * {@link MEMORY_SAFE_TOOLS}, a note in `noteExposures` or one a result reports as foreign, editable by others or
+ * not read whole, a draft already tainted, a turn older than per-turn tool records, and a taint an earlier run
+ * recorded. From that turn on only user rows are kept, since a later reply may repeat what it read.
+ * Rows before `textFromIndex` still taint but give no text.
  */
 export function memoryTranscript(
   rows: readonly ConversationMessageRow[],

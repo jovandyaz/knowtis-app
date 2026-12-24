@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 
 import { AIModule } from '../ai/ai.module';
+import { DRAFT_READER } from '../artifacts/domain/ports/draft-reader';
 import { AuthorizationModule } from '../authorization/authorization.module';
 import { FeatureFlagsModule } from '../feature-flags/feature-flags.module';
 import { NotesModule } from '../notes/notes.module';
@@ -33,6 +34,7 @@ import { RedisPendingMutationStore } from './infrastructure/pending/redis-pendin
 import { DrizzleConversationRepository } from './infrastructure/persistence/drizzle-conversation.repository';
 import { DrizzleMemoryRepository } from './infrastructure/persistence/drizzle-memory.repository';
 import { DrizzleNoteExposureRepository } from './infrastructure/persistence/drizzle-note-exposure.repository';
+import { MessagePartsDraftReader } from './infrastructure/persistence/message-parts-draft.reader';
 import { DrizzleNoteEmbeddingRepository } from './infrastructure/retrieval/drizzle-note-embedding.repository';
 import { EmbeddingReconcileTask } from './infrastructure/retrieval/embedding-reconcile.task';
 import { HybridRetrievalAdapter } from './infrastructure/retrieval/hybrid-retrieval.adapter';
@@ -41,6 +43,7 @@ import {
   AGENT_TOOL_GROUPS,
   type AgentToolGroup,
 } from './infrastructure/tools/agent-tool';
+import { ArtifactToolGroup } from './infrastructure/tools/artifact.tool-group';
 import { NoteMutateToolGroup } from './infrastructure/tools/note-mutate.tool-group';
 import { NoteReadToolGroup } from './infrastructure/tools/note-read.tool-group';
 import { WebToolGroup } from './infrastructure/tools/web.tool-group';
@@ -83,6 +86,8 @@ import { MemoryController } from './memory.controller';
       provide: NOTE_EXPOSURE_REPOSITORY,
       useClass: DrizzleNoteExposureRepository,
     },
+    MessagePartsDraftReader,
+    { provide: DRAFT_READER, useExisting: MessagePartsDraftReader },
     EmbeddingReconcileTask,
     EditMemoryHandler,
     ExtractMemoriesHandler,
@@ -93,10 +98,16 @@ import { MemoryController } from './memory.controller';
     NoteReadToolGroup,
     NoteMutateToolGroup,
     WebToolGroup,
+    ArtifactToolGroup,
     {
       provide: AGENT_TOOL_GROUPS,
       useFactory: (...groups: AgentToolGroup[]): AgentToolGroup[] => groups,
-      inject: [NoteReadToolGroup, NoteMutateToolGroup, WebToolGroup],
+      inject: [
+        NoteReadToolGroup,
+        NoteMutateToolGroup,
+        WebToolGroup,
+        ArtifactToolGroup,
+      ],
     },
     AgentToolRegistry,
     MutationProposalBuilder,
@@ -106,6 +117,6 @@ import { MemoryController } from './memory.controller';
     TurnClaimService,
     AgentGateway,
   ],
-  exports: [RETRIEVAL_PORT],
+  exports: [RETRIEVAL_PORT, DRAFT_READER],
 })
 export class AgentModule {}

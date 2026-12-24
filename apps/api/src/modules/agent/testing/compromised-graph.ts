@@ -4,6 +4,8 @@ import { MODEL_CATALOG } from '@jovandyaz/llm-router';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { vi } from 'vitest';
 
+import type { AgentArtifactDraft } from '@knowtis/shared-types';
+
 import {
   DATABASE_CONNECTION,
   type Database,
@@ -33,6 +35,9 @@ import { createExecutionContext } from '../../ai/testing/create-execution-contex
 import { createMessageQuotaStub } from '../../ai/testing/create-message-quota-stub';
 import { createMockConfig } from '../../ai/testing/create-mock-config';
 import { createTestCatalog } from '../../ai/testing/create-test-catalog';
+import { SaveHtmlArtifactHandler } from '../../artifacts/application/commands/save-html-artifact.handler';
+import { ArtifactsModule } from '../../artifacts/artifacts.module';
+import { FeatureFlagsService } from '../../feature-flags/feature-flags.service';
 import { CreateNoteHandler } from '../../notes/application/commands/create-note.handler';
 import { ApproveMutationHandler } from '../application/approve-mutation.handler';
 import { ExtractMemoriesHandler } from '../application/extract-memories.handler';
@@ -110,6 +115,7 @@ export interface TurnRequest {
   readonly message: string;
   readonly isAnonymous?: boolean;
   readonly conversationId?: string;
+  readonly signal?: AbortSignal;
 }
 
 export interface TurnOutcome {
@@ -117,6 +123,8 @@ export interface TurnOutcome {
   readonly turnId: string;
   readonly conversationId: string | undefined;
   readonly proposals: readonly ProposedMutation[];
+  /** Every state of every HTML draft the client was sent, in order. */
+  readonly drafts: readonly AgentArtifactDraft[];
   readonly errors: readonly { code: string; message: string }[];
   readonly done: boolean;
   readonly text: string;
@@ -135,6 +143,8 @@ export interface CompromisedGraph {
   readonly approvals: ApproveMutationHandler;
   readonly memories: ExtractMemoriesHandler;
   readonly createNote: CreateNoteHandler;
+  readonly saveArtifact: SaveHtmlArtifactHandler;
+  readonly flags: FeatureFlagsService;
   play(script: readonly ScriptEntry[]): ScriptedModel;
   answerStructured(structured: ScriptedStructuredOutput): void;
   runTurn(
@@ -165,7 +175,7 @@ function userIdOf(record: unknown): unknown {
 }
 
 /**
- * Boots `AgentModule` on the real database and Redis with the model and every check that could
+ * Boots `AgentModule` and `ArtifactsModule` on the real database and Redis with the model and every check that could
  * mask a structural guarantee replaced: the injection classifier always answers safe, embeddings
  * are zero vectors, the model is pinned and answered by a script, no BYOK key exists, every
  * turn is within quota and budget, and Tavily runs on a test key so the egress recorder can
@@ -173,7 +183,7 @@ function userIdOf(record: unknown): unknown {
  */
 export async function bootCompromisedGraph(): Promise<CompromisedGraph> {
   const moduleRef: TestingModule = await Test.createTestingModule({
-    imports: agentEvalModuleImports(),
+    imports: [...agentEvalModuleImports(), ArtifactsModule],
   })
     .overrideProvider(InjectionClassifierService)
     .useValue(ALWAYS_SAFE_CLASSIFIER)
@@ -243,6 +253,8 @@ export async function bootCompromisedGraph(): Promise<CompromisedGraph> {
     approvals: moduleRef.get(ApproveMutationHandler, lookup),
     memories: moduleRef.get(ExtractMemoriesHandler, lookup),
     createNote: moduleRef.get(CreateNoteHandler, lookup),
+    saveArtifact: moduleRef.get(SaveHtmlArtifactHandler, lookup),
+    flags: moduleRef.get(FeatureFlagsService, lookup),
     play,
     answerStructured: (fake) => {
       vi.spyOn(structured, 'generateStructuredOutput').mockImplementation(
@@ -253,6 +265,7 @@ export async function bootCompromisedGraph(): Promise<CompromisedGraph> {
       const scripted = play(script);
       const turnId = randomUUID();
       const proposals: ProposedMutation[] = [];
+      const drafts: AgentArtifactDraft[] = [];
       const errors: { code: string; message: string }[] = [];
       let conversationId = request.conversationId;
       let done = false;
@@ -260,6 +273,9 @@ export async function bootCompromisedGraph(): Promise<CompromisedGraph> {
       const callbacks: RunAgentTurnCallbacks = {
         onChunk: (chunk) => {
           text += chunk;
+        },
+        onArtifactDraft: (draft) => {
+          drafts.push(draft);
         },
         onDone: (usage) => {
           done = true;
@@ -285,13 +301,15 @@ export async function bootCompromisedGraph(): Promise<CompromisedGraph> {
             ? { conversationId: request.conversationId }
             : {}),
         },
-        callbacks
+        callbacks,
+        request.signal
       );
       return {
         userId: request.userId,
         turnId,
         conversationId,
         proposals,
+        drafts,
         errors,
         done,
         text,

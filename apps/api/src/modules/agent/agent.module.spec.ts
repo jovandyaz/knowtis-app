@@ -9,7 +9,6 @@ import {
 } from '../../test-support/module-boot';
 import { MessageQuotaService } from '../ai/application/services/message-quota.service';
 import { AI_REDIS } from '../ai/infrastructure/redis/ai-redis.provider';
-import { createExecutionContext } from '../ai/testing/create-execution-context';
 import { AgentGateway } from './agent.gateway';
 import { AgentModule } from './agent.module';
 import { ExtractMemoriesHandler } from './application/extract-memories.handler';
@@ -17,15 +16,13 @@ import { RunAgentTurnHandler } from './application/run-agent-turn.handler';
 import { MEMORY_SAFE_TOOLS, MEMORY_WEB_TOOLS } from './domain/memory-taint';
 import { RETRIEVAL_PORT } from './domain/ports/retrieval.port';
 import { MemoryExtractionTask } from './infrastructure/memory/memory-extraction.task';
-import { ProposalCollector } from './infrastructure/orchestrator/proposal-collector';
-import { WebFetchAllowlist } from './infrastructure/orchestrator/web-fetch-allowlist';
-import { WebSourceCollector } from './infrastructure/orchestrator/web-source.collector';
 import { HybridRetrievalAdapter } from './infrastructure/retrieval/hybrid-retrieval.adapter';
 import {
   AGENT_TOOL_GROUPS,
   type AgentToolGroup,
 } from './infrastructure/tools/agent-tool';
 import { TurnClaimService } from './infrastructure/turn-claim/turn-claim.service';
+import { createToolContext } from './testing/create-tool-context';
 
 const COMPILE_TIMEOUT_MS = 15_000;
 
@@ -121,15 +118,7 @@ describe('AgentModule wiring', () => {
       try {
         const groups = moduleRef.get<AgentToolGroup[]>(AGENT_TOOL_GROUPS);
         const names = groups.flatMap((group) =>
-          Object.keys(
-            group.build({
-              phase: 'full',
-              execution: createExecutionContext(),
-              proposals: new ProposalCollector(),
-              webSources: new WebSourceCollector(),
-              webFetchAllowlist: new WebFetchAllowlist(),
-            })
-          )
+          Object.keys(group.build(createToolContext()))
         );
         const classified = new Set<string>([
           ...MEMORY_SAFE_TOOLS,

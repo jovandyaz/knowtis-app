@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { ARTIFACT_DRAFT_STATUS } from '@knowtis/shared-types';
+
 import type { AgentEvent } from '../domain/agent-event';
 import type { AgentMessage } from '../domain/agent-message';
 import { drainEvents } from './transcript';
@@ -36,6 +38,26 @@ describe('drainEvents', () => {
     expect(t.sources).toEqual([{ id: 'n1', title: 'Note 1' }]);
     expect(t.proposal).toBeNull();
     expect(t.error).toBeNull();
+  });
+
+  it('keeps the states of an HTML draft out of the text, as its step holds the draft', async () => {
+    const t = await drainEvents(
+      scripted([
+        {
+          type: 'artifact-draft',
+          draft: {
+            status: ARTIFACT_DRAFT_STATUS.INCOMPLETE,
+            toolCallId: 'c1',
+            title: 'Orbit',
+            html: '<p>',
+            tainted: false,
+          },
+        },
+        { type: 'chunk', text: 'Done' },
+      ])
+    );
+
+    expect(t).toMatchObject({ text: 'Done', steps: [] });
   });
 
   it('captures the served model from an aborted turn', async () => {
